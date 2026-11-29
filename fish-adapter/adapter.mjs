@@ -15,6 +15,7 @@ import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry } from './lib/deliver.mjs';
+import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
 
 // 常量时间 token 比较（2026-11-29 审计低危⑩）：timingSafeEqual 要求等长 Buffer，长度先比——
 // 长度可被侧信道观察到，值本身不可；两个 /outbound/test、/chat-test 端点共用
@@ -440,12 +441,20 @@ async function recoverGroup(gid) {
 }
 const healthLastSeen = new Map();   // groupId -> 最新消息 id
 const healthStale = new Map();      // groupId -> 连续漏单轮数
+const healthFail = new Map();       // groupId -> 健康检查连续失败轮数（NapCat 失联告警用）
+const healthFailSince = new Map();  // groupId -> 首次失败时间戳（告警里的"持续 X 分钟"）
 setInterval(async () => {
   for (const gid of cfg.allow.groups) {
     try {
       const r = await onebot.action('get_group_msg_history', { group_id: Number(/^\d+$/.test(gid) ? gid : 0), count: 1 });
       const m = r?.data?.messages?.at(-1);
       if (!m?.message_id) continue;
+      // NapCat 响应正常：清失联计数；若告警文件还在（上一段失联刚恢复）就撤掉并留一条日志
+      if (healthFail.get(gid)) {
+        healthFail.delete(gid);
+        healthFailSince.delete(gid);
+        if (clearNapcatAlarm(ROOT_DIR)) log('health', `群 ${gid} NapCat 恢复响应——失联告警文件已撤`);
+      }
       const prev = healthLastSeen.get(gid);
       healthLastSeen.set(gid, m.message_id);
       if (prev && prev !== m.message_id && !dedupHas(m.message_id)) {
@@ -460,9 +469,19 @@ setInterval(async () => {
       }
     } catch (e) {
       log('health', `群 ${gid} 健康检查失败: ${e.message}`);
+      // 连续 3 轮失败（≥6 分钟，超过 watchdog 的 2 分钟自愈窗口——watchdog 活着轮不到这里告警）
+      // → 写/刷新包根的失联告警文件。watchdog 与 NapCat 一起死时，适配器是唯一活口，必须喊出来
+      const c = (healthFail.get(gid) ?? 0) + 1;
+      healthFail.set(gid, c);
+      healthFailSince.set(gid, healthFailSince.get(gid) ?? Date.now());
+      if (c >= 3) {
+        writeNapcatAlarm(ROOT_DIR, { sinceTs: healthFailSince.get(gid), fails: c, watchdogAlive: watchdogAlive() });
+        if (c === 3) log('health', `群 ${gid} 连续 ${c} 轮失联——已写包根告警文件（恢复后自动撤）`);
+      }
     }
   }
-}, 120_000).unref();
+  // 间隔参数化：FISH_HEALTH_INTERVAL_MS 测试注入（端到端实测告警用 5s），生产默认 2 分钟
+}, Number(process.env.FISH_HEALTH_INTERVAL_MS) || 120_000).unref();
 
 server.listen(cfg.listen.port, '127.0.0.1', () => {
   log('boot', `fish-adapter listening on 127.0.0.1:${cfg.listen.port} (mode=file-bridge)`);

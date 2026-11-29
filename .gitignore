@@ -7,6 +7,8 @@ fishpond-template/memory/.learner-cursor
 fish-adapter/state/
 logs/
 *.log
+# 适配器失联告警（运行时生成于包根，恢复后自动删除，绝不入库）
+fish-adapter/告警-*.txt
 
 # 本地产物
 *.zip
