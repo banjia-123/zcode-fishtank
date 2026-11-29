@@ -137,6 +137,15 @@ try {
   { const r = guard(T('Read', FROZEN)); ok(r.code === 2 && /聊天主日志不可读/.test(r.reason), 'FG24e 游标拨到最早（历史切片全放行的日子）→ 保底原件照样拒绝', r.reason); }
   rmSync(join(POND, ...FROZEN.split('/')));
   rmSync(join(POND, 'logs', 'chat.jsonl'));
+
+  // —— logs/ 对鱼只读（2026-11-29 审计高危④）：切片是学习基准，游标对着它推进 ——
+  { const r = guard(T('Write', 'logs/speak.jsonl')); ok(r.code === 2 && /受保护文件不可写（日志是学习基准）/.test(r.reason), 'FG25a Write logs/speak.jsonl → 拒绝', r.reason); }
+  { const r = guard(T('Edit', `logs/chat/${dstr(todayD)}.jsonl`)); ok(r.code === 2 && /日志是学习基准/.test(r.reason), 'FG25b Edit 游标日切片（唯一可读的那片）→ 同样不可写', r.reason); }
+  { const r = guard(T('Write', 'logs/sub/brand-new.txt')); ok(r.code === 2 && /日志是学习基准/.test(r.reason), 'FG25c logs/ 下新建子目录里的新文件 → 拒绝（规则对不存在的路径同样生效）', r.reason); }
+  { const r = guard(T('Write', 'LOGS/speak.jsonl')); ok(r.code === 2 && /日志是学习基准/.test(r.reason), 'FG25d 换大小写（LOGS/）→ 拒绝', r.reason); }
+  { const r = guard(T('Write', join(POND, 'logs', 'speak.jsonl'))); ok(r.code === 2 && /日志是学习基准/.test(r.reason), 'FG25e 绝对路径写 logs → 拒绝', r.reason); }
+  ok(guard(T('Read', 'logs/speak.jsonl')).code === 0, 'FG25f 只拦写不拦读：Read speak.jsonl 仍放行');
+  ok(guard(T('Write', 'memory/candidates.md')).code === 0 && guard(T('Write', 'diary/2026-11-28.md')).code === 0, 'FG25g 学习任务的合法写入（候选/日记）不受影响');
 } finally {
   try { rmSync(root, { recursive: true, force: true }); } catch { /* 临时目录 */ }
 }

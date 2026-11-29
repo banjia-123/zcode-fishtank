@@ -6,7 +6,8 @@
 // ⑤ 受保护文件不可写（2026-11-28）：core.md / persona.md / 任务书 / 审校备份 / hooks 配置——只许人工与
 //    审校脚本改；鱼能写它们等于能给自己改记忆、改任务指令、关守卫
 // ⑤ 受保护文件（2026-11-28）：fishpond 内有几种文件只许人工/审校脚本改——鱼能写它们等于能给自己
-//    改记忆（core.md）、改任务指令（任务书）、关守卫（hooks 配置）。写类工具命中一律 deny，读不受限
+//    改记忆（core.md）、改任务指令（任务书）、关守卫（hooks 配置）。写类工具命中一律 deny，读不受限。
+//    2026-11-29 审计高危④加 logs/：切片是学习基准（游标对着它推进），改日志 = 改"她学过什么"的凭据
 import { readFileSync, realpathSync, appendFileSync, statSync, renameSync } from 'node:fs';
 import { relative, isAbsolute, resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,6 +82,7 @@ const PROTECTED_WRITE = [
   { re: /^memory\/remove-queue\.json$/i, why: '下架队列' },
   { re: /^(\.learner-prompt|\.diary-prompt)\.md$/i, why: '任务指令' },
   { re: /^\.zcode(\/|$)/i, why: 'hooks 配置' },
+  { re: /^logs(\/|$)/i, why: '日志是学习基准' },
 ];
 
 // 以下为鱼会话的钉死逻辑
