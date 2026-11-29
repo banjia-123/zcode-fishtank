@@ -549,7 +549,8 @@ function apiGetConfig() {
   }
   const masked = JSON.parse(JSON.stringify(st.cfg));
   if (masked.onebot?.accessToken) masked.onebot.accessToken = SECRET_MASK;
-  return { config: masked, maskedPaths: ['onebot.accessToken'], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA) };
+  if (masked.console?.token) masked.console.token = SECRET_MASK; // 前端从不回显它，但它不该出现在任何响应体里（2026-11-29 审计中危⑥）
+  return { config: masked, maskedPaths: ['onebot.accessToken', 'console.token'], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA) };
 }
 
 // PATCH /api/config {patch, baseVersion} → {diff, warnings, applyToken, expiresAt}（30s 一次性）
@@ -1110,10 +1111,13 @@ function apiOps() {
   return { ops: { state: 'ready', items: r.rows.slice(-20).reverse() } };
 }
 
-// 会话清理：spawn maintenance.mjs（预览无参 / 执行 --apply），输出文本透传 + 数字提取
+// 会话清理：spawn maintenance.mjs（预览无参 / 执行 --apply），输出文本透传 + 数字提取。
+// --ws 鱼缸路径（2026-11-29 审计中危⑦）：限定只清理鱼缸工作区的条目——不带它会把清理范围
+// 放大到整库，人工开着的其他 ZCode 会话条目也可能被扫进去（脚本自身有"最近 10 分钟活跃不动"
+// 的保护，但范围约束本来就该由调用方给足）
 function runPrune(apply) {
   return new Promise((resolve) => {
-    execFile(process.execPath, [join(ADAPTER_DIR, 'maintenance.mjs'), ...(apply ? ['--apply'] : [])],
+    execFile(process.execPath, [join(ADAPTER_DIR, 'maintenance.mjs'), '--ws', FISHPOND, ...(apply ? ['--apply'] : [])],
       { cwd: ADAPTER_DIR, timeout: 60_000, windowsHide: true, maxBuffer: 128 * 1024 },
       (err, stdout, stderr) => {
         const out = String(stdout || '').trim();

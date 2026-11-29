@@ -211,7 +211,7 @@ function renderOverview() {
     if (sh.start && sh.end) {
       ss = Number(sh.start.split(':')[0]); se = Number(sh.end.split(':')[0]);
     }
-    const hours = notEnabled ? new Array(24).fill(0) : w.hourly;
+    const hours = notEnabled ? new Array(24).fill(0) : (w.hourly ?? []);
     const maxH = Math.max(1, ...hours);
     const nowH = new Date().getHours();
     let bars = '';
@@ -449,13 +449,13 @@ function rvCard(kind, it) {
     // 名册候选：id=uid 不渲染进 UI 文本（QQ 号只存在于 data-id 属性供选中传输）
     const act = { high: '常在', mid: '偶尔在', low: '少来' };
     return `<div class="rcard ${sel ? 'sel' : ''}" data-kind="roster" data-id="${esc(it.id)}">
-      <span class="rc-tag">${esc(it.nick ?? '(无名)')}</span><span class="rc-tag">${act[it.activity] ?? it.activity ?? '?'}</span><span class="rc-tag">首见 ${esc(it.firstSeen ?? '?')}</span>
+      <span class="rc-tag">${esc(it.nick ?? '(无名)')}</span><span class="rc-tag">${act[it.activity] ?? esc(it.activity) ?? '?'}</span><span class="rc-tag">首见 ${esc(it.firstSeen ?? '?')}</span>
       <div class="rc-text">${esc(it.note ?? '(无备注)')}</div>
       ${it.source ? `<div class="rc-src">来源群 ${esc(it.source)}</div>` : ''}
     </div>`;
   }
   return `<div class="rcard ${sel ? 'sel' : ''}" data-kind="vocab" data-id="${esc(it.id)}">
-    <span class="rc-tag">${esc(it.id)}</span><span class="rc-tag">热度 ${it.seenCount ?? 0}</span><span class="rc-tag">首见 ${esc(it.firstSeen ?? '?')}</span>
+    <span class="rc-tag">${esc(it.id)}</span><span class="rc-tag">热度 ${Number(it.seenCount ?? 0)}</span><span class="rc-tag">首见 ${esc(it.firstSeen ?? '?')}</span>
     <div class="rc-text">${esc(it.meaning ?? '(无释义)')}${it.usage ? ' · ' + esc(it.usage) : ''}</div>
     ${(it.examples || []).length ? `<div class="rc-src">例：${esc((it.examples || []).join(' / ').slice(0, 100))}</div>` : ''}
   </div>`;
@@ -605,7 +605,7 @@ async function loadMemoryPage() {
     $('#mem-list').innerHTML = rows.map((e) => `<div class="mem-item">
       <div>
         <div class="mi-text"><b>${esc(e.nick ?? '(无名)')}</b> — ${esc(e.note ?? '(无备注)')}</div>
-        <div class="mi-meta"><span>${{ high: '常在', mid: '偶尔在', low: '少来' }[e.activity] ?? e.activity ?? '?'}</span>${e.firstSeen ? `<span>首见 ${esc(e.firstSeen)}</span>` : ''}${e.source ? `<span>来源群 ${esc(e.source)}</span>` : ''}</div>
+        <div class="mi-meta"><span>${{ high: '常在', mid: '偶尔在', low: '少来' }[e.activity] ?? esc(e.activity) ?? '?'}</span>${e.firstSeen ? `<span>首见 ${esc(e.firstSeen)}</span>` : ''}${e.source ? `<span>来源群 ${esc(e.source)}</span>` : ''}</div>
       </div>
       <button class="mi-more" data-kind="roster" data-id="${esc(e.id)}" title="申请下架（进提案，人工执行）">···</button>
     </div>`).join('') || '<div class="wempty">名册还没有已转正条目</div>';
@@ -620,7 +620,7 @@ async function loadMemoryPage() {
     $('#mem-list').innerHTML = rows.map((e) => `<div class="mem-item">
       <div>
         <div class="mi-text"><b>${esc(e.id)}</b> — ${esc(e.meaning ?? '(无释义)')}${e.usage ? ' · ' + esc(e.usage) : ''}</div>
-        <div class="mi-meta"><span>热度 ${e.seenCount ?? 0}</span>${e.firstSeen ? `<span>首见 ${esc(e.firstSeen)}</span>` : ''}${e.source ? `<span>来源群 ${esc(e.source)}</span>` : ''}</div>
+        <div class="mi-meta"><span>热度 ${Number(e.seenCount ?? 0)}</span>${e.firstSeen ? `<span>首见 ${esc(e.firstSeen)}</span>` : ''}${e.source ? `<span>来源群 ${esc(e.source)}</span>` : ''}</div>
       </div>
       <button class="mi-more" data-kind="vocab" data-id="${esc(e.id)}" title="申请下架（进提案，人工执行）">···</button>
     </div>`).join('') || '<div class="wempty">没有匹配的条目</div>';
