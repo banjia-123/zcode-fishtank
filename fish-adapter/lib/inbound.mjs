@@ -8,18 +8,26 @@ import { recordImg } from './imgpool.mjs';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
-// chat.jsonl（v3 §4 学习素材）：白名单内消息全量留档（脱敏：记昵称与文本，截断 200 字）
+// chat.jsonl（v3 §4 学习素材）：白名单内消息全量留档（脱敏：记昵称与文本，截断 200 字）。
+// 2026-11-29 切片防线 Session A·并行双写：同一行同时追加 logs/chat/<YYYY-MM-DD>.jsonl
+// （按本地日切片，跨零点自然滚动，无 rename 迁移竞争）——B 切换读取方后主文件冻结退役；
+// 此间两路内容逐字一致，切换点由迁移脚本对齐。切片目录按需创建（recursive 对已存在目录是廉价 stat）
 function recordChat(cfg, event, text) {
+  const row = JSON.stringify({
+    ts: new Date().toISOString(),
+    group: event.group_id ?? null,
+    uid: String(event.user_id),
+    name: event.sender?.card || event.sender?.nickname || '',
+    text: text.slice(0, 200),
+  }) + '\n';
+  const logsDir = join(bridgeDirs(cfg).base, 'logs');
+  try { appendFileSync(join(logsDir, 'chat.jsonl'), row, 'utf8'); } catch { /* 记录失败不阻断入站 */ }
   try {
-    const dir = join(bridgeDirs(cfg).base, 'logs');
-    appendFileSync(join(dir, 'chat.jsonl'), JSON.stringify({
-      ts: new Date().toISOString(),
-      group: event.group_id ?? null,
-      uid: String(event.user_id),
-      name: event.sender?.card || event.sender?.nickname || '',
-      text: text.slice(0, 200),
-    }) + '\n', 'utf8');
-  } catch { /* 记录失败不阻断入站 */ }
+    const d = new Date();
+    const sliceDir = join(logsDir, 'chat');
+    mkdirSync(sliceDir, { recursive: true });
+    appendFileSync(join(sliceDir, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.jsonl`), row, 'utf8');
+  } catch { /* 切片失败不阻断入站（B 切换前主文件才是唯一读取方） */ }
 }
 
 // —— ③ 去重：message_id 去重表，TTL 5 分钟（OneBot 在 WS 重连时会重放事件）——
