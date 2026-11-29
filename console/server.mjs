@@ -1462,6 +1462,18 @@ function writeTasksManual(data) {
   renameSync(tmp, TASKS_MANUAL);
 }
 
+// 学习任务待读切片清单（2026-11-29 切片防线 B2）：游标日之后的切片按序列出——游标日标 offset
+// （=游标 line+1），其余从头读；空清单 = 无积压（任务书据此"无新增"短路）。日记任务书不含此
+// 占位符，多余键无害（fillPlaceholders 找不到占位符就不替换）。游标降级语义与 learnBacklog 一致
+function learnSliceTodo() {
+  const cur = readLearnerCursor(FISHPOND);
+  const todo = sliceDates(FISHPOND).filter((d) => d >= cur.date);
+  if (!todo.length) return '（无未学切片——没有新消息可学，直接结束回复"无新增"）';
+  return todo.map((d) => d === cur.date
+    ? `- <fishpond目录>\\logs\\chat\\${d}.jsonl —— 游标日切片：Read offset=${cur.line + 1}，limit=400（前 ${cur.line} 行已学，绝不从头读）`
+    : `- <fishpond目录>\\logs\\chat\\${d}.jsonl —— 从头读：Read limit=400`).join('\n');
+}
+
 // 占位符值表（任务书运行时渲染用）：真实值只从 config.json 与目录常量来——
 // 任务书里只写 <fishpond目录>/<鱼QQ号> 等占位符，发模型前现填（fillPlaceholders）。
 // 值缺失的键自动跳过（占位符保持原样，不瞎填）
@@ -1477,6 +1489,7 @@ function placeholderValues() {
     '<你的QQ号>': c.ownerQQ ?? '',
     '<鱼名>': c.botName ?? '',
     '<群号>': (c.allow?.groups ?? [])[0] ?? '',
+    '<待读切片清单>': learnSliceTodo(),
   };
 }
 
