@@ -102,6 +102,27 @@ try {
     if (!isInsideFishpond(p)) deny(`路径越界: ${p}`);
   }
 
+  // ⑥ 切片读取闸（2026-11-29 切片防线 B3）：chat 日志已按日切片 logs/chat/<日>.jsonl（Session A
+  // 双写、迁移后主 chat.jsonl 冻结）——游标日之前的切片是已学历史，prompt 红线管不住的"从头重读"
+  // 在这里物理拦截。规则：Read 走文件级闸（历史切片 deny，游标日及之后放行——游标日的行级 offset
+  // 由任务书红线管）；Glob/Grep 在 logs/chat 树内一律 deny（内容输出/列举可绕文件级闸，任务书也
+  // 不引导它们）。游标读不到 → fail-closed 收窄为只放行今日切片
+  if (/^(Read|Glob|Grep)$/i.test(tool)) {
+    const { floor, ok } = sliceCursorFloor();
+    for (const p of paths) {
+      const rel = relInsideFishpond(p);
+      if (!rel) continue;
+      const norm = rel.replace(/\\/g, '/');
+      const m = /^logs\/chat\/(\d{4}-\d{2}-\d{2})\.jsonl$/i.exec(norm);
+      if (m) {
+        if (/^(Glob|Grep)$/i.test(tool)) deny(`日志切片不允许 ${tool}（只许 Read）: ${norm}`);
+        if (m[1] < floor) deny(`已学历史切片不可读（游标: ${floor}${ok ? '' : ' 缺失，fail-closed 只放行今日'}）: ${norm}`);
+      } else if (/^logs\/chat(\/|$)/i.test(norm) && /^(Glob|Grep)$/i.test(tool)) {
+        deny(`日志切片目录不允许 ${tool}: ${norm}`);
+      }
+    }
+  }
+
   // ⑤ 受保护文件不可写（只管写类工具；路径此时已确认在鱼缸内）
   if (WRITE_TOOLS.test(tool)) {
     for (const p of paths) {
@@ -124,6 +145,17 @@ function collectPaths(input) {
   }
   if (Array.isArray(input.paths)) out.push(...input.paths.filter((x) => typeof x === 'string'));
   return out;
+}
+
+// 切片闸的下限日期（⑥）：游标 JSON {date} 可读 → 游标日（ok:true）；缺失/旧格式/损坏 → 今日
+// （ok:false，fail-closed——历史全拒、今日放行，学习不被卡死）。守卫进程短命，无需缓存
+function sliceCursorFloor() {
+  try {
+    const j = JSON.parse(readFileSync(join(ROOT, 'memory', '.learner-cursor'), 'utf8').trim());
+    if (j && typeof j === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(j.date ?? ''))) return { floor: String(j.date), ok: true };
+  } catch { /* 缺失/旧格式 → 今日 */ }
+  const d = new Date();
+  return { floor: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`, ok: false };
 }
 
 function isInsideFishpond(p) {

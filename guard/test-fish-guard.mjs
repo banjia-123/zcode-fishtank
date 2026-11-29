@@ -96,6 +96,32 @@ try {
   ok(logLines.some((j) => j.phase === 'allow' && j.by === 'checks' && j.tool === 'Read' && j.files?.join() === 'memory/vocab.json' && j.sessionId === 'sess_fish'), 'FG22 放行也留痕：工具、鱼缸内相对路径、会话 ID', JSON.stringify(logLines.filter((j) => j.phase === 'allow').slice(-1)));
   ok(logLines.some((j) => j.phase === 'allow' && j.by === 'whitelist' && j.sessionId === 'sess_worker'), 'FG22b 白名单放行留痕（原有行为）');
   ok(!log.split('\n').some((l) => l.includes('"phase":"allow"') && l.includes('"by":"checks"') && l.includes(root)), 'FG22c 放行记录不含绝对路径');
+
+  // —— 切片读取闸（2026-11-29 B3）：已学历史物理拦截 ——
+  // 日期用运行时"今天"推算，任何日期跑测试都稳定；游标缺失/旧格式时 floor=今日（fail-closed 只放行今日）
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const dstr = (dt) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  const todayD = new Date();
+  const yesterday = dstr(new Date(todayD.getTime() - 86_400_000));
+  const tomorrow = dstr(new Date(todayD.getTime() + 86_400_000));
+  w(`logs/chat/${yesterday}.jsonl`, '{"t":1}\n');
+  w(`logs/chat/${dstr(todayD)}.jsonl`, '{"t":2}\n');
+  w(`logs/chat/${tomorrow}.jsonl`, '{"t":3}\n');
+  w('memory/.learner-cursor', JSON.stringify({ date: dstr(todayD), line: 5 }));
+  { const r = guard(T('Read', `logs/chat/${yesterday}.jsonl`)); ok(r.code === 2 && /已学历史切片不可读/.test(r.reason), 'FG23a Read 游标日之前的切片 → 物理拒绝', r.reason); }
+  ok(guard(T('Read', `logs/chat/${dstr(todayD)}.jsonl`)).code === 0, 'FG23b Read 游标日切片 → 放行（行级 offset 由任务书红线管）');
+  ok(guard(T('Read', `logs/chat/${tomorrow}.jsonl`)).code === 0, 'FG23c Read 游标日之后的切片 → 放行');
+  { const r = guard(T('Grep', `logs/chat/${dstr(todayD)}.jsonl`)); ok(r.code === 2 && /不允许 Grep/.test(r.reason), 'FG23d Grep 切片文件 → 拒绝（内容输出可绕文件级闸）', r.reason); }
+  { const r = guard(T('Grep', 'logs/chat')); ok(r.code === 2 && /不允许 Grep/.test(r.reason), 'FG23e Grep 切片目录 → 拒绝', r.reason); }
+  { const r = guard(T('Glob', 'logs/chat')); ok(r.code === 2 && /不允许 Glob/.test(r.reason), 'FG23f Glob 切片目录 → 拒绝', r.reason); }
+  ok(guard(T('Grep', 'diary')).code === 0, 'FG23g Grep diary 目录 → 放行（闸只管 logs/chat 树）');
+  rmSync(join(POND, 'memory', '.learner-cursor'));
+  { const r = guard(T('Read', `logs/chat/${yesterday}.jsonl`)); ok(r.code === 2 && /fail-closed 只放行今日/.test(r.reason), 'FG23h 游标缺失 → 历史全拒（fail-closed）', r.reason); }
+  ok(guard(T('Read', `logs/chat/${dstr(todayD)}.jsonl`)).code === 0, 'FG23i 游标缺失 → 今日切片放行（学习不被卡死）');
+  w('memory/.learner-cursor', '123');
+  { const r = guard(T('Read', `logs/chat/${yesterday}.jsonl`)); ok(r.code === 2 && /fail-closed/.test(r.reason), 'FG23j 旧格式游标 → 同缺失处理', r.reason); }
+  w('memory/.learner-cursor', JSON.stringify({ date: dstr(todayD), line: 5 }));
+  ok(guard(T('Read', 'memory/vocab.json')).code === 0, 'FG23k 非 logs/chat 路径不受闸影响（恢复游标后回归）');
 } finally {
   try { rmSync(root, { recursive: true, force: true }); } catch { /* 临时目录 */ }
 }
