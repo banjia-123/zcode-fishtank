@@ -4,6 +4,13 @@
 param([switch]$NoPause, [string]$Actor = 'cli')
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $PKG = Split-Path -Parent $PSScriptRoot
+# 适配器端口从 config 读（2026-11-29 审计低危⑨）：写死 3200 时改了配置端口，这里就会验错对象——
+# 鱼明明下线了，脚本却对旧端口空等 5 秒然后报"端口没释放"的假警告
+$port = 3200
+try {
+    $cfg = Get-Content (Join-Path $PKG 'fish-adapter\config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($cfg.listen.port) { $port = [int]$cfg.listen.port }
+} catch { }
 Write-Host ''
 Write-Host '[下线] 正在关闭 watchdog 与 NapCat（按 unpacked 特征精确匹配，不会碰主号 QQ）...'
 # 一次进程快照，下面的匹配与进程树都基于它：Windows 的 ParentProcessId 在父死后仍保留，但"先杀父、
@@ -58,7 +65,7 @@ if ($adapterKids.Count -gt 0) {
 $portFree = $false
 $deadline = (Get-Date).AddSeconds(5)
 while ((Get-Date) -lt $deadline -and -not $portFree) {
-    $listen = Get-NetTCPConnection -LocalPort 3200 -State Listen -ErrorAction SilentlyContinue
+    $listen = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if (-not $listen) { $portFree = $true } else { Start-Sleep -Milliseconds 300 }
 }
 
@@ -95,8 +102,8 @@ if ($consoleKids.Count -gt 0) {
 
 Write-Host ''
 Write-Host '[下线] 鱼已彻底下班：NapCat / watchdog / 适配器 / app-server 全部停止。'
-if ($portFree) { Write-Host '[下线] 端口 3200 已释放。✓ 鱼已下线' }
-else { Write-Host '[下线][警告] 端口 3200 仍被占用——可能有漏网进程，用 netstat -ano | findstr :3200 查。' }
+if ($portFree) { Write-Host ('[下线] 端口 ' + $port + ' 已释放。✓ 鱼已下线') }
+else { Write-Host ('[下线][警告] 端口 ' + $port + ' 仍被占用——可能有漏网进程，用 netstat -ano | findstr :' + $port + ' 查。') }
 if (-not $NoPause) {
     Write-Host '按回车关闭本窗口...'
     Read-Host

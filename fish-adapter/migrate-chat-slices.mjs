@@ -10,6 +10,7 @@
 // 回滚：删掉新切片目录里迁移写入的文件（--dry-run 先看清单）+ 把 archive 里的 .migrated-<ts>
 //       移回 fishpond/logs/chat.jsonl + 游标改回数字——迁移前先跑一次备份快照（README 备份与恢复章）。
 import { readFileSync, writeFileSync, appendFileSync, renameSync, copyFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,6 +31,21 @@ const sliceDir = join(FISHPOND, 'logs', 'chat');
 const cursorPath = join(FISHPOND, 'memory', '.learner-cursor');
 
 const fail = (m) => { console.error(`[migrate] FAIL: ${m}`); process.exit(1); };
+
+// 防呆 0（2026-11-29 审计低危⑧）：适配器还在跑（端口监听中）→ 拒跑。说明书写了"跑前必须停
+// 适配器"，但双击的人不一定读——写入方在线时拆文件，新消息同时进主文件 = 数据错乱。
+// 端口从 config 读（读不到用 3200）；FISH_MIGRATE_SKIP_PORT_CHECK=1 逃生门只给测试注入用
+if (!process.env.FISH_MIGRATE_SKIP_PORT_CHECK) {
+  const adapterPort = (() => { try { return Number(JSON.parse(readFileSync(join(ROOT_DIR, 'config.json'), 'utf8')).listen?.port) || 3200; } catch { return 3200; } })();
+  const portBusy = await new Promise((resolve) => {
+    const s = createConnection({ host: '127.0.0.1', port: adapterPort, timeout: 1500 });
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('timeout', () => { s.destroy(); resolve(false); });
+    s.once('error', () => { s.destroy(); resolve(false); });
+  });
+  if (portBusy) fail(`适配器仍在运行（端口 ${adapterPort} 有监听）——先停适配器/下线再跑迁移（写入方在线时拆文件会丢数据）`);
+  console.log(`[migrate] 自检：适配器端口 ${adapterPort} 无监听，可以安全迁移`);
+}
 
 // 防呆：主文件必须在、迁移残留不能在（重跑会二次拆片/二次 rename）。残留可能躺在两处：
 // 旧版脚本留在鱼缸 logs/ 下的，和新版落在鱼缸外 archive/ 的
