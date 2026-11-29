@@ -1593,7 +1593,11 @@ async function runTaskAsync(kind) {
       }
     }
   });
-  child.stderr.on('data', (d) => { taskEventLog.push({ t: new Date().toISOString(), kind, ev: 'stderr', msg: String(d).trim().slice(0, 150) }); });
+  child.stderr.on('data', (d) => {
+    taskEventLog.push({ t: new Date().toISOString(), kind, ev: 'stderr', msg: String(d).trim().slice(0, 150) });
+    // 限长（2026-11-29 审计低危④）：诊断环形缓冲，只留最近 200 条——stderr 风暴时别把内存吃穿
+    if (taskEventLog.length > 200) taskEventLog.splice(0, taskEventLog.length - 200);
+  });
 
   let outTail = '';
   let settled = false;
@@ -1831,7 +1835,9 @@ const COMMON_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   // style-src 'unsafe-inline'：前端图表柱高/KPI 进度条靠内联 style 属性（height/width 百分比）——
   // 无 unsafe-inline 时 CSP 会阻止全部内联样式（柱子 0 高不可见、进度条满宽假象，2026-11-21 实测踩坑）
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'",
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'",
+  // frame-ancestors（2026-11-29 审计低危⑥）：禁止外站把控制台页嵌进 iframe——配合动作类端点的
+  // Origin 校验，堵掉"恶意网页嵌入控制台再指使用户浏览器点按钮"的组合拳
 };
 
 const server = createServer((req, res) => {
@@ -1885,14 +1891,18 @@ const server = createServer((req, res) => {
     }
   }
 
-  // ③ API（G3 只读子集；写请求框架先立住：Origin 必须为本机或空 + X-Fish-Console: 1，G6 的写端点直接继承）
+  // ③ API（G3 只读子集；写请求框架先立住：Origin 必须为本机或空 + X-Fish-Console: 1，G6 的写端点直接继承）。
+  // Origin 校验扩展到 GET /api/actions/*（2026-11-29 审计低危③）：它们不是纯读——prune 预览会
+  // spawn 维护脚本扫库。别的网页指使你的浏览器发跨站 GET 时浏览器会带 Origin，此处正好拦下；
+  // 地址栏直接打开（无 Origin）与页面内 fetch（Origin=本机）都不受影响
   if (url.startsWith('/api/')) {
-    if (req.method !== 'GET') {
+    const originCheck = req.method !== 'GET' || url.startsWith('/api/actions/');
+    if (originCheck) {
       const origin = String(req.headers.origin ?? '');
       if (origin && origin !== `http://127.0.0.1:${PORT}` && origin !== `http://localhost:${PORT}`) {
-        return finish(403, { ok: false, code: 'E_FORBIDDEN_ORIGIN', message: '跨站写请求被拒绝' });
+        return finish(403, { ok: false, code: 'E_FORBIDDEN_ORIGIN', message: '跨站请求被拒绝' });
       }
-      if (req.headers['x-fish-console'] !== '1') {
+      if (req.method !== 'GET' && req.headers['x-fish-console'] !== '1') {
         return finish(403, { ok: false, code: 'E_MISSING_HEADER', message: '写请求必须带 X-Fish-Console: 1' });
       }
     }

@@ -1097,7 +1097,8 @@ function ctBubble(h) {
     ? '<div class="ct-silent">（她选择了沉默）</div>'
     : `<div class="ct-text">${esc(h.text).replace(/\n/g, '<br>')}</div>`;
   const think = h.thinking ? `<details class="ct-think"><summary>思考过程（${h.thinking.length} 字）</summary><div>${esc(h.thinking).replace(/\n/g, '<br>')}</div></details>` : '';
-  const meta = h.usage ? `<div class="ct-meta">${h.usage.inputTokens ?? '?'}→${h.usage.outputTokens ?? '?'} tok${h.modelMs ? ` · ${Math.round(h.modelMs / 100) / 10}s` : ''}</div>` : '';
+  // usage 数字强转（2026-11-29 审计低危⑤）：来源是 JSON，但字符串数字/坏值不拦一道会直接进 HTML
+  const meta = h.usage ? `<div class="ct-meta">${Number(h.usage.inputTokens ?? 0)}→${Number(h.usage.outputTokens ?? 0)} tok${h.modelMs ? ` · ${Math.round(h.modelMs / 100) / 10}s` : ''}</div>` : '';
   return `<div class="ct-row ${isUser ? 'ct-user' : 'ct-fish'}">${think}${body}${meta}</div>`;
 }
 

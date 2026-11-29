@@ -23,5 +23,8 @@ export function logOp(action, ok, { actor = 'cli', ms = 0, stage = null, err = n
       err: err === null ? null : String(err).slice(0, 200),
       detail,
     }) + '\n', 'utf8');
-  } catch { /* 流水失败不阻断业务 */ }
+  } catch (e) {
+    // 流水失败不阻断业务，但不再无声（2026-11-29 审计低危⑦）：流水悄悄缺一条，"谁上/下过线"就对不上账
+    try { console.error(`[ops-log] 流水写入失败（action=${action}）: ${e.message}`); } catch { /* 控制台都坏了就只剩文件侧了 */ }
+  }
 }
