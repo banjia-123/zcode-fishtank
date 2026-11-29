@@ -3,6 +3,8 @@ fish-adapter/config.json
 guard/allow-sessions.json
 fishpond/
 fishpond-template/memory/.learner-cursor
+# 适配器运行态目录：计数器/流水/隔离区，以及迁移归档的聊天全史原件（含群友聊天，绝不入库）
+fish-adapter/state/
 logs/
 *.log
 

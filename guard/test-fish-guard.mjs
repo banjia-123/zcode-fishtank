@@ -122,6 +122,21 @@ try {
   { const r = guard(T('Read', `logs/chat/${yesterday}.jsonl`)); ok(r.code === 2 && /fail-closed/.test(r.reason), 'FG23j 旧格式游标 → 同缺失处理', r.reason); }
   w('memory/.learner-cursor', JSON.stringify({ date: dstr(todayD), line: 5 }));
   ok(guard(T('Read', 'memory/vocab.json')).code === 0, 'FG23k 非 logs/chat 路径不受闸影响（恢复游标后回归）');
+
+  // —— 主日志兜底（2026-11-29 审计高危①）：鱼缸内的 chat.jsonl 及衍生文件不可读 ——
+  // 与游标无关：原件是切片化前的全史，整份都是已学，不管游标在哪一天都拒
+  const FROZEN = 'logs/chat.jsonl.migrated-2026-11-29T01-41-10-320Z';
+  w(FROZEN, '{"t":9}\n');
+  w('logs/chat.jsonl', '{"t":8}\n');
+  w('logs/speak.jsonl', '{"t":7}\n');
+  { const r = guard(T('Read', FROZEN)); ok(r.code === 2 && /聊天主日志不可读/.test(r.reason), 'FG24a Read 迁移保底原件 .migrated-* → 拒绝', r.reason); }
+  { const r = guard(T('Read', 'logs/chat.jsonl')); ok(r.code === 2 && /聊天主日志不可读/.test(r.reason), 'FG24b Read 主文件本体 chat.jsonl → 拒绝', r.reason); }
+  { const r = guard(T('Grep', FROZEN)); ok(r.code === 2 && /聊天主日志不可读/.test(r.reason), 'FG24c Grep 保底原件 → 拒绝', r.reason); }
+  ok(guard(T('Read', 'logs/speak.jsonl')).code === 0, 'FG24d 兜底只管 chat 主日志：Read speak.jsonl 不受影响');
+  w('memory/.learner-cursor', JSON.stringify({ date: '2000-01-01', line: 0 }));
+  { const r = guard(T('Read', FROZEN)); ok(r.code === 2 && /聊天主日志不可读/.test(r.reason), 'FG24e 游标拨到最早（历史切片全放行的日子）→ 保底原件照样拒绝', r.reason); }
+  rmSync(join(POND, ...FROZEN.split('/')));
+  rmSync(join(POND, 'logs', 'chat.jsonl'));
 } finally {
   try { rmSync(root, { recursive: true, force: true }); } catch { /* 临时目录 */ }
 }

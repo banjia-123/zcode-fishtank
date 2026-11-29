@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // 一次性迁移（2026-11-29 切片防线 B5）：把冻结的 chat.jsonl 按行内 ts 的本地日拆进
-// logs/chat/<日>.jsonl，原文件 rename 为 chat.jsonl.migrated-<ts> 保底（不删、可回滚），
-// 游标写成切片版 {"date":"<今日>","line":0}。
+// logs/chat/<日>.jsonl，原文件移到鱼缸外 ../fish-adapter/state/archive/chat.jsonl.migrated-<ts>
+// 保底（不删、可回滚）。不放鱼缸内：那是她的家，留在 logs/ 下等于把已学全史放回她伸手可及的
+// 地方（2026-11-29 审计高危①，守卫 ⑥ 另有兜底拦截）。游标写成切片版 {"date":"<今日>","line":0}。
 // 跑前必须停适配器（写入方下线，零竞争）；Session A 双写期的今日行跳过（切片里已有，
 // 再写入就是重复）。拆的只有 ts < 今日的行——游标此刻 = 旧总行数（全部已学），所以
 // 今日切片的行 = 双写期新消息 = 未学积压，{"date":今日,"line":0} 语义精确对齐。
 // 用法：node migrate-chat-slices.mjs [--dry-run]   （纯本地文件操作，零依赖）
-// 回滚：删掉新切片目录里迁移写入的文件（--dry-run 先看清单）+ 把 .migrated-<ts> 改回 chat.jsonl
-//       + 游标改回数字——迁移前先跑一次备份快照（README 备份与恢复章）。
-import { readFileSync, writeFileSync, appendFileSync, renameSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
+// 回滚：删掉新切片目录里迁移写入的文件（--dry-run 先看清单）+ 把 archive 里的 .migrated-<ts>
+//       移回 fishpond/logs/chat.jsonl + 游标改回数字——迁移前先跑一次备份快照（README 备份与恢复章）。
+import { readFileSync, writeFileSync, appendFileSync, renameSync, copyFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +18,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = process.env.FISH_ADAPTER_ROOT ? resolve(process.env.FISH_ADAPTER_ROOT) : HERE;
 const WORKSPACE = dirname(ROOT_DIR);
 const FISHPOND = join(WORKSPACE, 'fishpond');
+// 保底原件的归档位：鱼缸外、备份白名单外（backup.mjs 只收 state/peers）、.gitignore 内
+const ARCHIVE = join(ROOT_DIR, 'state', 'archive');
 const DRY = process.argv.includes('--dry-run');
 
 const pad2 = (n) => String(n).padStart(2, '0');
@@ -28,10 +31,12 @@ const cursorPath = join(FISHPOND, 'memory', '.learner-cursor');
 
 const fail = (m) => { console.error(`[migrate] FAIL: ${m}`); process.exit(1); };
 
-// 防呆：主文件必须在、迁移残留不能在（重跑会二次拆片/二次 rename）
-if (!existsSync(chatPath)) fail(`${chatPath} 不存在——已迁移过？查看 chat.jsonl.migrated-*`);
-const stale = existsSync(chatPath + '.migrated-') || readdirSync(join(FISHPOND, 'logs')).some((f) => f.startsWith('chat.jsonl.migrated-'));
-if (stale) fail('发现 chat.jsonl.migrated-* 残留——上次迁移未收尾，人工核对后处理，拒绝重跑');
+// 防呆：主文件必须在、迁移残留不能在（重跑会二次拆片/二次 rename）。残留可能躺在两处：
+// 旧版脚本留在鱼缸 logs/ 下的，和新版落在鱼缸外 archive/ 的
+if (!existsSync(chatPath)) fail(`${chatPath} 不存在——已迁移过？查看 state/archive/ 下的 chat.jsonl.migrated-*`);
+const hasResidue = (dir) => { try { return readdirSync(dir).some((f) => f.startsWith('chat.jsonl.migrated-')); } catch { return false; } };
+const stale = existsSync(chatPath + '.migrated-') || hasResidue(join(FISHPOND, 'logs')) || hasResidue(ARCHIVE);
+if (stale) fail('发现 chat.jsonl.migrated-* 残留（logs/ 或 state/archive/）——上次迁移未收尾，人工核对后处理，拒绝重跑');
 if (DRY) console.log('[migrate] --dry-run：只统计，不写不改名');
 
 // 逐行分组：ts → 本地日；坏行归入前一行日期（顺序文件局部连续，坏行夹在中间时归属最近的好行）；
@@ -73,9 +78,18 @@ if (DRY) { console.log('[migrate] dry-run 结束，未做任何改动'); process
 
 for (const [d, lines] of plan) appendFileSync(join(sliceDir, `${d}.jsonl`), lines.join('\n') + '\n', 'utf8');
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-renameSync(chatPath, join(FISHPOND, 'logs', `chat.jsonl.migrated-${stamp}`));
+mkdirSync(ARCHIVE, { recursive: true });
+const archived = join(ARCHIVE, `chat.jsonl.migrated-${stamp}`);
+try {
+  renameSync(chatPath, archived);
+} catch (e) {
+  // 鱼缸与适配器分属不同卷时 rename 会 EXDEV——退化为复制+删除（先确认落盘再删原件）
+  if (e.code !== 'EXDEV') throw e;
+  copyFileSync(chatPath, archived);
+  unlinkSync(chatPath);
+}
 const tmp = cursorPath + '.tmp';
 writeFileSync(tmp, JSON.stringify({ date: todayStr, line: 0 }), 'utf8');
 renameSync(tmp, cursorPath);
-console.log(`[migrate] 完成：主文件 → chat.jsonl.migrated-${stamp}；游标 → {"date":"${todayStr}","line":0}`);
+console.log(`[migrate] 完成：主文件 → ${archived}（鱼缸外归档）；游标 → {"date":"${todayStr}","line":0}`);
 console.log(`[migrate] 自查：拆片 ${total} + 今日切片已有行（readdir logs/chat/${todayStr}.jsonl）= 迁移前主文件总行数`);

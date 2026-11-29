@@ -117,6 +117,12 @@ try {
       if (m) {
         if (/^(Glob|Grep)$/i.test(tool)) deny(`日志切片不允许 ${tool}（只许 Read）: ${norm}`);
         if (m[1] < floor) deny(`已学历史切片不可读（游标: ${floor}${ok ? '' : ' 缺失，fail-closed 只放行今日'}）: ${norm}`);
+      } else if (/^logs\/chat\.jsonl(\.|$)/i.test(norm)) {
+        // 兜底（2026-11-29 审计高危①）：迁移保底原件 chat.jsonl.migrated-<ts> 曾留在鱼缸 logs/ 下，
+        // 不在切片闸的匹配范围里——"已学历史她再也读不到"对它不成立。原件已移到鱼缸外归档
+        // （fish-adapter/state/archive/）；这里再钉一道：鱼缸内只要出现 chat.jsonl 或它的任何衍生文件
+        //（回滚 / 重跑迁移 / 手工恢复带回来的），Read/Glob/Grep 一律拒绝，不依赖"它不在"这个假设
+        deny(`聊天主日志不可读（切片化前的已学全史）: ${norm}`);
       } else if (/^logs\/chat(\/|$)/i.test(norm) && /^(Glob|Grep)$/i.test(tool)) {
         deny(`日志切片目录不允许 ${tool}: ${norm}`);
       }
