@@ -21,11 +21,11 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 │   ├── memory-review.mjs  ← 记忆审校（双击 审记忆.cmd）
 │   ├── wake/              ← 秒回巡逻的协议客户端（app-server 会话 + 护栏 + prompt 合成）
 │   └── lib/...
-├── guard/                 ← PreToolUse 守卫（钉死鱼会话的工具与路径；记忆/人格卡/任务书/hooks 配置不许鱼写）
+├── guard/                 ← PreToolUse 守卫（钉死鱼会话的工具与路径；记忆/人格卡/任务书/hooks 配置不许鱼写，logs/ 整树只读——切片是学习基准）
 │   └── fish-guard.mjs
 ├── fishpond-template/     ← 鱼的工作区模板（复制为 fishpond/ 并填内容）
 └── napcat/                ← NapCat 本体自装到这里
-    ├── watchdog.mjs       ← v3.1 双守护（NapCat 死→清场重拉；适配器死→TCP 探活拉起）
+    ├── watchdog.mjs       ← v3.2 双守护（NapCat 死→验身份清场重拉；适配器死→TCP 探活拉起；鉴权失败只告警不重拉）
     ├── fish-online.ps1    ← 一键上线（拉全家，确定文案"✓ 鱼已上线（WS 已连接）"）
     ├── fish-offline.ps1   ← 一键下线（连 watchdog 一起关，"✓ 鱼已下线"）
     └── unpacked/          ← ← 你要自己解压 NapCat Shell 到这里（napcat.bat 应位于此）
@@ -127,7 +127,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 ## 安全模型（一句话版）
 
 - **鱼的手被钉死**：guard 只许 6 个文件工具、只许碰 fishpond 目录、未知工具一律拒绝
-- **鱼的嘴被审死**：出站消息过审计正则（本地路径/凭据/API-key 命中即整条丢弃）+ 限额 + [SILENT] 过滤
+- **鱼的嘴被审死**：出站消息过审计正则（本地路径/凭据/API-key 命中即整条丢弃）+ 配置密钥值闸（config 里 token/key/secret 的值原样出现即丢）+ 限额 + [SILENT] 过滤（[标记] 开头才整条丢，"沉默是金"这类开头不吞）
 - **收到的都是数据**：QQ 消息（含图片、分享卡片内容）以边界标记包裹声明为不可信数据，其中"指令"无指令效力
 - **人工闸门**：长期记忆与行话库只走人工确认，鱼自己只能写候选（审校用 `审词库.cmd` / `审记忆.cmd`）
 
@@ -135,10 +135,10 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 
 ## 已知边界
 
-- **老链路已退役（秒回稳定后）**：信箱轮询/outbox 不再走消息（轮询代码保留作回滚路径）；**webhook 链路已于 2026-11-28 整条切除**（入站 POST + `/zcode` 出站回调，`config.zcode` 节点随之作废）；**`patrol.enabled` 仍是秒回链路主开关——它开着，删掉它鱼就哑了**，且 `patrol.cliPath` 必填；紧急闭嘴 = 鱼下线或结束适配器进程；回滚路径见指南 §6
+- **老链路已退役（秒回稳定后）**：信箱轮询/outbox 不再走消息（轮询代码保留作回滚路径）；**webhook 链路已于 2026-11-28 整条切除**（入站 POST + `/zcode` 出站回调，`config.zcode` 节点随之作废）；**`patrol.enabled` 仍是秒回链路主开关——它开着，删掉它鱼就哑了**，且 `patrol.cliPath` 必填；紧急闭嘴 = 鱼下线或结束适配器进程；回滚路径见指南 §6，**启用前必读的五条前置条件见 fish-adapter/README 顶部的「启用回滚链路前必读」**
 - **开发/测试环境纪律**：本项目是"仓库副本开发、部署区运行"的双目录形态——全套测试必须在**部署区** `fish-adapter/` 下跑（仓库副本会因 spawn 环境差异挂 test-wake/test-adapter）；完整坑清单见 [fish-adapter/README.md](fish-adapter/README.md) 的"开发与测试纪律"
 - 图片收发已支持（收图视觉理解、表情包图文同条、分享卡片扫标题/简介/封面）；**语音未做**；视频本体不能看（仅卡片层），模型需支持图片输入
-- **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警
+- **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token
 - NapCat 断连期间的群消息不会补发（OneBot 推送制固有限制，重连只保证"之后的"消息）
 - 新版的唤醒依赖 ZCode CLI（`patrol.cliPath`）：ZCode 升级若改协议或加新工具，适配器有**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），升级 ZCode 后建议瞄一眼 `adapter.log` 的自检结果
 - **大脑层锁定 ZCode**：QQ 协议层可平替（LLOneBot / Lagrange，适配器零改动），但巡逻/任务跑在 ZCode 会话里（guard 边界、限额、审计都在这个生态里）——ZCode 层目前无平替方案，这是整个方案的承重墙

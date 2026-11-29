@@ -86,26 +86,33 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
    - 中文路径的 `Start-Process` 乱码——用 `node -e` spawn 代替
 5. **Git Bash 坑**：`/tmp` 是 MSYS 路径，node 读到的是 `D:\tmp`——临时文件放工作区或走管道；
    `cmd | tail` 后 `$?` 是 tail 的退出码，要真实退出码就分开跑。
-6. **热读缓存**：config/persona/名册等热文件全部 mtime 缓存（mtimeNs+size 双键）——改完
-   文件即刻生效无需重启，但同毫秒内二次覆写同一文件在测试里要注意（现键已根治撞车）。
+6. **热读缓存**：config/persona/名册等热文件全部**按内容**缓存（readCached：原始字符串比对，
+   不看时间戳）——改完文件即刻生效无需重启。前两版用 mtime 做键都踩过坑（毫秒版同毫秒撞车；
+   "纳秒版"读的 mtimeNs 在不带 bigint 时是 undefined，"修改时间变了吗"实际在比 undefined）——
+   现方案与时间戳无关，测试里同文件反复覆写不用考虑时机。
 
 ## 备份与恢复（2026-11-28）
 
 **人工节奏快照**（2026-11-28 裁决：无自动任务计划；`backup.mjs --uninstall` 已移除注册，想恢复自动随时 `--install`）到 `工作区/fishpond-backup/backup-YYYY-MM-DD/`，保留 14 份；控制台运维页可手动「立即备份」。
 
-- **备份内容**（白名单式，`--list` 可自查）：`fishpond/memory/**`（记忆/行话/名册/游标/队列/全部 .bak）、`persona.md`、`diary/**`、`emojis/**`、`.learner-prompt.md`/`.diary-prompt.md`、`fishpond/logs/**`（chat.jsonl 聊天史 / speak.jsonl 冷却+统计源）、`fishpond/state/**`（便签）、`fish-adapter/logs/` 留痕本体（wake.jsonl/audit.log/sessions.jsonl/diary-deleted.jsonl/chat-test.jsonl）+ 每份快照带 `manifest.json`（文件清单/字节数）
-- **明确不备**：`config.json` 与 `fish-adapter/backups/`（含 NapCat token 与各厂商 key——密钥不落第二处，盘坏后重配 token 约 5 分钟）；attachments/.inbox/.outbox（短缓存）；adapter.log/wake-trace.jsonl（可丢大日志）
+- **备份内容**（白名单式，`--list` 可自查）：`fishpond/memory/**`（记忆/行话/名册/游标/队列/全部 .bak）、`persona.md`、`diary/**`、`emojis/**`、`.learner-prompt.md`/`.diary-prompt.md`、`fishpond/logs/**`（`logs/chat/<日>.jsonl` 按日切片的聊天史——2026-11-29 切片版，主文件 chat.jsonl 已冻结退役 / speak.jsonl 冷却+统计源）、`fishpond/state/**`（便签）、`fish-adapter/logs/` 留痕本体（wake.jsonl/audit.log/sessions.jsonl/diary-deleted.jsonl/chat-test.jsonl）+ 每份快照带 `manifest.json`（文件清单/字节数）
+- **明确不备**：`config.json` 与 `fish-adapter/backups/`（含 NapCat token 与各厂商 key——密钥不落第二处，盘坏后重配 token 约 5 分钟）；attachments/.inbox/.outbox（短缓存）；adapter.log/wake-trace.jsonl（可丢大日志）；`fish-adapter/state/archive/`（切片化迁移的保底原件——聊天史由备份内的切片覆盖，原件仅作回滚用）
 - **忘记防线**：控制台运维页状态行显示"距上次备份 N 天"（≥3 天警示色）——人工模式的唯一安全网是看到它；`备份.cmd` 双击兜底。
 - **恢复（灾难手册）**：
   1. 重装 ZCode/NapCat/适配器（仓库克隆 + config.example.json 重填 token）
   2. 从快照按原相对路径覆盖回：`fishpond/**` → `fishpond/`，`fish-adapter/logs/**` → `fish-adapter/logs/`
-  3. ⚠️ **`.learner-cursor`/`.diary-cursor` 必须与 `chat.jsonl` 成对恢复**——游标是 chat.jsonl 的绝对行号，单恢复一边会漂移：游标新于聊天史=永远追不上学习积压；游标旧于聊天史=重复提炼旧消息
+  3. ⚠️ **`.learner-cursor` 必须与 `logs/chat/` 日切片成对恢复**（2026-11-29 切片版口径：游标是
+     JSON `{"date":"YYYY-MM-DD","line":N}`——date=切片日期，line=该切片内已学行数；`.diary-cursor`
+     已退役，日记每天重读当天切片，无需游标）——单恢复一边会漂移：游标指向不存在/过老的日期=积压
+     数字虚高（守卫历史闸会拦重读，学习不卡但账对不上）；游标超前=漏学一段。核对方法：游标 date
+     对应的切片文件存在、line ≤ 该切片实际行数
 - **局限（诚实声明）**：C:/D: 是同一块物理盘——本备份防误删/防分区损坏，**不防整盘死**。`backup.mjs --run --dest <外置盘目录>` 预留了第二目的地参数，插外置盘加一行任务计划即可升级为异地容灾。
 
 ## 安全设计（fail-closed 清单）
 
 - `allowAllWhenEmpty` 必须为 `false`，启动强制校验；`allow.groups/private` 形状校验（缺/坏拒绝启动）
-- 出站敏感信息**整条丢弃**不脱敏；审计记录在 `logs/audit.log`
+- 出站敏感信息**整条丢弃**不脱敏；审计记录在 `logs/audit.log`；配置密钥值另有第二道闸（2026-11-29 审计：config 里 token/key/secret 字段的值 ≥12 字符，原样出现在出站文本即丢——正则拦形态，这道拦值本身）
+- `limits` 形状校验（2026-11-29 审计）：核心限额必填正整数、可选字段给值即校验——缺失时限额比较全部恒 false = fail-open，拒绝启动
 - 入站正文与引用属性全部转义，防群友伪造 `</group_message>` / `mentioned="true"`
 - 唤醒零工具：`DENY_ALL` 钉死全部已知工具（含 MCP 插件全量），名单外工具由小时级自检抓漏
   并熔断（历史上已四抓漏禁——ZCode 升级后瞄一眼自检日志）
