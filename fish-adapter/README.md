@@ -25,6 +25,19 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
 出站回调）已于 2026-11-28 整条切除——**`patrol.enabled: true` 是主开关，`patrol.cliPath`
 （ZCode CLI 的 zcode.cjs 路径）为必填键，缺了启动即拒绝**。
 
+> **启用回滚链路前必读（2026-11-29 审计：前置条件从代码注释搬进文档，启用前逐条核对）**
+> 1. **启用方式是解注释，不是开关**：`adapter.mjs` 里 `startOutboxPolling(...)` 一行处于注释
+>    状态，恢复它并重启适配器才会启用；信箱时代的任务书快照在 `console/tasks-manual.json`
+>    （prompt 已是老版，恢复前先核对与现行任务书的差异）。
+> 2. **投递目标信任信箱文件内容**：轮询链路对出站 `chatId` 没有白名单校验（patrol 链路靠
+>    入站白名单天然约束，信箱链路没有这层）——启用前先想清楚"谁能往 `.outbox` 写文件"。
+> 3. **`.index.json` 索引非原子写入**：`writeFileSync` 直接落盘（bridge.mjs），适配器中途崩溃
+>    可能留半成品索引——启用后遇索引解析失败，删掉 `.index.json` 让适配器重建即可。
+> 4. **信箱文件可能半成品**：ZCode 侧写文件被中断时 outbox 里会有坏 JSON——轮询侧有三级解析
+>    兜底（degraded 处理，不静默丢），但兜底行为是"降级处理"不是"原样恢复"，别指望无损。
+> 5. **启用后第一件事**：看 `logs/dropped.jsonl` 与 adapter.log，确认没有静默丢消息；再跑一次
+>    迁移自检语义的检查（适配器在跑时**不要**动 fishpond 的日志文件）。
+
 ## 文件
 
 | 文件 | 作用 |

@@ -5,6 +5,7 @@
 // webhook 老链路已切除（2026-11-28）：POST ZCode /api/bots/webhook 入站 + /zcode 出站回调
 // 整条退役——patrol 秒回是唯一链路，file 桥只留 inbox 留档与 outbox 轮询代码（回滚见 README）
 import { createServer } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { existsSync, appendFileSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +15,14 @@ import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry } from './lib/deliver.mjs';
+
+// 常量时间 token 比较（2026-11-29 审计低危⑩）：timingSafeEqual 要求等长 Buffer，长度先比——
+// 长度可被侧信道观察到，值本身不可；两个 /outbound/test、/chat-test 端点共用
+const tokensMatch = (a, b) => {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ba.length === bb.length && timingSafeEqual(ba, bb);
+};
 import { poolExtrasFor, sortByNewest } from './lib/imgpool.mjs';
 import { createAppServerClient, DENY_ALL } from './wake/app-server.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
@@ -302,7 +311,9 @@ const server = createServer((req, res) => {
       // dryRun 默认 true（四道闸全过后原路返回，不发送不扣额度）；显式 dryRun:false 才真发（计数、进聊天记录）
       if (req.method === 'POST' && req.url === '/outbound/test') {
         const token = String(req.headers['x-console-token'] ?? '');
-        if (!cfg.console?.token || token !== cfg.console.token) {
+        // 常量时间比较（2026-11-29 审计低危⑩）：普通 === 的耗时差异理论上可被逐位侧信道猜 token，
+        // 本机回环实际风险极低，但换成标准写法零成本。长度先比（timingSafeEqual 要求等长）
+        if (!cfg.console?.token || !tokensMatch(token, cfg.console.token)) {
           log('http', 'rejected /outbound/test: bad/missing x-console-token');
           res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false,"code":"E_TOKEN"}');
           return;
@@ -358,7 +369,7 @@ const server = createServer((req, res) => {
       // sessionId 事件过滤隔离（app-server 既有机制）
       if (req.method === 'POST' && req.url === '/chat-test') {
         const token = String(req.headers['x-console-token'] ?? '');
-        if (!cfg.console?.token || token !== cfg.console.token) {
+        if (!cfg.console?.token || !tokensMatch(token, cfg.console.token)) {
           log('http', 'rejected /chat-test: bad/missing x-console-token');
           res.writeHead(403, { 'Content-Type': 'application/json' }).end('{"ok":false,"code":"E_TOKEN"}');
           return;
