@@ -6,7 +6,7 @@
 import './test-setup.mjs';
 import { createAppServerClient } from './wake/app-server.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
-import { readFileSync, writeFileSync, existsSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, copyFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ROOT_DIR } from './lib/util.mjs';
@@ -214,6 +214,37 @@ const baseCfg = {
   const safe = createWakeSafe(cfg, client);
   const r = await safe.wakeSafe('g:corrupt', 'FAKE:OK', { batchId: 'corrupt1', msgs: 1 });
   ok(r.skipped === true && /limit-daily-wakes/.test(String(r.reason)), 'W17 counters 损坏被保守拦截（fail-closed 当日哑）', JSON.stringify(r).slice(0, 100));
+  client.stop();
+}
+
+// —— W18 读失败 fail-closed（2026-11-29 审计中危③：仅 ENOENT 算首跑，其余读失败同样按上限）——
+{
+  rmSync(COUNTERS, { force: true });   // 移走 W17 的坏文件
+  mkdirSync(COUNTERS);                 // counters 路径变成目录 → readFileSync 报 EISDIR
+  const cfg = { ...baseCfg, patrol: { ...baseCfg.patrol, maxDailyWakes: 5 } };
+  const client = createAppServerClient(cfg);
+  const safe = createWakeSafe(cfg, client);
+  const r = await safe.wakeSafe('g:eisdir', 'FAKE:OK', { batchId: 'eisdir1', msgs: 1 });
+  ok(r.skipped === true && /limit-daily-wakes/.test(String(r.reason)), 'W18a 读失败（EISDIR）按已达上限拦截（不再当首跑归零）', JSON.stringify(r).slice(0, 100));
+  client.stop();
+  rmSync(COUNTERS, { recursive: true, force: true }); // 清掉目录，别污染后面的恢复步骤
+}
+
+// —— W18b saveCounters 落盘失败：不阻断唤醒 + 节流 WARN（不再静默吞）——
+{
+  const cfg = { ...baseCfg, patrol: { ...baseCfg.patrol, maxDailyWakes: 100 } };
+  const client = createAppServerClient(cfg);
+  const safe = createWakeSafe(cfg, client);
+  mkdirSync(COUNTERS + '.tmp');        // 原子写的 tmp 落点被目录占住 → 写失败
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...a) => { logs.push(a.join(' ')); origLog(...a); };
+  let r = null, threw = null;
+  try { r = await safe.wakeSafe('g:savefail', 'FAKE:OK', { batchId: 'savefail1', msgs: 1 }); } catch (e) { threw = e; }
+  console.log = origLog;
+  rmSync(COUNTERS + '.tmp', { recursive: true, force: true });
+  ok(!threw && r && (r.content === 'OK' || r.skipped || r.queued), 'W18b 落盘失败不阻断唤醒', (threw?.message ?? JSON.stringify(r)).slice(0, 100));
+  ok(logs.some((l) => /WARN wake-counters 落盘失败/.test(l)), 'W18b 落盘失败留 WARN（节流后仍可复现一次）', logs.filter((l) => /WARN/.test(l)).join(' | ').slice(0, 160));
   client.stop();
 }
 

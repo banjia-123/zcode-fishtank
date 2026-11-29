@@ -15,10 +15,16 @@ const SILENT_RE = /^\s*\[?(SILENT|沉默|不说话|pass)\]?(?![a-zA-Z])/i;
 const STATE_FILE = join(ROOT_DIR, 'state', 'wake-counters.json');
 const WAKE_LOG = join(ROOT_DIR, 'logs', 'wake.jsonl');
 
-// D13 同款保守读：损坏 = 视为已达上限（宁可哑，不可失控烧额度）；文件不存在 = 首跑，正常归零
+// D13 同款保守读：损坏 = 视为已达上限（宁可哑，不可失控烧额度）；文件不存在 = 首跑，正常归零。
+// 2026-11-29 审计中危③：旧版把"读失败"也归零——EISDIR/权限错全被当成首跑 = fail-open（当日
+// 无限唤醒）。只有 ENOENT 才是首跑语义；其余读失败与解析失败同罪，按已达上限保守拦截
 function loadCounters(maxWakes) {
-  let raw;
-  try { raw = readFileSync(STATE_FILE, 'utf8'); } catch { return { day: dayKey(), dailyWakes: 0 }; }
+  let raw = null, readErr = null;
+  try { raw = readFileSync(STATE_FILE, 'utf8'); } catch (e) { readErr = e; }
+  if (readErr) {
+    if (readErr.code === 'ENOENT') return { day: dayKey(), dailyWakes: 0 }; // 首跑
+    return { day: dayKey(), dailyWakes: maxWakes + 1, corrupted: true };    // 其余读失败保守拦
+  }
   try {
     const c = JSON.parse(raw);
     if (c && typeof c === 'object' && c.day === dayKey()) return c;
@@ -27,13 +33,21 @@ function loadCounters(maxWakes) {
     return { day: dayKey(), dailyWakes: maxWakes + 1, corrupted: true };
   }
 }
+// 落盘失败不阻断（内存值仍有效），但必须留痕：静默 catch 让"重启即清零"无从察觉。
+// 节流 WARN 5 分钟一条，磁盘真坏了也别刷屏
+let lastSaveWarnAt = 0;
 function saveCounters(c) {
   try {
     mkdirSync(join(ROOT_DIR, 'state'), { recursive: true });
     const tmp = STATE_FILE + '.tmp';
     writeFileSync(tmp, JSON.stringify(c), 'utf8');
     renameSync(tmp, STATE_FILE);
-  } catch { /* 落盘失败不阻断（内存值仍有效） */ }
+  } catch (e) {
+    if (Date.now() - lastSaveWarnAt > 5 * 60_000) {
+      lastSaveWarnAt = Date.now();
+      log('wake', `WARN wake-counters 落盘失败（重启后当日计数将清零，限额口径漂移）: ${e.message}`);
+    }
+  }
 }
 function dayKey() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; } // 本地日（原 UTC 日界归零在早 8 点，体感错位——2026-11-21 修正）
 
