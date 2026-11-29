@@ -86,7 +86,16 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
    - 中文路径的 `Start-Process` 乱码——用 `node -e` spawn 代替
 5. **Git Bash 坑**：`/tmp` 是 MSYS 路径，node 读到的是 `D:\tmp`——临时文件放工作区或走管道；
    `cmd | tail` 后 `$?` 是 tail 的退出码，要真实退出码就分开跑。
-6. **热读缓存**：config/persona/名册等热文件全部**按内容**缓存（readCached：原始字符串比对，
+6. **火绒会静默杀 `fs.cpSync`**（2026-11-29 install 探针实锤）：装了火绒（HipsDaemon）的机器上，
+   原生批量复制（CopyFileW 链）触发行为拦截——进程被 TerminateProcess，**无弹窗、无杀软日志、
+   连 `process.on('exit')` 都不触发**，`node --check` 与读文件一切正常，极难排查。JS 层逐文件
+   `readFileSync+writeFileSync` 完全存活——**安装器（install/）一律走 copyTree，禁用 cpSync**。
+   同族坑：`spawnSync('tar', ...)` 命中的是 Git 的 GNU tar（不支持 zip，`-f C:\...` 的盘符会被当
+   远程主机）——解 zip 用 `System32\tar.exe` 全路径，`-f` 传纯文件名（cwd 切到 zip 目录）。
+7. **readline/promises 的 EOF 坑**：输入流关闭（管道喂答案）时 interface 立即 close，
+   第二个 `question()` 永远挂起（unsettled top-level await）。install/shared.mjs 的问答层
+   对非 TTY 输入一次性读入按行排队，不碰 readline——新写交互脚本照抄这个模式。
+8. **热读缓存**：config/persona/名册等热文件全部**按内容**缓存（readCached：原始字符串比对，
    不看时间戳）——改完文件即刻生效无需重启。前两版用 mtime 做键都踩过坑（毫秒版同毫秒撞车；
    "纳秒版"读的 mtimeNs 在不带 bigint 时是 undefined，"修改时间变了吗"实际在比 undefined）——
    现方案与时间戳无关，测试里同文件反复覆写不用考虑时机。

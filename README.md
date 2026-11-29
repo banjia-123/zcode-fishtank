@@ -7,6 +7,8 @@
 ```
 zcode-fishtank/            ← 本包，放到任意目录（路径可含中文，不建议含空格）
 ├── README.md
+├── 初始化鱼缸.cmd         ← 一键初始化（问答生成配置 + 建鱼缸 + 装守卫 + 自检）
+├── install/               ← 一键安装脚本实体（install-napcat.mjs / init.mjs / shared.mjs）
 ├── docs/                  ← 施工指南 + 控制台指南
 ├── console/               ← 控制台（浏览器管理面板，node server.mjs 跑在 127.0.0.1:3201）
 │   ├── server.mjs         ← 零依赖服务（配置/审阅/任务/表情/运维全在这）
@@ -25,28 +27,29 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 │   └── fish-guard.mjs
 ├── fishpond-template/     ← 鱼的工作区模板（复制为 fishpond/ 并填内容）
 └── napcat/                ← NapCat 本体自装到这里
+    ├── 装NapCat.cmd       ← 一键装 NapCat（锁版本下载或本地包 + OneBot 配置自动生成）
     ├── watchdog.mjs       ← v3.2 双守护（NapCat 死→验身份清场重拉；适配器死→TCP 探活拉起；鉴权失败只告警不重拉）
     ├── fish-online.ps1    ← 一键上线（拉全家，确定文案"✓ 鱼已上线（WS 已连接）"）
     ├── fish-offline.ps1   ← 一键下线（连 watchdog 一起关，"✓ 鱼已下线"）
     └── unpacked/          ← ← 你要自己解压 NapCat Shell 到这里（napcat.bat 应位于此）
 ```
 
-## 快速开始（有 ZCode 使用经验约 2 小时；纯新人预留半天到一天走指南，人格卡打磨另算一周）
+## 快速开始（一键脚本；纯新人预留半天走指南，人格卡打磨另算一周）
 
-1. **装 NapCat**：下载 NapCat Shell 独立版，解压到 `napcat/unpacked/`（确认 `napcat\unpacked\napcat.bat` 存在）。扫码登录你的小号，按指南配置 OneBot（WS :3001 + HTTP :3000 + accessToken）。
+> 前置：装好 [Node.js](https://nodejs.org)（≥20）与 ZCode（桌面版即可），解压本包到任意目录（路径可含中文，不建议含空格）。
 
-2. **填配置（唯一配置源）**：复制 `fish-adapter/config.example.json` 为同目录 `config.json`，替换全部 `<占位符>`：
-   - `<自生成强随机token>`：自己 `node -e "console.log(require('crypto').randomBytes(20).toString('hex'))"` 生成，与 NapCat 的 onebot11 配置填同一个
-   - `<鱼QQ号>` / `<鱼名>` / `<测试群号>` / `<你的QQ号>`
-   - **占位符没填完启动会直接拒绝（fail-closed），这是特性不是 bug**
+1. **双击 `napcat/装NapCat.cmd`**——下载锁版本的 NapCat 解压到位，并按第 2 步生成的 token 自动写好 OneBot 配置（HTTP :3000 + WS :3001）。GitHub 直连不通时会自动换镜像；都不通就把浏览器下载的 zip 放到 `napcat/NapCat.Shell.zip` 再跑一次（离线兜底）。首次问答里鱼的小号 QQ 号要填对。杀软报警选"信任"（NapCat 是知名开源项目）。
 
-3. **建鱼的工作区**：复制 `fishpond-template/` 整目录为包根下 `fishpond/`，编辑 `persona-template.md`（P2 生死关，慢慢写）。模板里的占位符（`<鱼QQ号>`/`<你的QQ号>`/`<鱼名>` 等）**无需手动替换**——唤醒/任务触发时按 config.json 运行时自动填充。
+2. **双击 `初始化鱼缸.cmd`**——答 5 个问题（鱼号 / 你的号 / 群号 / 鱼名 / 简称），自动生成 `config.json`（token 自动生成并全包同源）、创建鱼的工作区 `fishpond/`（人格卡与任务书按运行名就位）、注册守卫 hook、做一遍冒烟自检（缺什么、端口被谁占了，一条条列出来）。重复跑安全（已存在的都不动）。
 
-4. **装 guard**：按指南 §P0.5 在 ZCode 里把 `guard/fish-guard.mjs` 注册为 fishpond 工作区的 PreToolUse hook，走一次信任流程；`allow-sessions.example.json` 复制为 `allow-sessions.json`（施工期把你自己的会话 ID 加进去，正式运行清空）。
+3. **写人格卡**：编辑 `fishpond/persona.md`（模板初稿已就位）——她的灵魂，慢慢写，这步没有捷径。
 
-5. **启动控制台**：`cd console && node server.mjs`（或为其建快捷方式），浏览器开 `http://127.0.0.1:3201`——配置调优、行话/记忆审阅、学习/日记任务按钮、表情包库、人格卡编辑、运维重启全在这里（详见 [docs/控制台指南.md](docs/控制台指南.md)）。
+4. **双击 `napcat/鱼上线.cmd`**——全家桶拉起，第一次弹登录窗，用鱼的小号扫码；等 60~90 秒看到「✓ 鱼已上线（WS 已连接）」。
 
-6. **点火**：双击 `napcat/鱼上线.cmd`，等 60~90 秒，看到「✓ 鱼已上线（WS 已连接）」后去群里 @你的鱼。
+5. **去群里 @鱼的名字**——她开口就通了。浏览器开 `http://127.0.0.1:3201` 看控制台（配置调优 / 审阅 / 学习任务 / 表情包 / 运维全在这里，详见 [docs/控制台指南.md](docs/控制台指南.md)）。
+
+> **手工装法（想逐项搞清楚 / 脚本跑不通时）**：按 [docs/ZCode养鱼施工指南-通用版.md](docs/ZCode养鱼施工指南-通用版.md) 分阶段施工——一键脚本就是下面这些手工步骤的编排：手动下载 NapCat 解压到 `napcat/unpacked/`、手填 `config.json`（占位符没填完启动直接拒绝，fail-closed 是特性）、按指南 §P0.5 注册 guard hook、`allow-sessions.example.json` 复制为 `allow-sessions.json`。
+> **开发者**（双目录纪律）：跳过安装器——它面向"解压即用"的新用户；部署区同步与测试纪律见 [fish-adapter/README.md](fish-adapter/README.md) 的"开发与测试纪律"。
 
 ## 新版速览：她现在是什么样的（白话版）
 
