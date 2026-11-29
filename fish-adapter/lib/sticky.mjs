@@ -11,7 +11,9 @@ export function appendNote(chatKey, kind, note) {
   const limit = LIMIT[kind === 'private' ? 'private' : 'group'];
   updatePeer(chatKey, (p) => {
     const recent = Array.isArray(p.recent) ? p.recent : [];
-    recent.push({ t: Math.floor(Date.now() / 1000), from: '', uid: '', text: '', ...note, text: String(note.text ?? '').slice(0, NOTE_TEXT_MAX) });
+    // 便签拼进 prompt 时按行拼接（renderNotes）——换行/制表符不剥会打乱报文版式，还会被当成
+    // 结构符号读出来（2026-11-29 审计低危②）。写入侧剥一次，读出侧就不用防
+    recent.push({ t: Math.floor(Date.now() / 1000), from: '', uid: '', text: '', ...note, text: String(note.text ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, NOTE_TEXT_MAX) });
     while (recent.length > limit) recent.shift(); // 超限从头裁（最旧先走）
     p.recent = recent;
   });

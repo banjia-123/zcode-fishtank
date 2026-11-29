@@ -9,8 +9,10 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, appendFileSync } fr
 import { join } from 'node:path';
 import { log, ROOT_DIR } from '../lib/util.mjs';
 
-// 与 outbound 的 SILENT_PREFIX 同款（复制而非 import：不动 S1 已验收的出站模块）
-const SILENT_RE = /^\s*\[?(SILENT|沉默|不说话|pass)\]?(?![a-zA-Z])/i;
+// 与 outbound 的 SILENT 判定同款（复制而非 import：不动 S1 已验收的出站模块）。
+// 2026-11-29 审计低危①同步收紧：[标记] 开头整条丢；裸词只有整条恰为该词才丢（防吞"沉默是金"）
+const SILENT_MARK = /^\s*\[(?:SILENT|沉默|不说话|pass)\]\s*(?![a-zA-Z])/i;
+const SILENT_BARE = /^\s*(?:SILENT|沉默|不说话|pass)\s*$/i;
 
 const STATE_FILE = join(ROOT_DIR, 'state', 'wake-counters.json');
 const WAKE_LOG = join(ROOT_DIR, 'logs', 'wake.jsonl');
@@ -158,7 +160,7 @@ export function createWakeSafe(cfg, client) {
       const r = await client.wakeOnce(prompt, { timeoutMs: wakeTimeoutMs, attachments: meta.attachments });
       const modelMs = Date.now() - modelStart;
       const content = String(r.content ?? '').trim();
-      if (SILENT_RE.test(content)) {
+      if (SILENT_MARK.test(content) || SILENT_BARE.test(content)) {
         out = { silent: true, modelMs, usage: r.usage };
         logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'silent', usage: r.usage });
         logTrace({ batchId: meta.batchId, chatKey, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'silent', prompt, thinking: r.thinking ?? null, reply: content, usage: r.usage, attachments: attPaths(meta.attachments) });

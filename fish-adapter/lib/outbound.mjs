@@ -232,11 +232,15 @@ function recordSpeak(cfg, chatKey, text, source, emojiPath) {
   }
 }
 
-// 模型说沉默就沉默——适配器层硬拦，不依赖提示词（提示词说"不想回就输出 [SILENT]"，模型可能忘）
-// 词后必须非字母：防 "password=..."、"passing" 这类正常文本被误判为 pass（冒烟测试实测抓到）
-const SILENT_PREFIX = /^\s*\[?(SILENT|沉默|不说话|pass)\]?(?![a-zA-Z])/i;
+// 模型说沉默就沉默——适配器层硬拦，不依赖提示词（提示词说"不想回就输出 [SILENT]"，模型可能忘）。
+// 2026-11-29 审计低危①收紧（旧版吞话实锤："沉默是金啊今天"开头两字命中 → 整条丢弃）：
+//   SILENT_MARK —— [标记] 开头整条丢（明确的沉默指令，标记后跟正文也算）；
+//   SILENT_BARE —— 整条恰好就是一个裸词（允许首尾空白/大小写）才丢。
+// 词后跟别的字（沉默是金 / passing / passive-aggressive）一律放行
+const SILENT_MARK = /^\s*\[(?:SILENT|沉默|不说话|pass)\]\s*(?![a-zA-Z])/i;
+const SILENT_BARE = /^\s*(?:SILENT|沉默|不说话|pass)\s*$/i;
 // 行内 SILENT 标记（2026-11-22 模型把 [SILENT] 当段落间沉默符号写在正文中间——字面漏出站）：
-// 只剥方括号标记形态，裸词不动（防误伤"沉默是金"这类正文）；开头的真沉默由 SILENT_PREFIX 整条丢
+// 只剥方括号标记形态，裸词不动（防误伤"沉默是金"这类正文）；开头的真沉默由 SILENT_MARK 整条丢
 const SILENT_INLINE = /\s*\[(?:SILENT|沉默|不说话|pass)\]/gi;
 
 // 出站审计：命中即整条丢弃，不脱敏（脱敏可能漏，漏一次就是不可逆的泄露）。
@@ -489,7 +493,7 @@ export function createOutbound(cfg, onebot, inboundState) {
     if (!text.trim() && !emojiPath) return drop('empty');
 
     // ② [SILENT] 过滤（对整段——模型可能两种格式都写）
-    if (SILENT_PREFIX.test(text)) return drop('silent');
+    if (SILENT_MARK.test(text) || SILENT_BARE.test(text)) return drop('silent');
     // ②.5 行内 [SILENT] 标记剥除：混合输出（说完话补个标记）里标记已是噪音，剥掉照发
     text = text.replace(SILENT_INLINE, '').trim();
 

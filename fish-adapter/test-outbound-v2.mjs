@@ -274,6 +274,36 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   ok(r.action === 'sent' && !body.includes('[沉默]') && body.includes('沉默是金'), '裸词"沉默"不误伤，标记形态剥除', JSON.stringify(r));
 }
 
+// SILENT 判定收紧（2026-11-29 审计低危①）：[标记] 开头整条丢、整条恰为裸词才丢——
+// "沉默是金啊今天"开头两字命中旧正则被整条吞，现在必须放行
+{
+  const drops = [
+    ['[SILENT]', '标记整条'], ['[沉默]', '中文标记整条'], ['沉默', '整条恰为裸词'],
+    ['不说话', '整条恰为裸词（中文）'], ['pass', '整条恰为裸词（英文）'], ['  [SILENT]  ', '首尾空白'],
+  ];
+  for (const [text, name] of drops) {
+    const b = calls.length;
+    const r = await outbound.processMessage({ text }, meta('805', `silent-tight-${name}.json`));
+    ok(r.action === 'dropped' && r.reason === 'silent' && segs(b).length === 0, `SILENT 收紧 · ${name}「${text.trim().slice(0, 10)}」→ 沉默`, JSON.stringify(r));
+  }
+  const passes = [
+    ['沉默是金啊今天', '裸词后跟正文（旧版整条吞的实锤）'],
+    ['passing 通过了', '英文裸词后跟字母'],
+    ['不想 pass 任何人', '裸词不在开头'],
+    ['pass！真爽', '裸词后跟标点'],
+  ];
+  let n = 0;
+  for (const [text, name] of passes) {
+    n += 1;
+    const b = calls.length;
+    const r = await outbound.processMessage({ text }, meta('806', `silent-pass-${n}.json`));
+    ok(r.action === 'sent' && segs(b).length === 1, `SILENT 收紧 · 不误伤：「${text}」（${name}）`, JSON.stringify(r));
+  }
+  const b = calls.length;
+  const r = await outbound.processMessage({ text: '[SILENT] 但还是想说两句' }, meta('807', 'silent-mark-body.json'));
+  ok(r.action === 'dropped' && r.reason === 'silent', 'SILENT 收紧 · [标记] 后带正文仍整条丢（原语义保持）', JSON.stringify(r));
+}
+
 // D4b · 部分成功即成功：第 1 段成功、第 2 段失败 → 已发的不重发、整体算 sent（不进重试）
 {
   const b = calls.length;
