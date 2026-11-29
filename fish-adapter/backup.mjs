@@ -165,14 +165,18 @@ function runSnapshot() {
       warnings.push(`${rel}：JSON 损坏（${String(e.message).slice(0, 60)}）——可能捕获了并发写的半状态，建议重跑备份`);
     }
   }
-  const chatSnap = join(snapDir, 'fishpond/logs/chat.jsonl');
+  // 游标-切片配对校验（2026-11-29 切片版）：游标 {date,line} 的 line 不得超过该日切片在快照里的
+  // 实际行数；游标不是切片版 JSON（旧格式残留）也如实报出——恢复时核对配对
   const cursorSnap = join(snapDir, 'fishpond/memory/.learner-cursor');
-  if (existsSync(chatSnap) && existsSync(cursorSnap)) {
-    const chatLines = readFileSync(chatSnap, 'utf8').split('\n').filter(Boolean).length;
-    const cur = parseInt(readFileSync(cursorSnap, 'utf8').trim(), 10);
-    if (Number.isFinite(cur) && cur > chatLines) {
-      warnings.push(`.learner-cursor(${cur}) > chat.jsonl 行数(${chatLines})——游标超前于快照聊天史（learner 并发推游标），恢复时核对配对或等待服务端硬闸回拨`);
-    }
+  if (existsSync(cursorSnap)) {
+    try {
+      const cur = JSON.parse(readFileSync(cursorSnap, 'utf8').trim());
+      if (cur && typeof cur === 'object' && /^\d{4}-\d{2}-\d{2}$/.test(String(cur.date ?? '')) && Number.isFinite(cur.line) && cur.line >= 0) {
+        const sliceSnap = join(snapDir, 'fishpond/logs/chat', `${cur.date}.jsonl`);
+        const sliceLines = existsSync(sliceSnap) ? readFileSync(sliceSnap, 'utf8').split('\n').filter(Boolean).length : 0;
+        if (cur.line > sliceLines) warnings.push(`.learner-cursor(${cur.date}:${cur.line}) > 快照切片 ${cur.date}.jsonl 行数(${sliceLines})——游标超前于快照（learner 并发推游标），恢复时核对配对`);
+      } else warnings.push('.learner-cursor 不是切片版 JSON（{"date","line"}）——旧格式残留，恢复后跑一次学习任务即可自愈回写');
+    } catch { warnings.push('.learner-cursor JSON 损坏——恢复时核对'); }
   }
   writeFileSync(join(snapDir, 'manifest.json'), JSON.stringify({
     ts: new Date().toISOString(), files: manifest, totalBytes: total, count: manifest.length,

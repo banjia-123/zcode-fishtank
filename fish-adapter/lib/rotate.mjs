@@ -1,6 +1,7 @@
 // 运行日志轮转（S4 收尾补）：append-only 日志超阈值滚成 <名>.1，旧 .1 顺移 .2（共留两份旧档）。
 // 原则：轮转的只有"运行日志"；归档类（sessions.jsonl / dropped.jsonl / diary-deleted.jsonl）是留痕本体不轮；
-// fishpond/logs/chat.jsonl 绝不动——学习任务的 .learner-cursor 是绝对行号，轮转会错位游标。
+// fishpond/logs/chat.jsonl 已冻结退役（2026-11-29 切片防线）：按日切片 logs/chat/<日>.jsonl 跨零点
+// 天然滚动（一个文件一天），游标 {date,line} 不再是绝对行号——原先"轮转会错位游标"的死锁解除。
 // Windows 注意：文件被并发持有时 rename 会失败——try-catch 跳过，下一轮再试（append 每次开闭，几乎不会锁）。
 import { statSync, renameSync, existsSync } from 'node:fs';
 import { join } from 'node:path';

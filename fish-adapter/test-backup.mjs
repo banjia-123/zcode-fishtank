@@ -31,11 +31,12 @@ mkdirSync(join(ws, 'fishpond', 'attachments'), { recursive: true }); // 排除�
 
 const w = (rel, body = 'x') => { const p = join(ws, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, body, 'utf8'); };
 w('fishpond/memory/core.md', '记忆内容');
-w('fishpond/memory/.learner-cursor', '1'); // 与 fixture chat.jsonl 行数配对（B7 再改 9999 触发警告）
+w('fishpond/memory/.learner-cursor', '{"date":"2026-11-28","line":1}'); // 切片版游标，与 fixture 切片行数配对（B7 再改 9999 触发警告）
 w('fishpond/memory/vocab.json', '{"entries":[]}');
 w('fishpond/persona.md', '# 人格');
 w('fishpond/diary/2026-11-28.md', '# 日记');
-w('fishpond/logs/chat.jsonl', '聊天史'.repeat(100));
+w('fishpond/logs/chat.jsonl', '聊天史'.repeat(100)); // 已冻结退役（切片防线），留在 fixture 里验证收集仍兼容
+w('fishpond/logs/chat/2026-11-28.jsonl', 'a\nb\nc\n'); // 游标 {date,line} 的配对对象
 w('fishpond/logs/speak.jsonl', '{"emoji":"a.png"}');
 w('fishpond/emojis/a.png', 'pngdata');
 w('fishpond/attachments/junk.png', 'cache'); // 排除对象
@@ -99,15 +100,15 @@ try {
   ok(r6.status === 0 && j6?.ok === true && Array.isArray(j6.warnings) && j6.warnings.some((x) => x.includes('roster.json') && x.includes('JSON 损坏')), 'B6 损坏 JSON 进 warnings（fail-visible 不阻断）', r6.stdout.slice(0, 160));
   ok(JSON.parse(readFileSync(join(j6.snapshot, 'manifest.json'), 'utf8')).warnings?.length === 1, 'B6b warnings 落进 manifest（且 markdown 的 .bak 不误报）');
 
-  // B7 游标超前（P2-1）：cursor > chat.jsonl 行数 → 配对警告
-  writeFileSync(join(ws, 'fishpond/memory/.learner-cursor'), '9999', 'utf8');
+  // B7 游标超前（P2-1，切片版）：cursor.line > 对应切片行数 → 配对警告
+  writeFileSync(join(ws, 'fishpond/memory/.learner-cursor'), '{"date":"2026-11-28","line":9999}', 'utf8');
   const r7 = run(['--run', '--json']);
   const j7 = jsonOf(r7.stdout);
-  ok(r7.status === 0 && j7.warnings?.some((x) => x.includes('.learner-cursor(9999)') && x.includes('游标超前')), 'B7 游标超前于聊天史 → 配对警告', r7.stdout.slice(0, 160));
+  ok(r7.status === 0 && j7.warnings?.some((x) => x.includes('.learner-cursor(') && x.includes('游标超前')), 'B7 游标超前于切片 → 配对警告', r7.stdout.slice(0, 160));
 
   // B8 正常路径零警告：修好源后重跑，warnings 消失
   writeFileSync(join(ws, 'fishpond/memory/roster.json'), '{"entries":[]}', 'utf8');
-  writeFileSync(join(ws, 'fishpond/memory/.learner-cursor'), '1', 'utf8');
+  writeFileSync(join(ws, 'fishpond/memory/.learner-cursor'), '{"date":"2026-11-28","line":1}', 'utf8');
   const r8 = run(['--run', '--json']);
   const j8 = jsonOf(r8.stdout);
   ok(r8.status === 0 && !j8.warnings?.length, 'B8 修复源后零警告（重跑自愈）');
