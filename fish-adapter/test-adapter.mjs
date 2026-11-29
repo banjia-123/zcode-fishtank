@@ -49,6 +49,45 @@ const spawnAdapter = (cfg) => {
   p.kill();
 }
 
+// —— AD1b 限额形状 fail-fast（2026-11-29 审计中危②）：limits 缺失/坏值 → 拒绝启动 ——
+{
+  const cases = [
+    [{ limits: undefined }, /limits\.maxRepliesPerMessage/, 'AD1c 整个 limits 缺失 → 拒绝启动（否则限额比较恒 false = fail-open）'],
+    [{ limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 1, maxDailyTotal: '400' } }, /maxDailyTotal/, 'AD1d maxDailyTotal 是字符串 → 拒绝启动'],
+    [{ limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 1, maxDailyTotal: 0 } }, /maxDailyTotal/, 'AD1e maxDailyTotal=0 → 拒绝启动（≥1）'],
+    [{ limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 1, maxDailyTotal: 400, maxSegments: 1.5 } }, /maxSegments/, 'AD1f 可选字段给了小数 → 拒绝启动'],
+  ];
+  for (const [over, re, name] of cases) {
+    writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...mkCfg(), ...over }, null, 1));
+    const p = spawnAdapter();
+    let err = '';
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    const code = await new Promise((r) => { p.on('exit', (c) => r(c)); setTimeout(() => r('timeout'), 8000); });
+    ok(code !== 0 && code !== 'timeout' && re.test(err), name, `exit=${code} err=${err.slice(0, 120)}`);
+    p.kill();
+  }
+}
+
+// —— AD1g 全量 limits（与部署区 config 同形，typingSecPerChar 是 0.15 这类小数）→ 合法 boot ——
+{
+  writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...mkCfg(), limits: { ...mkCfg().limits, maxRepliesPerGroupPer5Min: 8, maxWindow5MinMs: 300000, maxSegments: 4, busyMaxSegments: 2, maxTotalChars: 150, typingSecPerChar: 0.15 } }, null, 1));
+  const p = spawnAdapter();
+  let bootErr = '';
+  p.stderr.on('data', (d) => { bootErr += d.toString(); });
+  const healthy = await (async () => {
+    for (let i = 0; i < 33; i++) {
+      try {
+        const r = await fetch(`http://127.0.0.1:${PORT}/health`, { signal: AbortSignal.timeout(500) });
+        if (r.status === 200 && (await r.text()).trim() === 'ok') return true;
+      } catch { /* 未起 */ }
+      await sleep(300);
+    }
+    return false;
+  })();
+  ok(healthy, 'AD1g 全量 limits（含小数 typingSecPerChar）合法 boot', bootErr.slice(0, 120));
+  p.kill();
+}
+
 // —— AD2-AD4 合法 boot + 端点契约 ——
 {
   writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify(mkCfg(), null, 1));

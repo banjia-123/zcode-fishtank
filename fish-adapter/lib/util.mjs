@@ -156,5 +156,33 @@ export function loadConfig() {
   if (!Array.isArray(cfg.allow?.groups) || !Array.isArray(cfg.allow?.private)) {
     throw new Error('allow.groups / allow.private 必须为数组（白名单形状 fail-fast），拒绝启动');
   }
+  // 限额形状 fail-fast（2026-11-29 审计中危②）：limits 缺失或值不对时，`dailyCount >= undefined`
+  // 这类比较全部恒 false = fail-open——她可以无限说话（烧额度 + 刷屏风控风险），而且静默无感。
+  // 三个核心限额必须必填且为正整数；其余字段是代码里的 `??` 降级路径（可缺省关掉），但给了值
+  // 就必须是合法值——半坏的值比缺省更危险。typingSecPerChar 是 0.15 这类小数，走正数校验
+  const L = cfg.limits;
+  const reqInt = (name) => {
+    const v = L?.[name];
+    if (!Number.isInteger(v) || v < 1) throw new Error(`limits.${name} 必须为 ≥1 的整数（当前 ${JSON.stringify(v ?? null)}）——限额 fail-closed，拒绝启动`);
+  };
+  const optInt = (name) => {
+    const v = L?.[name];
+    if (v == null) return;
+    if (!Number.isInteger(v) || v < 1) throw new Error(`limits.${name} 存在时必须为 ≥1 的整数（当前 ${JSON.stringify(v)}），拒绝启动`);
+  };
+  const optNum = (name) => {
+    const v = L?.[name];
+    if (v == null) return;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) throw new Error(`limits.${name} 存在时必须为正数（当前 ${JSON.stringify(v)}），拒绝启动`);
+  };
+  reqInt('maxRepliesPerMessage');
+  reqInt('maxProactivePerGroupPerMinute');
+  reqInt('maxDailyTotal');
+  optInt('maxRepliesPerGroupPer5Min');
+  optInt('maxWindow5MinMs');
+  optInt('maxSegments');
+  optInt('busyMaxSegments');
+  optNum('maxTotalChars');
+  optNum('typingSecPerChar');
   return cfg;
 }
