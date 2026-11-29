@@ -4,10 +4,13 @@
 //   这就是"watchdog + NapCat 集体死亡且日志停在确认死亡"的根因。
 // v3 修复：特征串拆开拼接（命令行文本里不出现完整特征词）+ 只杀 node/QQ 进程，
 //   watchdog 与适配器的命令行不再命中。
+// v3.2（2026-11-29 审计高危②③）：单实例锁改为比对"本目录下的 watchdog.mjs"完整路径（裸
+//   'watchdog.mjs' 会把别的程序的同名脚本当成自己人，鱼缸 watchdog 静默退位、NapCat 缺岗）；
+//   端口补刀杀前先验身份——监听 3000/3001 的不是 NapCat 就放过并留日志，谁占端口杀谁的时代结束。
 // 配置：从 ../fish-adapter/config.json 读 accessToken 与 selfId（单一配置源）；
 //   约定目录布局：本脚本在 <包根>/napcat/ 下，NapCat 解压在 <包根>/napcat/unpacked/。
 // 启动：node watchdog.mjs（日志 watchdog.log 同目录）
-import { spawn, execSync } from 'node:child_process';
+import { spawn, execSync, execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +38,17 @@ function log(msg) {
   try { appendFileSync(LOG, line + '\n'); } catch { /* */ }
 }
 
+// 跑一段 PowerShell：脚本作为单个参数直传，不经 cmd.exe（少一层引号解析，路径含空格或中文也稳）。
+// 返回 stdout 文本；PowerShell 侧只输出 ASCII（5.1 的管道编码是 GBK，中文到这边会乱码），
+// 非零退出也不丢输出（Stop-Process 碰上刚退出的进程就会报错，但前面的输出仍然有效）
+function runPs(script, timeout = 15_000) {
+  try {
+    return execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8', timeout });
+  } catch (e) { return String(e.stdout ?? ''); }
+}
+// PowerShell 单引号字面量（内部单引号写成两个）；路径等动态文本一律经它进脚本，不手拼引号
+const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
+
 async function aliveOnce() {
   try {
     const res = await fetch('http://127.0.0.1:3000/get_login_info', {
@@ -55,6 +69,23 @@ async function alive() {
   return aliveOnce();
 }
 
+// 端口补刀脚本（killNapCat 第二刀）。只输出 ASCII（killed/spared + PID + 进程名），文案由调用方拼。
+// 每条自带语句结尾、空格连接成一行（-Command 的参数里不放换行：CRT 解析会把它当空白，
+// 而 PowerShell 的语句分隔只认换行或分号）
+const PORT_SWEEP_PS = [
+  "$ports = @(3000,3001);",
+  "$pat = ($ports | ForEach-Object { ':' + $_ + '\\s' }) -join '|';",
+  "$ids = @(netstat -ano | Select-String -Pattern $pat | Select-String -Pattern 'LISTENING' | ForEach-Object { ($_ -split '\\s+')[-1] } | Sort-Object -Unique | Where-Object { $_ -ne '0' });",
+  "if ($ids.Count -gt 0) {",
+  "$all = Get-CimInstance Win32_Process;",
+  "foreach ($id in $ids) {",
+  "$p = $all | Where-Object { [string]$_.ProcessId -eq $id } | Select-Object -First 1;",
+  "if (-not $p) { continue };",
+  "if ($p.Name -in @('node.exe','QQ.exe') -and (([string]$p.CommandLine) + ' ' + ([string]$p.ExecutablePath)) -match ('un' + 'packed')) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue; Write-Output ('killed ' + $p.ProcessId + ' ' + $p.Name) } else { Write-Output ('spared ' + $p.ProcessId + ' ' + $p.Name) }",
+  "}",
+  "}",
+].join(' ');
+
 function killNapCat() {
   // 特征串全部拆开拼接：本函数的完整文本会出现在 PowerShell 自身命令行里，
   // 拆开后 PowerShell / watchdog / 适配器都不会命中，只有真正的 NapCat 进程命中。
@@ -66,31 +97,40 @@ function killNapCat() {
       { timeout: 15000, shell: 'cmd.exe' }
     );
   } catch { /* 无进程 */ }
-  // 补一刀端口定位：监听 3000/3001 的进程必是 NapCat 活体（含假在线残留）
-  try {
-    execSync(
-      "powershell -NoProfile -Command \"netstat -ano | Select-String -Pattern ':3000\\s|:3001\\s' | Select-String -Pattern 'LISTENING' | ForEach-Object { ($_ -split '\\s+')[-1] } | Sort-Object -Unique | Where-Object { $_ -ne '0' } | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }\"",
-      { timeout: 15000, shell: 'cmd.exe' }
-    );
-  } catch { /* 无监听 */ }
+  // 补一刀端口定位：监听 3000/3001 的进程必是 NapCat 活体（含假在线残留）。
+  // 2026-11-29 审计高危③：旧版对监听 PID 无差别 Stop-Process——谁占了端口就杀谁。现在先验身份：
+  // 进程名 node/QQ 且命令行或可执行路径含 unpacked 才算 NapCat，不是的一律放过（spared 行 → 留日志）。
+  // 端口列表只在 $ports 一处：验证"放过"分支时换成空闲端口即可，不必动真端口
+  const out = runPs(PORT_SWEEP_PS);
+  for (const line of out.split(/\r?\n/)) {
+    const s = line.trim();
+    if (s.startsWith('spared ')) log(`端口 3000/3001 的监听者 ${s.slice(7)} 不是 NapCat（命令行与路径无 unpacked 特征），未处置——端口被占 NapCat 拉不起，请人工排查`);
+  }
 }
 
 let failStreak = 0;      // 连续失败轮数
 let restarting = false;
 
 // —— 单实例锁（C6）：重复双击"鱼上线"会并存多个 watchdog，各自 60s 周期清场重拉
-// NapCat 互相打架。枚举 node 进程里命令行含 watchdog.mjs 的其他实例，有则让位退出。
-// （枚举命令自身的命令行是 powershell.exe，不含 node.exe 过滤，不会自匹配）
-try {
-  const out = execSync(
-    "powershell -NoProfile -Command \"Get-CimInstance Win32_Process -Filter \\\"Name='node.exe'\\\" | Where-Object { ([string]$_.CommandLine) -match ('watch' + 'dog.mjs') -and $_.ProcessId -ne " + process.pid + " } | ForEach-Object { $_.ProcessId }\"",
-    { timeout: 10_000, shell: 'cmd.exe' }
-  ).toString().trim();
+// NapCat 互相打架。枚举 node 进程里"本目录下的 watchdog.mjs"的其他实例，有则让位退出。
+// 2026-11-29 审计高危②：旧匹配是裸 'watchdog.mjs'——别的程序只要也有个叫这名字的脚本在跑
+//（实锤：鲸鱼挂件的 fox-widget\watchdog.mjs），鱼缸 watchdog 就静默退位、NapCat 缺岗无人守护。
+// 现在比的是本文件所在目录的完整路径：两侧都规范成正斜杠 + 小写，两种分隔符、任意大小写的启动
+// 写法都认；特征词仍拆开拼接，PowerShell 自身命令行里不出现完整特征。
+// 局限：锁认的是绝对路径启动（上线脚本的写法）；在目录里 `node watchdog.mjs` 相对启动不互斥。
+// 枚举失败放行——锁是尽力而为，别因锁挡住唯一守护（代价是多守护互相清场，不是无人守护）
+const SELF_DIR = HERE.replace(/\\/g, '/').toLowerCase();
+const LOCK_PS = [
+  `$d = (${psq(SELF_DIR + '/')} + 'wat' + 'chdog.mjs');`,
+  "Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' | Where-Object { $_.ProcessId -ne " + process.pid + " -and (([string]$_.CommandLine) -replace '\\\\', '/').ToLower().Contains($d) } | ForEach-Object { $_.ProcessId }",
+].join(' ');
+{
+  const out = runPs(LOCK_PS, 10_000).trim();
   if (out) {
     console.error(`[watchdog] 已有实例在跑（PID ${out.split(/\s+/).join(',')}），本实例退出`);
     process.exit(0);
   }
-} catch { /* 枚举失败放行——锁是尽力而为，别因锁挡住唯一守护 */ }
+}
 
 // —— 登录宽限窗（C7）：NapCat 快速登录 60~90s、慢登录（风控/换号）更长；原先 boot 后
 // 最短 ~68s 即判死，会把刚拉起还没登录完的 NapCat 反复杀掉（自愈型竞态撞"控频防风控"红线）。
@@ -171,6 +211,6 @@ async function check() {
   setTimeout(() => { restarting = false; failStreak = 0; log('恢复检查'); }, 70_000);
 }
 
-log('watchdog v3.1 启动（60 秒周期，双轮确认才拉起；含适配器 TCP 守护）');
+log('watchdog v3.2 启动（60 秒周期，双轮确认才拉起；含适配器 TCP 守护；单实例锁按本目录路径，端口补刀验身份）');
 await check();
 setInterval(check, 60_000);
