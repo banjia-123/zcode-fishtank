@@ -6,8 +6,9 @@
 //   · 三态出口：文件不存在 = not_enabled（200，不是 404）；读失败 = degraded；正常 = ready（§6）
 //   · Host 头校验（§11-5）+ 读 120/min 写 10/min 令牌桶 + CSP/nosniff
 // 数据源：fish-adapter/logs/wake.jsonl（尾读 256KB）+ 适配器 /stats /health 代理；
-//   chat.jsonl 走 mtime 缓存热读（chatJsonlLines/todayMessageCount）——轮询路径不整文件读，
-//   只有文件变化后的单次重算才碰全文（2026-11-27 专项债修复，原先是轮询期每次整读+逐行 parse）
+//   chat 日志改读按日切片 logs/chat/<日>.jsonl（2026-11-29 切片防线，统计逻辑在 chat-slices.mjs：
+//   每文件 (mtimeMs,size) 双键缓存——轮询路径不整文件读，只有变化后的单次重算才碰全文；
+//   旧 chat.jsonl 迁移后冻结，仅考古）
 import { createServer, get as httpGet, request as httpRequest } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { execFile, execFileSync, spawn as childSpawn } from 'node:child_process';
@@ -18,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
 import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
 import { prepareTaskRun, checkTaskStray } from './task-guard.mjs';
+import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = dirname(HERE);
@@ -1303,8 +1305,8 @@ function apiAutomations() {
     try { db?.close(); } catch { /* 已关 */ }
   }
 
-  // 学习积压：.learner-cursor（已学到行）vs logs/chat.jsonl 总行数（含 cursorOverflow 显红，见 learnBacklog 注释）
-  let backlog = learnBacklog(); // 任一文件缺失 → null 不显示
+  // 学习积压：游标 {date,line} vs logs/chat/ 切片（切片版 2026-11-29；含 cursorOverflow 显红，见 learnBacklog 注释）
+  let backlog = learnBacklog(); // 游标降级时也返回（degraded 已留痕）
   let vocabMtime = null;
   try { vocabMtime = statSync(join(FISHPOND, 'memory', 'vocab.json')).mtime.toISOString(); } catch { /* 无 */ }
 
@@ -1368,30 +1370,26 @@ function effectiveTaskModel(kind) {
   };
 }
 
-// —— chat.jsonl 热读（审计专项债修复）：apiTaskStatus 处于任务运行期 5 秒轮询路径，原先每次
-// 整文件读 + split 数行/逐行 parse（成本随聊天日志线性增长，违背文件头"绝不整文件读"铁律）。
-// (mtimeMs, size) 双键缓存（2026-11-28 挂账销账）：mtimeMs 单键在"同毫秒追加两条"时不刷新
-// （积压显示差 1 行）；chat.jsonl 是 append-only，行数变化必然带来 size 变化——双键都命中才复用
-let chatLinesCache = { mtime: 0, size: -1, lines: 0 };
-function chatJsonlLines() {
-  const st = statSync(join(FISHPOND, 'logs', 'chat.jsonl'));
-  if (st.mtimeMs === chatLinesCache.mtime && st.size === chatLinesCache.size) return chatLinesCache.lines;
-  chatLinesCache = { mtime: st.mtimeMs, size: st.size, lines: readFileSync(join(FISHPOND, 'logs', 'chat.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).length };
-  return chatLinesCache.lines;
-}
-// 今日消息数（日记积压用）：(mtimeMs, size) + 本地日三 key 缓存（跨午夜失效；size 防同毫秒
-// 追加不刷新——同 chatJsonlLines 的账），避开轮询路径的逐行 parse
-let todayMsgCache = { mtime: 0, size: -1, day: '', count: 0 };
-function todayMessageCount(dayStr) {
-  const st = statSync(join(FISHPOND, 'logs', 'chat.jsonl'));
-  if (st.mtimeMs === todayMsgCache.mtime && st.size === todayMsgCache.size && todayMsgCache.day === dayStr) return todayMsgCache.count;
-  let n = 0;
-  for (const l of readFileSync(join(FISHPOND, 'logs', 'chat.jsonl'), 'utf8').split('\n')) {
-    if (!l.trim()) continue;
-    try { if (localDay(new Date(JSON.parse(l).ts)) === dayStr) n++; } catch { /* 坏行跳过 */ }
+// chat.jsonl 的行数/当日消息热读已迁往 chat-slices.mjs（2026-11-29 切片防线 B1）：
+// sliceDates / sliceLineCount / readLearnerCursor / writeLearnerCursor / backlogOf / clampCursor，
+// 独立模块可单测（test-chat-slices.mjs）。旧 chatJsonlLines / todayMessageCount 随主文件冻结一并退役
+
+function learnBacklog() {
+  const cur = readLearnerCursor(FISHPOND);
+  if (cur.degraded) logConsoleOp('learner-cursor-legacy', { note: '游标旧格式/损坏/缺失，降级 {今日,0}——历史切片视为已学，不重读' });
+  // 钳制兜底（2026-11-26/28 两犯硬闸的切片版延续）：虚推指纹（line 超过该片行数 / 日期越界）
+  // 在轮询路径直接写回——apiTaskRun 之外的所有触发路径都会被这里自愈
+  const fix = clampCursor(FISHPOND, cur);
+  if (fix) {
+    try {
+      writeLearnerCursor(FISHPOND, fix);
+      logConsoleOp('learner-cursor-clamp', { from: `${cur.date}:${cur.line}`, to: `${fix.date}:${fix.line}`, note: `AI 虚推（${fix.clamped}），代码回拨（切片版）` });
+      console.log(`[learner-clamp] 游标越界回拨: ${cur.date}:${cur.line} → ${fix.date}:${fix.line}`);
+      cur = { date: fix.date, line: fix.line };
+    } catch { /* 写回失败，overflow 照常显红 */ }
   }
-  todayMsgCache = { mtime: st.mtimeMs, size: st.size, day: dayStr, count: n };
-  return n;
+  const b = backlogOf(FISHPOND, cur);
+  return { cursorDate: cur.date, cursorLine: cur.line, chatLines: b.total, unlearned: b.unlearned, cursorOverflow: b.overflow };
 }
 
 // ── D5 共享件：三组原本逐字复制的样板收敛 ──
@@ -1416,31 +1414,11 @@ function titleKindOf(title) {
   return 'other';
 }
 
-// 学习积压快照（apiAutomations / apiTaskRun / apiTaskStatus 原先三份同构）。
+// 学习积压快照：apiAutomations / apiTaskRun / apiTaskStatus 共用（实现见上方切片版 learnBacklog）
 // null = 游标或日志读不到（调用方各自决定缺文件时"不显示/放行"）。
 // cursorOverflow（2026-11-22 实测）：learner 会话自己 Edit 游标无钳制，一次虚推到 2556（实际仅 2198 行）
 // → 积压永远算 0、空跑短路永远触发、学习链路静默断裂。越界标出，卡片显红。
-// +2 容忍带：AI 数行有 off-by-one 固有误差（11-22 实测重学 42 行写 2199，实际 2198），1~2 行无害自愈
-function learnBacklog() {
-  try {
-    const cursorPath = join(FISHPOND, 'memory', '.learner-cursor');
-    const cursor = Number(readFileSync(cursorPath, 'utf8').trim());
-    const chatLines = chatJsonlLines(); // mtime 缓存（chatJsonlLines 注释）
-    // 代码硬闸补位（2026-11-28 三犯 24812484=新旧值拼接指纹）：apiTaskRun 出口的钳制只覆盖
-    // 手动触发，cron 轮次绕过硬闸——status 端点被前端高频轮询时兜底回拨，任何触发路径都会被这里自愈
-    let effective = cursor;
-    if (cursor > chatLines + 2) {
-      try {
-        const tmp = cursorPath + '.tmp';
-        writeFileSync(tmp, String(chatLines), 'utf8');
-        renameSync(tmp, cursorPath);
-        logConsoleOp('learner-cursor-clamp', { from: cursor, to: chatLines, note: 'learnBacklog 兜底回拨（非 apiTaskRun 路径写入）' });
-        effective = chatLines;
-      } catch { /* 回拨失败维持标红 */ }
-    }
-    return { cursor: effective, chatLines, unlearned: Math.max(0, chatLines - effective), cursorOverflow: effective > chatLines + 2 };
-  } catch { return null; }
-}
+// （切片版历史：+2 容忍带与旧格式钳制随主文件退役——切片版 clampCursor 精确到行，无需容忍带）
 
 const taskRuns = new Map(); // kind -> { status, startedAt, finishedAt, sessionId, error }
 const taskEventLog = []; // 诊断：最近一次运行的事件形状（runTaskAsync 写入，status 端点暴露）
@@ -1636,19 +1614,17 @@ async function runTaskAsync(kind) {
         appendFileSync(TASK_USAGE, JSON.stringify(row) + '\n', 'utf8');
       }
     } catch { /* 流水失败不影响任务结果 */ }
-    // 学习游标越界钳制（2026-11-26 二犯，2634=2234+400 精确指纹：AI 拿 offset+limit 算游标
-    // 而非实际读到的行数，prompt 红线两犯无效——代码硬闸：任务完成后游标 > 实际行数即回拨+留痕）
+    // 学习游标越界钳制（2026-11-26 二犯，2634=2234+400 精确指纹；2026-11-29 切片版）：AI 拿
+    // offset+limit 算游标而非实际读到的行数，prompt 红线两犯无效——代码硬闸：任务完成后游标
+    // line 超过该片实际行数或日期越界即回拨+留痕（chat-slices.clampCursor）
       if (status === 'done' && kind === 'learn') {
       try {
-        const curPath = join(FISHPOND, 'memory', '.learner-cursor');
-        const cur = Number(readFileSync(curPath, 'utf8').trim());
-        const lines = chatJsonlLines(); // mtime 缓存（chatJsonlLines 注释）
-        if (cur > lines) {
-          const tmp = curPath + '.tmp';
-          writeFileSync(tmp, String(lines), 'utf8');
-          renameSync(tmp, curPath);
-          logConsoleOp('learner-cursor-clamp', { from: cur, to: lines, note: 'AI 虚推（offset+limit 指纹），代码回拨' });
-          console.log(`[learner-clamp] 游标越界回拨: ${cur} → ${lines}`);
+        const cur = readLearnerCursor(FISHPOND);
+        const fix = clampCursor(FISHPOND, cur);
+        if (fix) {
+          writeLearnerCursor(FISHPOND, fix);
+          logConsoleOp('learner-cursor-clamp', { from: `${cur.date}:${cur.line}`, to: `${fix.date}:${fix.line}`, note: `AI 虚推（${fix.clamped}），代码回拨（切片版）` });
+          console.log(`[learner-clamp] 游标越界回拨: ${cur.date}:${cur.line} → ${fix.date}:${fix.line}`);
         }
       } catch { /* 校验失败不影响任务结果 */ }
     }
@@ -1722,7 +1698,7 @@ function apiTaskRun(body) {
     if (bl) {
       // 游标越界（虚推超过实际行数）时积压恒为 0——不能让"积压 0"把学习永久短路，
       // 提示里点名，让人一眼看到该修游标而不是以为没新消息
-      if (bl.cursorOverflow) return { started: false, skipped: 'cursor-overflow', message: `游标越界（已学到 ${bl.cursor} 行 > 日志现有 ${bl.chatLines} 行）——游标虚高，学习被拦下；请回拨 .learner-cursor 后重试` };
+      if (bl.cursorOverflow) return { started: false, skipped: 'cursor-overflow', message: `游标越界（${bl.cursorDate}:${bl.cursorLine} > 切片实际 ${bl.chatLines} 行）——游标虚高，学习被拦下；请把 .learner-cursor 改为 JSON {"date":"<切片日>","line":<行数>} 后重试` };
       if (bl.unlearned === 0) return { started: false, skipped: 'no-backlog', message: '积压 0 行——没有新消息可学，本次跳过（不调模型）' };
     } // null = 读不到就放行，让任务自己处理
   }
@@ -1747,7 +1723,7 @@ function apiTaskStatus() {
   const withDiag = { ...runs };
   if (taskEventLog.length) withDiag.__events = taskEventLog.slice(0, 10);
   // 学习积压（cursorOverflow 同 apiAutomations：虚推越界要显红，学习链路静默断裂不能无感知）
-  let backlog = learnBacklog(); // 缺文件 → null 不显示
+  let backlog = learnBacklog(); // 游标降级时也返回（degraded 已留痕，见 learnBacklog 注释）
   let vocabMtime = null;
   try { vocabMtime = statSync(join(FISHPOND, 'memory', 'vocab.json')).mtime.toISOString(); } catch { /* 无 */ }
   // 日记积压（G9 加菜）：今日是否已写 / 今日素材（今天群消息行数）/ 连续记录 / 最近 7 天缺口。
@@ -1760,7 +1736,7 @@ function apiTaskStatus() {
     const tf = files.find((f) => f === `${today}.md`);
     let todayMsgs = 0;
     try {
-      todayMsgs = todayMessageCount(today); // mtime+日 双 key 缓存（todayMessageCount 注释）
+      todayMsgs = sliceLineCount(FISHPOND, today); // 当日切片行数（切片名 = 写入时刻本地日，语义同旧逐行过滤）
     } catch { /* 无日志 = 0 条素材 */ }
     const streakFrom = new Date();
     if (!daySet.has(today)) streakFrom.setDate(streakFrom.getDate() - 1);
