@@ -6,8 +6,10 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $PKG = Split-Path -Parent $PSScriptRoot
 Write-Host ''
 Write-Host '[下线] 正在关闭 watchdog 与 NapCat（按 unpacked 特征精确匹配，不会碰主号 QQ）...'
+# watchdog 匹配必须限定鱼缸路径（napcat\watchdog.mjs）：裸 'watchdog' 会误杀别的程序的 watchdog
+#（2026-11-29 实锤：鲸鱼挂件的 fox-widget\watchdog.mjs 被当鱼缸的杀了）
 Get-CimInstance Win32_Process | Where-Object {
-    $_.Name -eq 'node.exe' -and ([string]$_.CommandLine) -match 'watchdog'
+    $_.Name -eq 'node.exe' -and ([string]$_.CommandLine) -match 'napcat[/\\]watchdog\.mjs'
 } | ForEach-Object {
     Stop-Process -Id $_.ProcessId -Force
     Write-Host ("  已关 watchdog PID " + $_.ProcessId)

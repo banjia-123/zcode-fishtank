@@ -30,8 +30,10 @@ try {
     Write-Host ('[上线][失败] NapCat 拉不起：' + $_.Exception.Message + '（napcat.bat 路径/权限？）')
 }
 Write-Host '[上线] 检查 watchdog...'
-# 在跑检查：重复双击"鱼上线"会并存多个 watchdog（各自 60s 清场重拉 NapCat 互相打架）
-$wd = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { ([string]$_.CommandLine) -match 'watchdog\.mjs' }
+# 在跑检查：重复双击"鱼上线"会并存多个 watchdog（各自 60s 清场重拉 NapCat 互相打架）。
+# 必须限定鱼缸路径（napcat\watchdog.mjs）：裸 'watchdog\.mjs' 会把别的程序的 watchdog（如鲸鱼挂件
+# fox-widget\watchdog.mjs）误判成"已在运行"而跳过拉起——鱼缸 watchdog 缺岗无人守护 NapCat
+$wd = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { ([string]$_.CommandLine) -match 'napcat[/\\]watchdog\.mjs' }
 if ($wd) {
     Write-Host ('  watchdog 已在运行 PID ' + ($wd.ProcessId -join ','))
 } else {
