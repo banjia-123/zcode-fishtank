@@ -49,22 +49,29 @@ function runPs(script, timeout = 15_000) {
 // PowerShell 单引号字面量（内部单引号写成两个）；路径等动态文本一律经它进脚本，不手拼引号
 const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
+// 探测一次，返回 alive / dead / auth-fail。2026-11-29 审计中危④：NapCat 鉴权失败实测是
+// HTTP 403 + {"message":"token verify failed!"}（带不带鉴权头都一样）——它是活体，token 配错
+// 而已。旧版任何非匹配响应都算死 → 清场重拉 NapCat：NapCat 本身没坏，重拉只是表演，还可能
+// 撞"控频防风控"红线。auth-fail 只告警不杀
 async function aliveOnce() {
   try {
     const res = await fetch('http://127.0.0.1:3000/get_login_info', {
       headers: { Authorization: `Bearer ${TOKEN}` },
       signal: AbortSignal.timeout(5000),
     });
+    if (res.status === 401 || res.status === 403) return 'auth-fail';
     const j = await res.json();
-    return j?.data?.user_id === Number(QQ);
+    return j?.data?.user_id === Number(QQ) ? 'alive' : 'dead';
   } catch {
-    return false;
+    return 'dead'; // 连不上/超时/响应非 JSON——才是真死亡
   }
 }
 
-// 两次探测都失败才算死（NapCat 忙时偶发超时是常态，不能单次定罪）
+// 两次探测都 dead 才算死（NapCat 忙时偶发超时是常态，不能单次定罪）；
+// auth-fail 是稳定的配置错，重试也一样，直接上报不等第二轮
 async function alive() {
-  if (await aliveOnce()) return true;
+  const a = await aliveOnce();
+  if (a !== 'dead') return a;
   await new Promise((r) => setTimeout(r, 8000));
   return aliveOnce();
 }
@@ -110,6 +117,7 @@ function killNapCat() {
 
 let failStreak = 0;      // 连续失败轮数
 let restarting = false;
+let authWarnAt = 0;      // 上次鉴权失败告警时间（节流）
 
 // —— 单实例锁（C6）：重复双击"鱼上线"会并存多个 watchdog，各自 60s 周期清场重拉
 // NapCat 互相打架。枚举 node 进程里"本目录下的 watchdog.mjs"的其他实例，有则让位退出。
@@ -163,8 +171,8 @@ async function checkAdapter() {
   adapterFailStreak += 1;
   log(`适配器端口 3200 无响应（连续第 ${adapterFailStreak} 轮）`);
   if (adapterFailStreak < 2) return; // 防抖一轮
-  // NapCat 不在线时不拉适配器——整机下线场景走 NapCat 拉起流程（适配器随上线脚本恢复）
-  if (!(await aliveOnce())) { log('适配器无响应但 NapCat 也不在线——判定整机下线，不拉'); return; }
+  // NapCat 不在线（或鉴权失败——此时适配器 WS 同样连不上）不拉适配器——整机下线场景走 NapCat 拉起流程
+  if ((await aliveOnce()) !== 'alive') { log('适配器无响应且 NapCat 不在线或鉴权失败——判定整机不可用，不拉'); return; }
   adapterStarting = true;
   log('确认适配器死亡，拉起…');
   try {
@@ -179,10 +187,22 @@ async function checkAdapter() {
 
 async function check() {
   if (restarting) return;
-  if (await alive()) {
+  const verdict = await alive();
+  if (verdict === 'alive') {
     if (failStreak > 0) log('恢复在线');
     failStreak = 0;
     await checkAdapter(); // NapCat 在线的前提下检查适配器
+    return;
+  }
+  if (verdict === 'auth-fail') {
+    // NapCat 活着、只是 token 对不上：不清场不重拉（重拉是表演，还可能撞控频防风控红线）。
+    // 节流告警 5 分钟一条；适配器守护照常（它探的是 3200 的 TCP，不受 OneBot token 影响）
+    if (failStreak > 0) { failStreak = 0; log('在线但鉴权失败，重新计数'); }
+    if (Date.now() - authWarnAt > 5 * 60_000) {
+      authWarnAt = Date.now();
+      log('NapCat 在线但鉴权失败（401/403）——config 的 onebot.accessToken 与 NapCat 不一致？不判死不重拉，请人工核对');
+    }
+    await checkAdapter();
     return;
   }
   failStreak += 1;
