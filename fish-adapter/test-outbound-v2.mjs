@@ -71,7 +71,7 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
 // 用例 3 · 某行含盘符路径 → 整条丢弃 + audit.log 有记录且不含原文（D12）
 {
   const b = calls.length;
-  const r = await outbound.processMessage({ lines: ['看看这个', '就在 C:\\Users\\Administrator\\secret.txt 里'] }, meta('300', 'c3.json'));
+  const r = await outbound.processMessage({ lines: ['看看这个', '就在 C:\\Users\\Someone\\secret.txt 里'] }, meta('300', 'c3.json'));
   ok(r.action === 'dropped' && r.reason === 'audit-win-path' && segs(b).length === 0, '3a 盘符路径整条丢弃', JSON.stringify(r));
   const tail = readFileSync(AUDIT_LOG, 'utf8').trim().split('\n').at(-1);
   ok(tail.includes('rule=win-path') && tail.includes('fp='), '3b audit.log 有指纹记录', tail.slice(0, 120));
@@ -83,6 +83,65 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   const b = calls.length;
   const r = await outbound.processMessage({ lines: ['密钥是 sk-abcdefghijklmnop'] }, meta('300', 'c4.json'));
   ok(r.action === 'dropped' && r.reason === 'audit-api-key' && segs(b).length === 0, '4 sk- 整条丢弃', JSON.stringify(r));
+}
+
+// 用例 4b · 审计覆盖面回归组（2026-11-29 审计中危①：探针实测的漏报样本入册）。每条都应整条丢弃
+{
+  const samples = [
+    ['audit-win-path', '配置在 d:/users/someone/app/config.json 里'],
+    ['audit-win-path', '小写盘符 c:\\Users\\Someone\\notes.txt 打不开'],
+    ['audit-any', '看这个 file:///C:/SomeDir/notes/x.png'],
+    ['audit-file-uri', '备份在 file://nas.local/share/pic.png'],
+    ['audit-unc-path', '共享在 \\\\nas.local\\media\\pics'],
+    ['audit-unc-path-slash', '//nas.local/media/pics 也能访问'],
+    ['audit-credential', 'api_key: "abcd1234abcd1234"'],
+    ['audit-credential', 'api key=abcd1234abcd1234'],
+    ['audit-credential', 'authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5'],
+    ['audit-bearer', 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc'],
+    ['audit-credential', 'access token=9f8e7d6c5b4a3210'],
+    ['audit-api-key', 'sk-abcdefghijklmnop'],
+  ];
+  for (const [rule, text] of samples) {
+    const b = calls.length;
+    const r = await outbound.processMessage({ text }, meta('300', 'c4b.json'));
+    const dropped = r.action === 'dropped' && /^audit-/.test(r.reason) && segs(b).length === 0;
+    ok(rule === 'audit-any' ? dropped : dropped && r.reason === rule, `4b ${rule} ←「${text.slice(0, 24)}…」`, JSON.stringify(r));
+  }
+}
+
+// 用例 4c · 不误伤回归：正常聊天文本不命中任何审计规则（照发；各用独立 inboxFile 防 maxRepliesPerMessage 干扰）
+{
+  let n = 0;
+  for (const text of ['昨晚 12:30 才睡', '去 https://example.com/a?b=1 看看', '这个 passed 检查了', 'api 接口今天抽风']) {
+    n += 1;
+    const b = calls.length;
+    const r = await outbound.processMessage({ text }, meta('100', `c4c-${n}.json`));
+    ok(r.action === 'sent' && segs(b).length === 1, `4c 不误伤：「${text}」`, JSON.stringify(r));
+  }
+}
+
+// 用例 4d · 密钥值第二道闸（④.6，代码内置）：配置里 token/key/secret 字段的值出现在出站文本 → 整条丢弃
+{
+  const cfg2 = JSON.parse(JSON.stringify(cfg));
+  cfg2.onebot.accessToken = 'fake-token-value-0123456789';
+  cfg2.console = { token: 'console-secret-value-9876' };
+  const outbound2 = createOutbound(cfg2, onebot, inboundState);
+  for (const [name, text] of [
+    ['原样', '我的令牌是 fake-token-value-0123456789 别外传'],
+    ['大小写变体', 'Fake-Token-Value-0123456789 变个大小写也拦'],
+    ['嵌套字段', 'console-secret-value-9876 是页面口令'],
+  ]) {
+    const b = calls.length;
+    const r = await outbound2.processMessage({ text }, meta('300', 'c4d.json'));
+    ok(r.action === 'dropped' && r.reason === 'audit-config-secret' && segs(b).length === 0, `4d 密钥值闸 ${name} → 丢弃`, JSON.stringify(r));
+  }
+  // 短值（<12 字符）不进闸：不把正常词误伤成密钥
+  const cfg3 = JSON.parse(JSON.stringify(cfg));
+  cfg3.onebot.accessToken = 'short1';
+  const outbound3 = createOutbound(cfg3, onebot, inboundState);
+  const b = calls.length;
+  const r = await outbound3.processMessage({ text: '今天 short1 聊聊天气' }, meta('100', 'c4e.json'));
+  ok(r.action === 'sent' && segs(b).length === 1, '4d 短值不进闸（<12 字符不误伤）', JSON.stringify(r));
 }
 
 // 用例 5 · silent 最高优先：lines + silent:true → 一条不发

@@ -239,13 +239,43 @@ const SILENT_PREFIX = /^\s*\[?(SILENT|沉默|不说话|pass)\]?(?![a-zA-Z])/i;
 // 只剥方括号标记形态，裸词不动（防误伤"沉默是金"这类正文）；开头的真沉默由 SILENT_PREFIX 整条丢
 const SILENT_INLINE = /\s*\[(?:SILENT|沉默|不说话|pass)\]/gi;
 
-// 出站审计：命中即整条丢弃，不脱敏（脱敏可能漏，漏一次就是不可逆的泄露）
+// 出站审计：命中即整条丢弃，不脱敏（脱敏可能漏，漏一次就是不可逆的泄露）。
+// 2026-11-29 审计中危①放宽覆盖面（探针实测旧规则对 10 条样本漏掉大半）：
+//   盘符大小写不敏感 + 正反斜杠（d:/users/x/y 与 D:\Users\x\y 同样拦）；
+//   file:// URI 单列一条；UNC 的正斜杠形态行首/空白后锚定（协议相对 URL 里的 // 不误伤，
+//   反斜杠形态不锚定——正文里 \\ 出现的场景本就少）；
+//   credential 关键词扩到 authorization/bearer/access token/api token/secret key，值前允许可选引号；
+//   Bearer 令牌单独一条（"Bearer eyJ…" 的值前面没有 key: 形态，credential 抓不到）。
+// 误伤的代价是她少说一句话，漏的代价是不可逆泄露——往宽里收。
 const BLOCK_RULES = [
-  { name: 'win-path', re: /[A-Z]:\\[^\s"'<>|]{3,}/g },
-  { name: 'unc-path', re: /\\\\[\w.-]+\\[\w$.-]+/g },
-  { name: 'credential', re: /(api[_-]?key|token|secret|password|passwd)\s*[:=]\s*\S{8,}/gi },
+  // 盘符前不能是字母数字：https:// 的 "s:/" 是字母+冒号+斜杠，没有这条防线她会发的每个链接都被整条丢弃
+  { name: 'win-path', re: /(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>|]{3,}/g },
+  { name: 'unc-path', re: /\\\\[\w.-]+[\\/][\w$.-]+/g },
+  { name: 'unc-path-slash', re: /(?:^|\s)\/\/[\w.-]+\/[\w$.-]+/g },
+  { name: 'file-uri', re: /\bfile:\/\/\/?[^\s"'<>|]{3,}/gi },
+  // 值部分允许可选的 "bearer " 前缀：authorization: Bearer eyJ… 的真值带空格，裸 \S{8,} 会断在空格上
+  { name: 'credential', re: /\b(?:api[\s_-]?key|api[\s_-]?token|access[\s_-]?token|authorization|bearer|secret[\s_-]?key|secret|password|passwd|pass)\s*[:=]\s*["']?(?:bearer\s+)?\S{8,}/gi },
+  { name: 'bearer', re: /\bbearer\s+[A-Za-z0-9._~+/=-]{16,}/gi },
   { name: 'api-key', re: /\bsk-[A-Za-z0-9]{16,}\b/g },
 ];
+
+// ④.6 密钥值第二道闸的数据源（2026-11-29 审计中危①b，代码内置、不进禁词表）：
+// 配置里字段名含 token/key/secret 的字符串值（≥12 字符，短的凑不成密钥还会误伤正文）。
+// 正则拦"形态"，这道拦"值本身"——正则再怎么改总有没覆盖的形态，值真泄露时兜底。
+// 数组值按父键名判定。cfg 常驻内存，每条出站消息遍历一次成本可忽略；不缓存——测试里 cfg 每次新建
+function collectSecretValues(obj, out = [], depth = 0) {
+  if (depth > 4 || !obj || typeof obj !== 'object') return out;
+  for (const [k, v] of Object.entries(obj)) {
+    if (!/token|key|secret/i.test(k)) {
+      if (v && typeof v === 'object') collectSecretValues(v, out, depth + 1);
+      continue;
+    }
+    if (typeof v === 'string' && v.length >= 12) out.push(v);
+    else if (Array.isArray(v)) out.push(...v.filter((x) => typeof x === 'string' && x.length >= 12));
+    else if (v && typeof v === 'object') collectSecretValues(v, out, depth + 1);
+  }
+  return out;
+}
 // 内网 IP 默认关闭（误伤率高：群里聊"192.168.1.1 连不上"很常见）。要开就 config.audit.blockPrivateIP: true
 const PRIVATE_IP_RE = /\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b192\.168\.\d{1,3}\.\d{1,3}\b|\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/;
 
@@ -498,6 +528,14 @@ export function createOutbound(cfg, onebot, inboundState) {
     if (qqHit) {
       auditAlert('qq-leak', 'QQ号 ' + qqHit.slice(0, 3) + '****', text, chatKey);
       return drop('qq-leak');
+    }
+    // ④.6 密钥值第二道闸（2026-11-29 审计中危①b）：配置里的密钥值原样（含大小写变体）出现在
+    // 出站文本 → 整条丢弃。值只进内存比较，不落日志不进审计原文（auditAlert 只记规则名+指纹）
+    for (const s of collectSecretValues(cfg)) {
+      if (text.toLowerCase().includes(s.toLowerCase())) {
+        auditAlert('leak', 'config-secret', text, chatKey);
+        return drop('audit-config-secret');
+      }
     }
     if (cfg.audit?.blockPrivateIP && PRIVATE_IP_RE.test(joined)) {
       auditAlert('leak', 'private-ip', joined, chatKey);
