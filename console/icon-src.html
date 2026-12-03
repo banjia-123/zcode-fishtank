@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!--
+  鱼缸控制台图标的源文件。改图标就改这一份，然后跑：node build-icons.mjs <浏览器可执行文件>
+  （它会按 16/24/32/48/64/128/256 七个尺寸把本页渲染成透明 PNG，打包成 favicon.ico，另存 icon-256.png）
+
+  favicon.ico 同时是两处的东西：浏览器标签页图标，和桌面「鱼缸控制台」快捷方式的图标（快捷方式直接指向它）。
+
+  画面是一块微缩的"鱼缸"：水体渐变 + 右上粉灯 + 玻璃高光 + 气泡，中间是页面左上角那条小鱼
+  （同形，提亮以在蓝底上立住）。页面里 SVG 铺满视口（100vw × 100vh），渲染器把视口设成多大，图标就是多大。
+-->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  svg { display: block; width: 100vw; height: 100vh; }
+  /* 小尺寸专用（视口宽度 = 图标尺寸）：标签页上的 16px 里气泡只是噪点，鱼太细则认不出——
+     24px 及以下藏掉气泡、鱼放大到占满缸、边框加粗、去掉会糊成一片的投影 */
+  @media (max-width: 24px) {
+    .bubbles { display: none; }
+    .fish { transform: translate(19.2px, 80.4px) scale(3.4); filter: none; }
+    .eye { r: 3px; }
+    .rim { stroke-width: 14; }
+  }
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tank" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3a93e0"/>
+      <stop offset=".5" stop-color="#15509f"/>
+      <stop offset="1" stop-color="#0a2f66"/>
+    </linearGradient>
+    <radialGradient id="lamp" cx=".84" cy=".1" r=".52">
+      <stop offset="0" stop-color="#ffa3c9" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#ffa3c9" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="floor" cx=".42" cy="1.06" r=".62">
+      <stop offset="0" stop-color="#4fd0ea" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#4fd0ea" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".26"/>
+      <stop offset=".52" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#eef9ff"/>
+      <stop offset=".5" stop-color="#93ccff"/>
+      <stop offset="1" stop-color="#ffa3c9"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-70%" width="160%" height="240%">
+      <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#031229" flood-opacity=".5"/>
+    </filter>
+  </defs>
+
+  <!-- 缸壁：水体 / 粉灯 / 缸底反光 / 顶部玻璃高光 -->
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#tank)"/>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#lamp)"/>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#floor)"/>
+  <rect x="6" y="6" width="244" height="244" rx="56" fill="url(#gloss)"/>
+
+  <!-- 气泡 -->
+  <g class="bubbles">
+    <circle cx="181" cy="71" r="13" fill="#ffffff" fill-opacity=".1" stroke="#e6f5ff" stroke-opacity=".6" stroke-width="4"/>
+    <circle cx="176" cy="66" r="3.4" fill="#ffffff" fill-opacity=".9"/>
+    <circle cx="207" cy="44" r="8" fill="#ffffff" fill-opacity=".08" stroke="#e6f5ff" stroke-opacity=".42" stroke-width="3.2"/>
+    <circle cx="204" cy="41" r="2.2" fill="#ffffff" fill-opacity=".8"/>
+  </g>
+
+  <!-- 鱼：64x28 的小鱼放大 2.9 倍居中，略偏下给气泡留位 -->
+  <g class="fish" filter="url(#shadow)" transform="translate(35.2 95.4) scale(2.9)">
+    <path d="M50 14 L62 5 L58 14 L62 23 Z" fill="#ff9fc6"/>
+    <path d="M4 14 C14 4, 40 3, 52 14 C40 25, 14 24, 4 14 Z" fill="url(#body)"/>
+    <path d="M22 6.5 C27 1.5, 35 2, 37 6.2 C32 6.6, 27 6.8, 22 6.5 Z" fill="#5aaef2" fill-opacity=".78"/>
+    <path d="M19 17 C22 20.5, 25 22, 28 21.4 C25.4 19, 22.4 18, 19 17 Z" fill="#5aaef2" fill-opacity=".6"/>
+    <circle class="eye" cx="13" cy="12" r="2.1" fill="#ffffff"/>
+  </g>
+
+  <!-- 玻璃边框的亮线 -->
+  <rect class="rim" x="8.5" y="8.5" width="239" height="239" rx="53.5" fill="none" stroke="#d6ecff" stroke-opacity=".62" stroke-width="5"/>
+</svg>
+</body>
+</html>
