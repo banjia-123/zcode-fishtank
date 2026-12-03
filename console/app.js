@@ -98,7 +98,7 @@ function renderHealth() {
     lastGood.health = j.data;
     renderModeSwitch(Boolean(a.online));
     if (a.online) {
-      setPill('#pill-adapter', a.stats || a.quotas ? 'ok' : 'warn', `适配器 <b>在线</b> <span class="mono" style="color:#6f838d">${a.ms}ms</span>`);
+      setPill('#pill-adapter', a.stats || a.quotas ? 'ok' : 'warn', `适配器 <b>在线</b> <span class="mono" style="color:var(--mute)">${a.ms}ms</span>`);
       const pt = a.patrol;
       if (pt) {
         const cls = !pt.enabled ? 'warn' : (pt.toolsOk === false ? 'err' : 'ok');
@@ -795,7 +795,7 @@ async function loadConfig(reload) {
     }
     return `<div class="cfg-card">
       <div class="card-head"><h2>${g}</h2></div>
-      ${gi === 3 ? `<div style="padding:8px 14px 0;font-size:10.5px;color:#54656e;line-height:1.6">下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。</div>` : ''}
+      ${gi === 3 ? `<div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。</div>` : ''}
       <div class="cfg-body">${rows.map((r) => renderRow(r, d.config)).join('')}</div>
     </div>`;
   }).join('');
@@ -1262,8 +1262,8 @@ async function loadTrash() {
     $('#trash-hint').textContent = '';
     return;
   }
-  list.innerHTML = t.items.map((i) => `<div style="display:grid;grid-template-columns:64px 1fr auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid rgba(36,49,56,.5)">
-    <img loading="lazy" src="/api/emoji-trash-img?name=${encodeURIComponent(i.trashName)}" style="width:64px;height:64px;object-fit:contain;border-radius:4px;background:#101820">
+  list.innerHTML = t.items.map((i) => `<div style="display:grid;grid-template-columns:64px 1fr auto;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)">
+    <img loading="lazy" src="/api/emoji-trash-img?name=${encodeURIComponent(i.trashName)}" style="width:64px;height:64px;object-fit:contain;border-radius:4px;background:rgba(4,16,38,.4)">
     <div>
       <div style="font-size:12px;color:#cfdde4">${esc(i.name)}</div>
       <div class="send-meta">${i.deletedAt ? esc(i.deletedAt.replace('T', ' ').slice(0, 16)) : '—'} 删除 · ${(i.size / 1024).toFixed(0)}KB${i.oldDesc ? ` · 原描述：${esc(i.oldDesc.slice(0, 30))}` : ' · 原描述未留档'}</div>
@@ -1316,7 +1316,7 @@ async function loadOps() {
       ['状态', `<span class="send-ok">在线</span>`], ['PID', h.pid], ['运行时长', up >= 60 ? `${Math.floor(up / 60)} 小时 ${up % 60} 分` : `${up} 分钟`],
       ['模式', h.mode], ['WS 连 NapCat', h.patrol?.napcatConnected ? '✓ 已连接' : '✗ 未连接'],
       ['工具面自检', `${h.patrol?.toolsOk === false ? '✗ 熔断中' : '✓ 正常'} · ${h.patrol?.selfCheckModel ? `${h.patrol.selfCheckModel.modelId}/${h.patrol.selfCheckModel.reasoningLevel ?? '默认档'}` : '跟随聊天'}`], ['app-server', h.patrol?.appServerAlive ? '存活' : '未拉起'],
-    ].map(([k, v]) => `<div class="side-card-row" style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px;border-bottom:1px solid rgba(36,49,56,.5)"><span class="k" style="color:var(--dim)">${k}</span><span style="font-family:var(--mono);font-size:11px;color:#b9c9d1">${v}</span></div>`).join('');
+    ].map(([k, v]) => `<div class="side-card-row" style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px;border-bottom:1px solid var(--line)"><span class="k" style="color:var(--dim)">${k}</span><span style="font-family:var(--mono);font-size:11px;color:#b9c9d1">${v}</span></div>`).join('');
     const w = h.quotas?.wakes, s = h.quotas?.says;
     $('#ops-quota').innerHTML = w && s
       ? [['思考', `${w.dailyWakes}/${w.maxDailyWakes}`], ['说话', `${s.dailyCount}/${s.maxDailyTotal}`], ['私聊', `${w.privateWakes}/${w.privateMaxPerDay}`]]

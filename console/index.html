@@ -5,14 +5,49 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=g9">
+<link rel="stylesheet" href="/style.css?v=tank1">
 </head>
 <body>
+<!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
+     气泡 / 光斑 / 鱼在卡片间的水体里是清晰的，隔着磨砂玻璃面板成为模糊的光点。纯 CSS 动画，无脚本 -->
+<div class="tank" aria-hidden="true">
+  <div class="glow g1"></div>
+  <div class="glow g2"></div>
+  <div class="glow g3"></div>
+  <div class="bubbles">
+    <i style="--x:5%;--s:9px;--d:23s;--dl:-4s;--sw:14px;--o:.7"></i>
+    <i style="--x:12%;--s:14px;--d:29s;--dl:-17s;--sw:20px;--o:.8"></i>
+    <i style="--x:21%;--s:6px;--d:18s;--dl:-9s;--sw:10px;--o:.55"></i>
+    <i style="--x:30%;--s:11px;--d:26s;--dl:-21s;--sw:16px;--o:.7"></i>
+    <i style="--x:38%;--s:7px;--d:20s;--dl:-2s;--sw:12px;--o:.5"></i>
+    <i style="--x:47%;--s:16px;--d:32s;--dl:-13s;--sw:22px;--o:.85"></i>
+    <i style="--x:56%;--s:9px;--d:22s;--dl:-19s;--sw:14px;--o:.6"></i>
+    <i style="--x:64%;--s:12px;--d:27s;--dl:-7s;--sw:18px;--o:.75"></i>
+    <i style="--x:73%;--s:6px;--d:19s;--dl:-15s;--sw:9px;--o:.5"></i>
+    <i style="--x:81%;--s:13px;--d:30s;--dl:-24s;--sw:19px;--o:.75"></i>
+    <i style="--x:90%;--s:8px;--d:21s;--dl:-11s;--sw:13px;--o:.6"></i>
+    <i style="--x:96%;--s:10px;--d:25s;--dl:-1s;--sw:15px;--o:.65"></i>
+  </div>
+  <div class="fish-lane">
+    <svg viewBox="0 0 64 28" width="64" height="28" fill="none">
+      <defs>
+        <linearGradient id="fish-body" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#a8ddff"/><stop offset=".62" stop-color="#58a6ee"/><stop offset="1" stop-color="#f5a8c8"/>
+        </linearGradient>
+      </defs>
+      <path class="fin" d="M50 14 L62 5 L58 14 L62 23 Z" fill="#f5a8c8" opacity=".85"/>
+      <path d="M4 14 C14 4, 40 3, 52 14 C40 25, 14 24, 4 14 Z" fill="url(#fish-body)"/>
+      <path d="M22 6.5 C27 1.5, 35 2, 37 6.2 C32 6.6, 27 6.8, 22 6.5 Z" fill="#7cc2f7" opacity=".7"/>
+      <path d="M19 17 C22 20.5, 25 22, 28 21.4 C25.4 19, 22.4 18, 19 17 Z" fill="#8ccdfa" opacity=".55"/>
+      <circle cx="13" cy="12" r="1.6" fill="#fff" opacity=".92"/>
+    </svg>
+  </div>
+</div>
 <div class="app">
 
   <header class="topbar">
     <div class="brand">
-      <span class="mark"><svg fill="none" height="13" viewBox="0 0 16 16" width="13"><path d="M2 5.5h12M2 8.5h12M2 11.5h7" stroke="#3fb0a6" stroke-linecap="round" stroke-width="1.2"/></svg></span>
+      <span class="mark"><svg fill="none" height="11" viewBox="0 0 64 28" width="24"><defs><linearGradient id="fish-mark" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a8ddff"/><stop offset=".62" stop-color="#58a6ee"/><stop offset="1" stop-color="#f5a8c8"/></linearGradient></defs><path d="M50 14 L62 5 L58 14 L62 23 Z" fill="#f5a8c8" opacity=".85"/><path d="M4 14 C14 4, 40 3, 52 14 C40 25, 14 24, 4 14 Z" fill="url(#fish-mark)"/><circle cx="13" cy="12" r="2" fill="#fff" opacity=".92"/></svg></span>
       <b>鱼缸控制台</b><span>v0.3 · G3</span>
     </div>
     <div class="spacer"></div>
@@ -43,7 +78,7 @@
     <div class="nav-foot">
       <code>127.0.0.1:3201</code><br>
       独立进程 · 零依赖 · 只读骨架<br>
-      <span style="color:#3f4f58">本控制台不会结束 QQ 进程</span>
+      <span style="color:var(--mute)">本控制台不会结束 QQ 进程</span>
     </div>
   </nav>
 
@@ -75,7 +110,7 @@
           <div class="chart-wrap">
             <div class="chart" id="chart"></div>
             <div class="xaxis" id="xaxis"></div>
-            <div class="legend"><i style="background:#48bdb2"></i>唤醒<i style="background:#2f6d80;margin-left:12px"></i>静默时段内<i style="background:#1e2a30;margin-left:12px"></i>无</div>
+            <div class="legend"><i style="background:linear-gradient(180deg,#9fdcff,#3a93e0)"></i>唤醒<i style="background:linear-gradient(180deg,#4778b4,#2a4f84);margin-left:12px"></i>静默时段内<i style="background:#2c466e;margin-left:12px"></i>无</div>
           </div>
         </div>
         <div class="side-col">
@@ -363,7 +398,7 @@
           <div class="card-body">
             <div id="am-learn-status"></div>
             <div style="margin-top:10px"><button class="btn primary" id="am-learn-go">▶ 立即学习（读积压消息，攒行话候选）</button></div>
-            <div style="margin-top:6px;font-size:10.5px;color:#54656e" id="am-learn-model">生效模型：—</div>
+            <div style="margin-top:6px;font-size:10.5px;color:var(--mute)" id="am-learn-model">生效模型：—</div>
           </div>
         </div>
         <div class="card">
@@ -371,7 +406,7 @@
           <div class="card-body">
             <div id="am-diary-status"></div>
             <div style="margin-top:10px"><button class="btn primary" id="am-diary-go">✎ 写今日日记（吐槽今天的群聊）</button></div>
-            <div style="margin-top:6px;font-size:10.5px;color:#54656e" id="am-diary-model">生效模型：—</div>
+            <div style="margin-top:6px;font-size:10.5px;color:var(--mute)" id="am-diary-model">生效模型：—</div>
           </div>
         </div>
       </div>
@@ -424,7 +459,7 @@
       <div class="card" style="margin-top:12px">
         <div class="card-head"><h2>数据备份</h2><span class="hint">鱼的全量快照（记忆/日记/表情/聊天史）→ fishpond-backup，保留 14 份 · 人工节奏</span></div>
         <div class="card-body">
-          <div style="font-size:10.5px;color:#54656e;line-height:1.7;margin-bottom:10px">
+          <div style="font-size:10.5px;color:var(--mute);line-height:1.7;margin-bottom:10px">
             人工节奏（2026-11-28 裁决：无自动任务计划）——<b>建议每周至少备份一次</b>；下方状态行会显示距上次备份的天数，超过 3 天变警示色。
             config.json 含密钥<b>明确不备</b>（盘坏后重配 token）。恢复步骤见 fish-adapter/README「备份与恢复」——游标必须与 chat.jsonl 成对恢复。
           </div>
@@ -438,7 +473,7 @@
       <div class="card" style="margin-top:12px">
         <div class="card-head"><h2>会话清理</h2><span class="hint">清掉鱼缸在 ZCode 里的残缺会话条目（删前归档）</span></div>
         <div class="card-body">
-          <div style="font-size:10.5px;color:#54656e;line-height:1.7;margin-bottom:10px">
+          <div style="font-size:10.5px;color:var(--mute);line-height:1.7;margin-bottom:10px">
             防漏网兜底：秒回时代的唤醒会话是一次性无头会话，<b>不进</b> ZCode 任务库，所以预览<b>平时恒为 0 属正常</b>。
             哪天预览数字动了，说明 ZCode 行为有变（无头会话开始落库），届时再执行清理即可。识别条件只匹配鱼缸工作区与自动化标记，不会误伤你自己的工作会话。
           </div>
@@ -469,7 +504,7 @@
   </main>
 </div>
 <div class="toast" id="toast"></div>
-<noscript style="color:#d7e2e8;background:#151d22;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
-<script src="/app.js?v=g9"></script>
+<noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
+<script src="/app.js?v=tank1"></script>
 </body>
 </html>
