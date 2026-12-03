@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=tank1">
+<link rel="stylesheet" href="/style.css?v=tank4">
 </head>
 <body>
 <!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
@@ -15,18 +15,24 @@
   <div class="glow g2"></div>
   <div class="glow g3"></div>
   <div class="bubbles">
-    <i style="--x:5%;--s:9px;--d:23s;--dl:-4s;--sw:14px;--o:.7"></i>
+    <!-- 尺寸不小于 7px：再小的气泡穿过玻璃就被磨没了 -->
+    <i style="--x:5%;--s:9px;--d:23s;--dl:-4s;--sw:14px;--o:.72"></i>
     <i style="--x:12%;--s:14px;--d:29s;--dl:-17s;--sw:20px;--o:.8"></i>
-    <i style="--x:21%;--s:6px;--d:18s;--dl:-9s;--sw:10px;--o:.55"></i>
-    <i style="--x:30%;--s:11px;--d:26s;--dl:-21s;--sw:16px;--o:.7"></i>
-    <i style="--x:38%;--s:7px;--d:20s;--dl:-2s;--sw:12px;--o:.5"></i>
+    <i style="--x:21%;--s:8px;--d:18s;--dl:-9s;--sw:10px;--o:.65"></i>
+    <i style="--x:30%;--s:11px;--d:26s;--dl:-21s;--sw:16px;--o:.72"></i>
+    <i style="--x:38%;--s:9px;--d:20s;--dl:-2s;--sw:12px;--o:.62"></i>
     <i style="--x:47%;--s:16px;--d:32s;--dl:-13s;--sw:22px;--o:.85"></i>
-    <i style="--x:56%;--s:9px;--d:22s;--dl:-19s;--sw:14px;--o:.6"></i>
+    <i style="--x:56%;--s:9px;--d:22s;--dl:-19s;--sw:14px;--o:.62"></i>
     <i style="--x:64%;--s:12px;--d:27s;--dl:-7s;--sw:18px;--o:.75"></i>
-    <i style="--x:73%;--s:6px;--d:19s;--dl:-15s;--sw:9px;--o:.5"></i>
+    <i style="--x:73%;--s:8px;--d:19s;--dl:-15s;--sw:9px;--o:.62"></i>
     <i style="--x:81%;--s:13px;--d:30s;--dl:-24s;--sw:19px;--o:.75"></i>
-    <i style="--x:90%;--s:8px;--d:21s;--dl:-11s;--sw:13px;--o:.6"></i>
-    <i style="--x:96%;--s:10px;--d:25s;--dl:-1s;--sw:15px;--o:.65"></i>
+    <i style="--x:90%;--s:8px;--d:21s;--dl:-11s;--sw:13px;--o:.62"></i>
+    <i style="--x:96%;--s:10px;--d:25s;--dl:-1s;--sw:15px;--o:.68"></i>
+    <!-- 侧栏那一列（最左 12%）多放几个：气泡摊在全宽时，侧栏里平均只有一两个 -->
+    <i style="--x:2%;--s:9px;--d:21s;--dl:-6s;--sw:9px;--o:.62"></i>
+    <i style="--x:8%;--s:12px;--d:28s;--dl:-14s;--sw:16px;--o:.78"></i>
+    <i style="--x:10%;--s:7px;--d:17s;--dl:-12s;--sw:8px;--o:.62"></i>
+    <i style="--x:94%;--s:8px;--d:19s;--dl:-8s;--sw:10px;--o:.65"></i>
   </div>
   <div class="fish-lane">
     <svg viewBox="0 0 64 28" width="64" height="28" fill="none">

@@ -1,15 +1,18 @@
 /* 鱼缸控制台 · 样式——「鱼缸」主题（2026-12-03）：渐变蓝水体掺少量粉色灯光为底，面板一律
-   磨砂玻璃（半透明 + backdrop-filter），气泡 / 光斑 / 鱼在 .tank 背景层里，隔着玻璃成为模糊的光点。
+   磨砂玻璃（半透明 + backdrop-filter），气泡 / 光斑 / 鱼在 .tank 背景层里，穿过玻璃时隐约可辨。
    零外部资源。原 G3 水色系不透明工具风被整体替换——选择器与布局逐条沿用，只换视觉。
+   磨砂是"轻磨砂"（blur 2px + 底色三成不透明）：气泡要能穿过顶栏 / 侧栏 / 卡片被看见，重磨砂会把
+   它们糊成看不出是什么的柔光；玻璃后面本来就只有水体和光斑，没什么可糊的，所以磨砂感几乎不损失，
+   质感靠半透明底色 / 高光边线 / 投影撑着。可读性靠全局一层极淡的文字阴影兜底，不靠加厚玻璃。
    磨砂玻璃铁律：backdrop-filter 只加在"面板"上（.card / .kpi / .cfg-card / .stats / 顶栏 / 侧栏 /
    toast / 模态遮罩），面板内部的元素一律用半透明叠加——带 backdrop-filter 的元素会成为 backdrop
    root，再嵌套一层要么采不到水体、要么每帧多算一次模糊 */
 :root{
-  --bg:#061a3a; --panel:rgba(10,24,54,.44); --panel-2:rgba(170,215,255,.06); --panel-3:rgba(170,215,255,.11);
+  --bg:#061a3a; --panel:rgba(8,22,50,.3); --panel-2:rgba(170,215,255,.06); --panel-3:rgba(170,215,255,.11);
   --line:rgba(168,214,255,.16); --line-2:rgba(168,214,255,.24);
-  --text:#e3eefb; --dim:#a6bdd6; --mute:#86a0bb;
+  --text:#e3eefb; --dim:#a6bdd6; --mute:#8fa9c4;
   --aqua:#66c6ff; --aqua-dim:rgba(70,150,235,.3); --aqua-soft:rgba(102,198,255,.13);
-  --pink:#f5a8c8; --glass-blur:blur(18px) saturate(150%);
+  --pink:#f5a8c8; --glass-blur:blur(2px) saturate(150%);
   --ok:#5fc58f; --warn:#e3b253; --err:#e8766e; --info:#7fb0e6;
   --nav-w:180px; --top-h:48px;
   --mono: ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
@@ -29,6 +32,8 @@ body{
     linear-gradient(168deg,#0d3566 0%,#0b2c5a 30%,#092248 62%,#061a3a 100%);
   font:13px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
   -webkit-font-smoothing:antialiased;
+  /* 玻璃只有三成不透明，背后又有气泡 / 光斑经过：全局一层极淡的文字阴影让字边始终压得住 */
+  text-shadow:0 1px 2px rgba(2,8,24,.55);
 }
 ::-webkit-scrollbar{width:10px;height:10px}
 ::-webkit-scrollbar-thumb{background:rgba(170,215,255,.2);border-radius:5px;border:2px solid transparent;background-clip:padding-box}
@@ -50,10 +55,10 @@ option{background:#0b2c5a;color:var(--text)}
 .tank .bubbles{position:absolute;inset:0}
 .tank .bubbles i{position:absolute;bottom:-48px;left:var(--x);width:var(--s);height:var(--s);opacity:0;animation:rise var(--d) linear var(--dl) infinite}
 .tank .bubbles i::after{content:"";position:absolute;inset:0;border-radius:50%;
-  background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.8) 0 9%,rgba(225,242,255,.2) 24%,rgba(160,215,255,.06) 60%,rgba(205,236,255,.38) 100%);
-  box-shadow:inset 0 0 0 1px rgba(225,242,255,.3),0 0 10px rgba(170,220,255,.14);
+  background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.9) 0 10%,rgba(228,243,255,.3) 24%,rgba(170,220,255,.1) 58%,rgba(215,238,255,.55) 100%);
+  box-shadow:inset 0 0 0 1px rgba(228,243,255,.45),0 0 12px rgba(180,225,255,.2);
   animation:sway calc(var(--d) / 8) ease-in-out var(--dl) infinite alternate}
-@keyframes rise{0%{transform:translate3d(0,0,0) scale(.92);opacity:0}6%{opacity:var(--o,.7)}90%{opacity:var(--o,.7)}100%{transform:translate3d(0,calc(-100vh - 96px),0) scale(1.06);opacity:0}}
+@keyframes rise{0%{transform:translate3d(0,0,0) scale(.92);opacity:0}6%{opacity:var(--o,.7)}96%{opacity:var(--o,.7)}100%{transform:translate3d(0,calc(-100vh - 96px),0) scale(1.06);opacity:0}}
 @keyframes sway{from{transform:translateX(calc(var(--sw,14px) * -1))}to{transform:translateX(var(--sw,14px))}}
 .tank .fish-lane{position:absolute;left:0;top:68vh;width:64px;height:28px;animation:fish-x 78s linear infinite}
 .tank .fish-lane svg{display:block;opacity:.66;filter:drop-shadow(0 0 14px rgba(255,160,200,.35));animation:fish-y 5.4s ease-in-out infinite alternate}
@@ -68,7 +73,7 @@ option{background:#0b2c5a;color:var(--text)}
 
 /* ── 框架 ── */
 .app{display:grid;grid-template-columns:var(--nav-w) 1fr;grid-template-rows:var(--top-h) 1fr;height:100vh;overflow:hidden;position:relative;z-index:1}
-.topbar{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--line);background:rgba(8,26,56,.4);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur)}
+.topbar{grid-column:1/-1;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid var(--line);background:rgba(8,26,56,.3);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur)}
 .brand{display:flex;align-items:center;gap:9px;min-width:170px}
 .mark{width:24px;height:24px;border-radius:7px;border:1px solid rgba(168,214,255,.3);display:grid;place-items:center;background:linear-gradient(180deg,rgba(120,200,255,.24),rgba(255,150,195,.16));box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
 .brand b{font-size:13px;font-weight:600}
@@ -84,7 +89,7 @@ option{background:#0b2c5a;color:var(--text)}
 .livehint{font-size:11px;color:var(--mute);font-family:var(--mono)}
 .clock{font-family:var(--mono);font-size:12px;color:var(--dim);min-width:64px;text-align:right}
 
-.sidenav{border-right:1px solid var(--line);background:rgba(8,26,56,.44);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);padding:10px 0;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
+.sidenav{border-right:1px solid var(--line);background:rgba(8,26,56,.3);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);padding:10px 0;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
 .nav-item{position:relative;display:flex;align-items:center;height:34px;padding:0 14px 0 15px;margin:0 8px;border-radius:6px;color:var(--dim);font-size:12.5px;cursor:pointer;user-select:none;transition:background .12s,color .12s}
 .nav-item:hover{background:rgba(170,215,255,.07);color:var(--text)}
 .nav-item.active{background:rgba(102,198,255,.14);color:#e2f2ff}
