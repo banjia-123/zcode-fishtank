@@ -70,11 +70,13 @@ try {
   ok(b.unlearned === 8 && b.total === 8, 'CS5c 游标早于全部切片 = 全部未学');
   b = backlogOf(pond, { date: '2026-11-28', line: 99 });
   ok(b.overflow && b.unlearned === 2, 'CS5d line 超过该片实际行数 = overflow（虚推指纹）', JSON.stringify(b));
-  b = backlogOf(pond, { date: '2026-12-05', line: 0 });
+  // "未来日期"两条显式注入"今天"：被测函数默认取系统日期，测试里不注入就得靠日历——
+  // 原先写死 2026-12-05 当未来日，到了 2026-12-05 当天它不再是未来，这两条自己挂了
+  b = backlogOf(pond, { date: '2026-12-05', line: 0 }, sliceDates(pond), '2026-12-04');
   ok(b.overflow, 'CS5e 游标指向未来日期 = overflow');
 
   // ── CS6 钳制 ──
-  let c = clampCursor(pond, { date: '2026-12-05', line: 0 });
+  let c = clampCursor(pond, { date: '2026-12-05', line: 0 }, sliceDates(pond), '2026-12-04');
   ok(c?.clamped === 'future-date' && c.date === '2026-11-29' && c.line === 2, 'CS6a 未来日回拨到最后切片末行', JSON.stringify(c));
   c = clampCursor(pond, { date: '2026-11-28', line: 99 });
   ok(c?.clamped === 'line-overflow' && c.line === 3, 'CS6b 行号越界钳到实际行数', JSON.stringify(c));
