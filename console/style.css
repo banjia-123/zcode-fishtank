@@ -6,7 +6,9 @@
    质感靠半透明底色 / 高光边线 / 投影撑着。可读性靠全局一层极淡的文字阴影兜底，不靠加厚玻璃。
    磨砂玻璃铁律：backdrop-filter 只加在"面板"上（.card / .kpi / .cfg-card / .stats / 顶栏 / 侧栏 /
    toast / 模态遮罩），面板内部的元素一律用半透明叠加——带 backdrop-filter 的元素会成为 backdrop
-   root，再嵌套一层要么采不到水体、要么每帧多算一次模糊 */
+   root，再嵌套一层要么采不到水体、要么每帧多算一次模糊。
+   鱼上下线的动效（fx.js，2026-12-05）：粉灯明暗 / 离线压暗 / 注水泡 / 鱼巡游与否，全靠 body 上的鱼状态
+   class（fish-on / fish-off / fish-unknown / fish-filling）驱动，样式都在「鱼缸水体」那一段 */
 :root{
   --bg:#061a3a; --panel:rgba(8,22,50,.3); --panel-2:rgba(170,215,255,.06); --panel-3:rgba(170,215,255,.11);
   --line:rgba(168,214,255,.16); --line-2:rgba(168,214,255,.24);
@@ -21,11 +23,9 @@
 html,body{height:100%}
 body{
   margin:0;color:var(--text);color-scheme:dark;
-  /* 水体：右上角一盏粉色水族灯（亮核小、衰减快——粉叠在深蓝上天然偏紫，铺大了就成一片紫灰，
-     所以只留一小团"灯"，边缘迅速融回蓝）+ 左下一抹极淡的粉 + 左上水面透光 + 缸底反光，压在上浅下深的蓝上 */
+  /* 水体：左下一抹极淡的粉 + 左上水面透光 + 缸底反光，压在上浅下深的蓝上。
+     右上那盏粉色水族灯不在这里——它要跟着鱼上线下线亮暗（见 .tank .lamp），单独成了一层 */
   background:
-    radial-gradient(ellipse 13% 11% at 96% -3%,rgba(255,238,244,.55),transparent 100%),
-    radial-gradient(ellipse 30% 26% at 94% -7%,rgba(255,126,180,.46),rgba(255,126,180,.14) 55%,transparent 100%),
     radial-gradient(ellipse 40% 30% at -6% 104%,rgba(255,132,184,.16),transparent 70%),
     radial-gradient(ellipse 62% 48% at 16% -12%,rgba(110,200,255,.28),transparent 70%),
     radial-gradient(ellipse 70% 34% at 50% 108%,rgba(70,170,230,.2),transparent 70%),
@@ -45,30 +45,71 @@ option{background:#0b2c5a;color:var(--text)}
 
 /* ── 鱼缸水体（背景层：固定全屏、位于一切面板之下、纯装饰不可交互）──
    气泡上升（i 管纵向）与左右摆（::after 管横向）拆在两层，各一个 transform 动画互不打架；
-   负延迟让气泡一开始就散布在整根水柱里。鱼 78 秒一个来回，前 44% 在游，其余时间藏在屏幕外 */
+   负延迟让气泡一开始就散布在整根水柱里。鱼 78 秒一个来回，前 44% 在游，其余时间藏在屏幕外。
+   层序自下而上：灯 → 光斑 → 常驻气泡 → 注水泡 → 巡游的鱼 → 离线压暗 → 涌泉 */
 .tank{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+/* 右上那盏粉色水族灯（亮核小、衰减快——粉叠在深蓝上天然偏紫，铺大了就成一片紫灰，所以只留一小团"灯"，
+   边缘迅速融回蓝）。明暗跟着她在不在线，由 fx.js 维护的 body 鱼状态 class 驱动：
+     离线（fish-off）只剩余光 / 拿不准（fish-unknown：控制台失联）半暗 / 上线进行中（fish-filling）半亮、呼吸变快；
+     没有 class（fx.js 没加载 / 还没同步）= 常亮，与加这个功能之前一致。
+   本体只管 opacity 过渡，呼吸放在伪元素上——同一个元素上 transition 和 animation 抢 opacity 会打架 */
+.tank .lamp{--lamp-bg:radial-gradient(ellipse 13% 11% at 96% -3%,rgba(255,238,244,.55),transparent 100%),
+    radial-gradient(ellipse 30% 26% at 94% -7%,rgba(255,126,180,.46),rgba(255,126,180,.14) 55%,transparent 100%);
+  position:absolute;inset:0;background:var(--lamp-bg);opacity:1;transition:opacity 1.4s ease}
+.tank .lamp::after{content:"";position:absolute;inset:0;background:var(--lamp-bg);opacity:0;animation:lamp-breathe 7s ease-in-out infinite}
+body.fish-off .tank .lamp{opacity:.22}
+body.fish-unknown .tank .lamp{opacity:.5}
+body.fish-filling .tank .lamp{opacity:.62}
+body.fish-off .tank .lamp::after,body.fish-unknown .tank .lamp::after{animation:none}
+body.fish-filling .tank .lamp::after{animation:lamp-breathe 2.2s ease-in-out infinite}
+@keyframes lamp-breathe{0%,100%{opacity:0}50%{opacity:.5}}
 .tank .glow{position:absolute;border-radius:50%;animation:glow-drift 44s ease-in-out infinite alternate}
 .tank .g1{width:58vw;height:46vh;left:-10vw;top:-16vh;background:radial-gradient(closest-side,rgba(120,205,255,.24),transparent)}
-.tank .g2{width:34vw;height:30vh;right:-8vw;top:-10vh;background:radial-gradient(closest-side,rgba(255,140,188,.3),transparent);animation-duration:57s;animation-delay:-22s}
+.tank .g2{width:34vw;height:30vh;right:-8vw;top:-10vh;background:radial-gradient(closest-side,rgba(255,140,188,.3),transparent);animation-duration:57s;animation-delay:-22s;transition:opacity 1.4s ease}
+/* g2 就是那盏粉灯的动态光晕：灯熄它也得跟着暗，否则离线后右上角还留着一团粉，"下班了"看不出来 */
+body.fish-off .tank .g2{opacity:.3}
+body.fish-unknown .tank .g2{opacity:.6}
+body.fish-filling .tank .g2{opacity:.7}
 .tank .g3{width:64vw;height:32vh;left:20vw;bottom:-18vh;background:radial-gradient(closest-side,rgba(80,190,235,.18),transparent);animation-duration:63s;animation-delay:-40s}
 @keyframes glow-drift{from{transform:translate3d(-3%,1%,0) scale(1)}to{transform:translate3d(3%,-4%,0) scale(1.14)}}
 .tank .bubbles{position:absolute;inset:0}
 .tank .bubbles i{position:absolute;bottom:-48px;left:var(--x);width:var(--s);height:var(--s);opacity:0;animation:rise var(--d) linear var(--dl) infinite}
-.tank .bubbles i::after{content:"";position:absolute;inset:0;border-radius:50%;
+/* 气泡的样子（常驻 / 注水 / 涌泉三处共用一个 ::after）；左右摆只有慢气泡才做，涌泉一闪而过不摆 */
+.tank .bubbles i::after,.tank .fill i::after,.tank .surge i::after{content:"";position:absolute;inset:0;border-radius:50%;
   background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.9) 0 10%,rgba(228,243,255,.3) 24%,rgba(170,220,255,.1) 58%,rgba(215,238,255,.55) 100%);
-  box-shadow:inset 0 0 0 1px rgba(228,243,255,.45),0 0 12px rgba(180,225,255,.2);
-  animation:sway calc(var(--d) / 8) ease-in-out var(--dl) infinite alternate}
+  box-shadow:inset 0 0 0 1px rgba(228,243,255,.45),0 0 12px rgba(180,225,255,.2)}
+.tank .bubbles i::after,.tank .fill i::after{animation:sway calc(var(--d) / 8) ease-in-out var(--dl) infinite alternate}
 @keyframes rise{0%{transform:translate3d(0,0,0) scale(.92);opacity:0}6%{opacity:var(--o,.7)}96%{opacity:var(--o,.7)}100%{transform:translate3d(0,calc(-100vh - 96px),0) scale(1.06);opacity:0}}
 @keyframes sway{from{transform:translateX(calc(var(--sw,14px) * -1))}to{transform:translateX(var(--sw,14px))}}
+/* 注水泡：上线进行中才亮出来（只对容器做淡入淡出——10 个小元素的动画一直跑着，不值得为它开关） */
+.tank .fill{position:absolute;inset:0;opacity:0;transition:opacity 1.4s ease}
+body.fish-filling .tank .fill{opacity:1}
+.tank .fill i{position:absolute;bottom:-40px;left:var(--x);width:var(--s);height:var(--s);opacity:0;animation:rise var(--d) linear var(--dl) infinite}
 .tank .fish-lane{position:absolute;left:0;top:68vh;width:64px;height:28px;animation:fish-x 78s linear infinite}
 .tank .fish-lane svg{display:block;opacity:.66;filter:drop-shadow(0 0 14px rgba(255,160,200,.35));animation:fish-y 5.4s ease-in-out infinite alternate}
 .tank .fish-lane .fin{transform-origin:51px 14px;animation:fin .72s ease-in-out infinite alternate}
 @keyframes fish-x{0%{transform:translate3d(108vw,0,0);visibility:visible}44%{transform:translate3d(-8vw,0,0);visibility:visible}44.01%,100%{transform:translate3d(-8vw,0,0);visibility:hidden}}
 @keyframes fish-y{from{transform:translateY(0) rotate(-1.5deg)}to{transform:translateY(10px) rotate(1.5deg)}}
 @keyframes fin{from{transform:rotate(-10deg)}to{transform:rotate(10deg)}}
+/* 鱼只在她在线时巡游：离线 / 拿不准就藏起来并停住游动（上涌时 fx.js 让动画从头播 = 从右边游进来） */
+body.fish-off .fish-lane,body.fish-unknown .fish-lane{opacity:0;animation-play-state:paused}
+/* 沉下去的那一条：fx.js 照着巡游鱼此刻的位置放一条克隆，用 Web Animations API 驱动，这里只管外观 */
+.tank .fish-sink{position:absolute;left:0;top:0;width:64px;height:28px;will-change:transform,opacity}
+.tank .fish-sink svg{display:block;filter:drop-shadow(0 0 14px rgba(255,160,200,.35))}
+/* 离线时把水体压暗一点（玻璃面板后面跟着暗下来） */
+.tank .night{position:absolute;inset:0;background:rgba(2,8,26,.3);opacity:0;transition:opacity 1.8s ease}
+body.fish-off .tank .night{opacity:1}
+/* 涌泉（fx.js 现铺，放完清空）：上涌从缸底穿到顶、缓出；下沉从水面沉到底、缓入，更暗更稀 */
+.tank .surge{position:absolute;inset:0}
+.tank .surge i{position:absolute;left:var(--x);width:var(--s);height:var(--s);opacity:0;will-change:transform,opacity}
+.tank .surge.up i{bottom:-44px;animation:surge-up var(--d) cubic-bezier(.25,.6,.5,1) var(--dl) both}
+.tank .surge.down i{top:-44px;animation:surge-down var(--d) cubic-bezier(.5,0,.75,.5) var(--dl) both}
+.tank .surge.down i::after{filter:brightness(.8)}
+@keyframes surge-up{0%{transform:translate3d(0,0,0) scale(.82);opacity:0}9%{opacity:var(--o,.8)}80%{opacity:var(--o,.8)}100%{transform:translate3d(0,calc(-100vh - 100px),0) scale(1.14);opacity:0}}
+@keyframes surge-down{0%{transform:translate3d(0,0,0) scale(1.08);opacity:0}10%{opacity:var(--o,.45)}85%{opacity:var(--o,.45)}100%{transform:translate3d(0,calc(100vh + 100px),0) scale(.7);opacity:0}}
 @media (prefers-reduced-motion:reduce){
-  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fish-lane,.tank .fish-lane svg,.tank .fish-lane .fin{animation:none}
-  .tank .bubbles i,.tank .fish-lane{display:none}
+  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-lane svg,.tank .fish-lane .fin,.tank .lamp::after{animation:none}
+  .tank .bubbles i,.tank .fill,.tank .fish-lane{display:none}
 }
 
 /* ── 框架 ── */
@@ -88,6 +129,12 @@ option{background:#0b2c5a;color:var(--text)}
 .pill.err .dot{background:var(--err);box-shadow:0 0 0 3px rgba(232,118,110,.18)}
 .livehint{font-size:11px;color:var(--mute);font-family:var(--mono)}
 .clock{font-family:var(--mono);font-size:12px;color:var(--dim);min-width:64px;text-align:right}
+/* 音效开关（fx.js）：外观与旁边的胶囊一致；关掉时点变灰 */
+.sfx{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid var(--line-2);border-radius:12px;background:rgba(170,215,255,.06);font-family:inherit;font-size:11.5px;color:var(--dim);white-space:nowrap;cursor:pointer;transition:background .12s,border-color .12s}
+.sfx:hover{background:var(--panel-3);border-color:rgba(168,214,255,.34)}
+.sfx b{color:var(--text);font-weight:500}
+.sfx .dot{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(95,197,143,.16);flex:none}
+.sfx.off .dot{background:var(--mute);box-shadow:none}
 
 .sidenav{border-right:1px solid var(--line);background:rgba(8,26,56,.3);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);padding:10px 0;display:flex;flex-direction:column;gap:1px;overflow-y:auto}
 .nav-item{position:relative;display:flex;align-items:center;height:34px;padding:0 14px 0 15px;margin:0 8px;border-radius:6px;color:var(--dim);font-size:12.5px;cursor:pointer;user-select:none;transition:background .12s,color .12s}
@@ -329,6 +376,9 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 #diary-list{max-height:420px;overflow-y:auto}
 
 .modal-mask{position:fixed;inset:0;background:rgba(3,10,26,.5);z-index:70;display:grid;place-items:center;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+/* 上下线执行中（fx.js 加的 running）：遮罩变淡——上线确认那一下涌泉可能先于关模态发生，隔着重磨砂就看不清了；
+   模态框本身仍是不透明的，遮罩只是挡误点 */
+.modal-mask.running{background:rgba(3,10,26,.18);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);transition:background .3s}
 .modal{width:520px;max-width:92vw;max-height:82vh;overflow-y:auto;background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,0) 32%),rgba(10,30,64,.9);border:1px solid rgba(168,214,255,.24);border-radius:14px;box-shadow:inset 0 1px 0 rgba(255,255,255,.09),0 30px 90px rgba(0,6,20,.7)}
 .modal-head{display:flex;align-items:center;padding:14px 16px 10px}
 .modal-head h3{margin:0;font-size:14px;font-weight:600}

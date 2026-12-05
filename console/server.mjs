@@ -1823,11 +1823,13 @@ function apiDiaryDelete(name) {
   return { name: base, deleted: true, archived: true };
 }
 
-// ── 静态文件白名单（只放行这三个，防目录穿越）──
+// ── 静态文件白名单（只放行这几个，防目录穿越）。新加前端文件必须在这里登记：静态文件按请求现读，
+//    但这张表是启动时建好的——登记之后要重启控制台才生效（重启不碰鱼：强杀 / 信号路径不会下线全家桶）──
 const STATIC = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8' }],
   ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+  ['/fx.js', { file: 'fx.js', type: 'text/javascript; charset=utf-8' }],
   ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8' }],
 ]);
 

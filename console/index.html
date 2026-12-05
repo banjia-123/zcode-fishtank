@@ -5,12 +5,15 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=tank4">
+<link rel="stylesheet" href="/style.css?v=tank5">
 </head>
 <body>
 <!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
-     气泡 / 光斑 / 鱼在卡片间的水体里是清晰的，隔着磨砂玻璃面板成为模糊的光点。纯 CSS 动画，无脚本 -->
+     气泡 / 光斑 / 鱼在卡片间的水体里是清晰的，隔着磨砂玻璃面板成为模糊的光点。
+     常驻的水（光斑 / 气泡 / 巡游的鱼）是纯 CSS 动画；粉灯的明暗、注水泡、上下线那次涌泉与沉下去的鱼由 fx.js 驱动 -->
 <div class="tank" aria-hidden="true">
+  <!-- 右上那盏粉色水族灯：亮暗跟着她在不在线（body 上的鱼状态 class） -->
+  <div class="lamp"></div>
   <div class="glow g1"></div>
   <div class="glow g2"></div>
   <div class="glow g3"></div>
@@ -34,6 +37,19 @@
     <i style="--x:10%;--s:7px;--d:17s;--dl:-12s;--sw:8px;--o:.62"></i>
     <i style="--x:94%;--s:8px;--d:19s;--dl:-8s;--sw:10px;--o:.65"></i>
   </div>
+  <!-- 注水泡：上线进行中才显示（body.fish-filling），小而慢，像在往缸里注水 -->
+  <div class="fill">
+    <i style="--x:14%;--s:7px;--d:13s;--dl:-3s;--sw:9px;--o:.5"></i>
+    <i style="--x:26%;--s:9px;--d:11s;--dl:-8s;--sw:12px;--o:.55"></i>
+    <i style="--x:37%;--s:6px;--d:15s;--dl:-1s;--sw:8px;--o:.42"></i>
+    <i style="--x:48%;--s:10px;--d:12s;--dl:-6s;--sw:13px;--o:.58"></i>
+    <i style="--x:59%;--s:7px;--d:14s;--dl:-11s;--sw:10px;--o:.5"></i>
+    <i style="--x:70%;--s:8px;--d:10.5s;--dl:-4s;--sw:11px;--o:.55"></i>
+    <i style="--x:81%;--s:6px;--d:12.5s;--dl:-9s;--sw:8px;--o:.42"></i>
+    <i style="--x:90%;--s:9px;--d:13.5s;--dl:-2s;--sw:12px;--o:.55"></i>
+    <i style="--x:6%;--s:8px;--d:11.5s;--dl:-7s;--sw:10px;--o:.5"></i>
+    <i style="--x:55%;--s:6px;--d:16s;--dl:-12s;--sw:8px;--o:.4"></i>
+  </div>
   <div class="fish-lane">
     <svg viewBox="0 0 64 28" width="64" height="28" fill="none">
       <defs>
@@ -48,6 +64,9 @@
       <circle cx="13" cy="12" r="1.6" fill="#fff" opacity=".92"/>
     </svg>
   </div>
+  <!-- 离线时把水体压暗一点（body.fish-off）；.surge 是上下线那次涌泉的空容器，气泡由 fx.js 现铺 -->
+  <div class="night"></div>
+  <div class="surge"></div>
 </div>
 <div class="app">
 
@@ -66,6 +85,7 @@
       <span class="mlabel" id="modeLabel">…</span>
     </button>
     <span class="livehint" id="refreshHint">—</span>
+    <button class="sfx" id="sfxToggle" aria-pressed="true" title="音效：开（单击切换 · 双击试听）"><i class="dot"></i>音效 <b>开</b></button>
     <span class="clock mono" id="clock">--:--:--</span>
   </header>
 
@@ -511,6 +531,8 @@
 </div>
 <div class="toast" id="toast"></div>
 <noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
-<script src="/app.js?v=tank1"></script>
+<!-- fx.js 要先于 app.js：app.js 喂状态时直接找全局 FX（文件缺失时静默降级为没有动画） -->
+<script src="/fx.js?v=fx1"></script>
+<script src="/app.js?v=tank2"></script>
 </body>
 </html>

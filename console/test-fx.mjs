@@ -1,0 +1,172 @@
+// 鱼上下线动画测试（2026-12-05）：console/fx.js 的纯逻辑——涌泉规划 / 音符映射 / 鱼的状态机 / 音频图排布
+// fx.js 是 UMD：Node 里按 CommonJS 加载只拿到纯逻辑；画面与真实出声靠内嵌浏览器实测（见 fx.js 头注释）
+// 跑法：node test-fx.mjs，退出码 0 = 全过
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const { TUNING, planSurge, notesFor, createFishState, renderAudio } = require('./fx.js');
+
+let pass = 0, fail = 0;
+const ok = (cond, name, extra = '') => {
+  if (cond) { pass++; console.log(`  ✓ ${name}`); }
+  else { fail++; console.log(`  ✗ ${name} ${extra}`); }
+};
+const inRange = (v, [lo, hi]) => v >= lo && v <= hi;
+const allIn = (evs, key, range) => evs.every((e) => inRange(e[key], range));
+const avg = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+
+// ── FX1 涌泉规划 ──
+for (const dir of ['up', 'down']) {
+  const P = TUNING[dir];
+  const evs = planSurge(dir, 7);
+  ok(evs.length === P.count, `FX1a ${dir} 数量 = 参数表（${P.count}）`, `实际 ${evs.length}`);
+  ok(allIn(evs, 'x', [3, 97]) && allIn(evs, 'size', P.size) && allIn(evs, 'dur', P.dur) && allIn(evs, 'delay', [0, P.spread]) && allIn(evs, 'o', P.opacity),
+    `FX1b ${dir} 每颗气泡的横向位置 / 尺寸 / 穿屏秒数 / 起步错开 / 不透明度都落在范围内`);
+  ok(evs.every((e, i) => i === 0 || e.delay >= evs[i - 1].delay), `FX1c ${dir} 按起步时间排好序（声音照这个顺序取前几个）`);
+  ok(JSON.stringify(planSurge(dir, 7)) === JSON.stringify(evs) && JSON.stringify(planSurge(dir, 8)) !== JSON.stringify(evs), `FX1d ${dir} 同一颗种子排出同一串气泡，换种子就不同`);
+  const half = planSurge(dir, 7, { reduced: true });
+  ok(half.length === Math.ceil(P.count / 2) && half.length < P.count, `FX1e ${dir} 系统"减少动态效果"时减半（${half.length}）`);
+}
+{
+  const up = planSurge('up', 3), down = planSurge('down', 3);
+  ok(down.length < up.length, 'FX1f 下沉比上涌稀');
+  ok(avg(down.map((e) => e.size)) < avg(up.map((e) => e.size)), 'FX1g 下沉的泡更小');
+  ok(avg(down.map((e) => e.dur)) > avg(up.map((e) => e.dur)), 'FX1h 下沉更慢（穿屏时间长）');
+  ok(Math.max(...down.map((e) => e.delay)) > 0.9 && TUNING.down.spread > TUNING.up.spread, 'FX1i 下沉拖得更长（起步错开更散）');
+  ok(avg(down.map((e) => e.o)) < avg(up.map((e) => e.o)), 'FX1j 下沉更暗');
+  ok(avg(up.map((e) => e.size)) < (TUNING.up.size[0] + TUNING.up.size[1]) / 2, 'FX1k 小泡居多（大泡是点缀）');
+}
+{ let threw = false; try { planSurge('sideways', 1); } catch { threw = true; } ok(threw, 'FX1l 未知方向抛错'); }
+
+// ── FX2 音符映射 ──
+{
+  const evs = planSurge('up', 11);
+  const notes = notesFor(evs, 'up');
+  const N = TUNING.note;
+  ok(notes.length === Math.min(evs.length, N.maxNotes), `FX2a 音符数不超过上限（${notes.length} ≤ ${N.maxNotes}）`);
+  const tiny = [{ delay: 0, size: TUNING.up.size[0] }], big = [{ delay: 0, size: TUNING.up.size[1] }];
+  const [nt] = notesFor(tiny, 'up'), [nb] = notesFor(big, 'up');
+  const [dt] = notesFor(tiny, 'down'), [db] = notesFor(big, 'down');
+  ok(nt.f0 === N.up.hi && nb.f0 === N.up.lo && nt.f0 > nb.f0, 'FX2b 泡越大音越低');
+  ok(nt.f1 / nt.f0 > 1.8 && nb.f1 / nb.f0 > 1.8, 'FX2c 上涌的音往上滑');
+  ok(dt.f1 < dt.f0 && db.f1 < db.f0, 'FX2d 下沉的音往下滑');
+  ok(N.down.hi < N.up.hi && N.down.lo < N.up.lo, 'FX2e 下沉整个音域比上涌低');
+  ok(nb.dur > nt.dur && nb.gain > nt.gain, 'FX2f 泡越大拖得越长、越响');
+  ok([...notes, nt, nb, dt, db].every((n) => n.gain <= N.gain[1] && inRange(n.dur, N.dur) && n.f0 > 0 && n.f1 > 0 && n.t >= 0),
+    'FX2g 增益不超上限、时长在范围内、频率恒正（exponentialRamp 不吃 0 和负数）');
+  ok(notes.every((n, i) => i === 0 || n.t >= notes[i - 1].t) && notes[0].t === evs[0].delay, 'FX2h 音符时间与气泡起步时间对齐、单调不减');
+  ok(TUNING.master > 0 && TUNING.master < 1, 'FX2i 总音量在 0~1 之间');
+  ok(notesFor([], 'up').length === 0, 'FX2j 没有气泡就没有声音');
+}
+
+// ── FX3 鱼的状态机（时钟注入，时间全由测试拨）──
+const ON = { online: true }, OFF = { online: false }, LOST = { reachable: false };
+const mk = () => {
+  let t = 1_000_000;
+  const m = createFishState({ now: () => t });
+  return {
+    m, s: m.state,
+    at: (ms) => { t += ms; },
+    run: (...lists) => lists.flat().map((x) => (x.type === 'surge' ? x.dir : x.type)).join(','),
+  };
+};
+{ const h = mk(); ok(h.run(h.m.poll(ON), h.m.poll(ON)) === '' && h.s.known === true, 'FX3a 首次同步看到在线：只设灯，不涌'); }
+{ const h = mk(); ok(h.run(h.m.poll(OFF)) === '' && h.s.known === false, 'FX3b 首次同步看到离线：只设灯，不涌'); }
+{ const h = mk(); ok(h.run(h.m.poll(ON), h.m.poll(ON)) === '' && h.s.known === true, 'FX3c 同值不涌'); }
+{ const h = mk(); h.m.poll(OFF); ok(h.run(h.m.poll(ON), h.m.poll(ON)) === 'up' && h.s.known === true, 'FX3d 离线 → 在线：涌一次，之后不重复'); }
+{ const h = mk(); h.m.poll(ON); ok(h.run(h.m.poll(OFF), h.m.poll(OFF)) === 'down' && h.s.known === false, 'FX3e 在线 → 离线：第一次只记一笔，第二次才沉'); }
+{ const h = mk(); h.m.poll(ON); ok(h.run(h.m.poll(OFF), h.m.poll(ON)) === '' && h.s.known === true, 'FX3f WS 短暂重连（一次离线观察后恢复在线）：不算下班'); }
+{ const h = mk(); h.m.poll(ON); h.m.poll(OFF); h.at(4000); ok(h.run(h.m.poll(OFF)) === 'down', 'FX3g 离线观察不必紧挨着，中间隔着也算连续'); }
+{ const h = mk(); h.m.poll(ON); h.m.poll(OFF); h.m.poll(ON); ok(h.run(h.m.poll(OFF)) === '' && h.s.known === true, 'FX3h 离线观察被一次在线打断就重新数（不会攒够两次误沉）'); }
+{
+  const h = mk(); h.m.poll(OFF); h.m.poll(ON); h.at(5000);
+  ok(h.run(h.m.poll(OFF), h.m.poll(OFF)) === '' && h.s.known === false, 'FX3i 冷却期内翻转（上涌 5 秒后下线）：只更新状态，不再涌');
+  h.at(20_000);
+  ok(h.run(h.m.poll(ON)) === 'up', 'FX3j 冷却期满后再翻转：照常涌');
+}
+{ const h = mk(); h.m.poll(OFF); ok(h.run(h.m.poll(LOST), h.m.poll(LOST), h.m.poll(LOST)) === '' && h.s.lost === true && h.s.known === false, 'FX3k 此前离线时失联：不沉（她本来就不在）'); }
+{ const h = mk(); h.m.poll(ON); ok(h.run(h.m.poll(LOST), h.m.poll(LOST)) === '' && h.s.lost === false, 'FX3l 失联要连续 3 次失败才认（与顶栏"连接中断"同阈值）');
+  ok(h.run(h.m.poll(LOST)) === 'down' && h.s.lost === true && h.s.known === true, 'FX3m 此前在线时失联：沉一次（在外面下线时控制台最后才停，这是唯一可靠的依据）');
+  ok(h.run(h.m.poll(LOST), h.m.poll(LOST)) === '', 'FX3n 一直失联不重复沉'); }
+{ const h = mk(); h.m.poll(ON); h.m.poll(LOST); h.m.poll(LOST); h.m.poll(ON);
+  ok(h.s.lost === false && h.run(h.m.poll(LOST), h.m.poll(LOST)) === '', 'FX3o 失联次数被一次成功打断就重新数');
+  ok(h.run(h.m.poll(LOST)) === 'down', 'FX3o\' 打断后要再攒满 3 次才沉'); }
+{ const h = mk(); h.m.poll(ON); h.m.poll(LOST); h.m.poll(LOST); h.m.poll(LOST); ok(h.run(h.m.poll(ON)) === 'up' && h.s.lost === false && h.s.known === true, 'FX3p 失联恢复后她还在线：游回来'); }
+{ const h = mk(); h.m.poll(ON); h.m.poll(LOST); h.m.poll(LOST); h.m.poll(LOST); ok(h.run(h.m.poll(OFF), h.m.poll(OFF)) === '' && h.s.lost === false && h.s.known === false, 'FX3q 失联恢复后她已离线：已经沉过，不再涌'); }
+{ const h = mk(); ok(h.run(h.m.poll(LOST), h.m.poll(LOST), h.m.poll(LOST)) === '' && h.s.lost === true && h.s.known === null, 'FX3r 还没同步过就失联：灯转半暗，不涌'); }
+{ const h = mk(); h.m.poll(OFF); h.m.poll(LOST); h.m.poll(LOST); h.m.poll(LOST); ok(h.run(h.m.poll(ON)) === 'up' && h.s.known === true, 'FX3s 失联恢复时直接看到在线：按上线处理'); }
+{ const h = mk(); h.m.fill(true); ok(h.s.filling === true && h.run(h.m.poll(ON)) === '' && h.s.filling === true, 'FX3t 注水标志不受轮询影响，首次同步仍只设灯'); }
+
+// ── FX4 控制台里的上下线操作（结论走 confirm）──
+{
+  const h = mk(); h.m.poll(OFF); h.m.fill(true);
+  ok(h.run(h.m.poll(OFF), h.m.poll(OFF)) === '' && h.s.filling === true, 'FX4a 注水期间轮询仍是离线：不涌，继续注水');
+  ok(h.run(h.m.poll(ON)) === 'up', 'FX4b 轮询先看到她连上：涌');
+  ok(h.run(h.m.confirm('up')) === '' && h.s.known === true && h.s.filling === false, 'FX4c 随后操作的确认到达：同值，不重复涌；注水停');
+}
+{
+  const h = mk(); h.m.poll(OFF); h.m.fill(true);
+  ok(h.run(h.m.confirm('up')) === 'up' && h.s.filling === false && h.s.known === true, 'FX4d 确认先到：涌，注水停');
+  ok(h.run(h.m.poll(ON)) === '', 'FX4e 之后轮询看到在线：不重复');
+}
+{ const h = mk(); h.m.poll(OFF); h.m.poll(ON); h.at(1000); ok(h.run(h.m.confirm('up')) === '', 'FX4f 上涌后 1 秒内确认到达：同值，冷却与否都不重复'); }
+{ const h = mk(); h.m.poll(OFF); h.m.fill(true); h.m.fill(false); ok(h.s.filling === false && h.s.known === false, 'FX4g 上线没连上：停注水，不涌，状态照旧是离线'); }
+{ const h = mk(); h.m.poll(OFF); h.m.fill(true); h.m.confirm('up'); h.m.fill(false); ok(h.s.filling === false && h.s.known === true, 'FX4h 上线完成后迟到的"停注水"不改状态'); }
+{
+  const h = mk(); h.m.poll(ON);
+  ok(h.run(h.m.confirm('down')) === 'down' && h.s.known === false && h.s.goingOffline === true, 'FX4i 控制台里点下线：立刻沉（不等两次观察），上锁');
+  ok(h.run(h.m.poll(ON), h.m.poll(ON)) === '' && h.s.known === false && h.s.goingOffline === true, 'FX4j 适配器停干净之前轮询还看到"在线"：不作数');
+  ok(h.run(h.m.poll(OFF)) === '' && h.s.goingOffline === false, 'FX4k 轮询看到离线：解锁，不重复沉');
+  ok(h.run(h.m.poll(LOST), h.m.poll(LOST), h.m.poll(LOST)) === '' && h.s.lost === true, 'FX4l 随后控制台停了（失联）：不再沉');
+}
+{ const h = mk(); h.m.poll(ON); h.m.poll(LOST); h.m.poll(LOST); h.m.poll(LOST); ok(h.run(h.m.confirm('down')) === '' && h.s.known === false, 'FX4m 失联时已经沉过，下线结论到达不重复沉，但照常上锁'); }
+{
+  const h = mk(); h.m.poll(ON); h.m.confirm('down'); h.at(30_000);
+  h.m.poll(LOST); h.m.poll(LOST); h.m.poll(LOST);
+  ok(h.s.lost === true, 'FX4n 下线后控制台停：灯半暗');
+  ok(h.run(h.m.poll(OFF)) === '' && h.s.lost === false && h.s.known === false, 'FX4o 上线时控制台回来、她还离线：解锁、灯回到离线，不涌');
+  ok(h.run(h.m.poll(ON)) === 'up', 'FX4p 她连上：涌');
+}
+{ const h = mk(); h.m.poll(ON); h.m.confirm('down'); h.at(TUNING.lockMs + 1); ok(h.run(h.m.poll(ON)) === 'up' && h.s.known === true && h.s.goingOffline === false, 'FX4q 下线没成功、锁过期后她其实还在线：游回来'); }
+{ const h = mk(); h.m.poll(OFF); ok(h.run(h.m.confirm('down')) === '' && h.s.known === false, 'FX4r 本来就离线时点下线：不沉，照常上锁'); }
+{ const h = mk(); h.m.poll(OFF); h.m.confirm('down'); h.m.fill(true); ok(h.s.goingOffline === false, 'FX4s 都在上线了：之前那把下线锁作废'); }
+{ const h = mk(); h.m.poll(OFF); ok(h.run(h.m.confirm('up'), h.m.confirm('up')) === 'up', 'FX4t 结论与已知相同不涌（重复点也不重复放）'); }
+{ let threw = false; try { createFishState().confirm('sideways'); } catch { threw = true; } ok(threw, 'FX4u 未知方向的结论抛错'); }
+
+// ── FX5 音频图排布（假 AudioContext：只记录调用，检查真实上下文里会抛错或跑偏的用法）──
+{
+  const calls = [];
+  const param = (name) => ({
+    value: 0,
+    setValueAtTime: (v, t) => { calls.push([name, 'set', v, t]); },
+    linearRampToValueAtTime: (v, t) => { calls.push([name, 'lin', v, t]); },
+    exponentialRampToValueAtTime: (v, t) => { calls.push([name, 'exp', v, t]); },
+  });
+  const node = (kind, ps) => ({ kind, started: 0, connect() {}, start() { this.started++; }, stop() {}, disconnect() {}, ...Object.fromEntries(ps.map((p) => [p, param(kind + '.' + p)])) });
+  const nodes = [];
+  const mkNode = (kind, ps) => { const n = node(kind, ps); nodes.push(n); return n; };
+  const ctx = {
+    currentTime: 12.5, sampleRate: 8000,
+    createDynamicsCompressor: () => mkNode('comp', ['threshold', 'knee', 'ratio', 'attack', 'release']),
+    createGain: () => mkNode('gain', ['gain']),
+    createBiquadFilter: () => mkNode('biquad', ['frequency', 'Q']),
+    createBufferSource: () => mkNode('source', []),
+    createOscillator: () => mkNode('osc', ['frequency']),
+    createBuffer: (_c, len) => ({ getChannelData: () => new Float32Array(len) }),
+  };
+  for (const dir of ['up', 'down']) {
+    calls.length = 0; nodes.length = 0;
+    const evs = planSurge(dir, 5);
+    const dispose = renderAudio(ctx, ctx, dir, evs);
+    ok(typeof dispose === 'function', `FX5a ${dir} 返回收尾函数（放完摘主干）`);
+    ok(calls.filter(([, kind]) => kind === 'exp').every(([, , v]) => v > 0), `FX5b ${dir} exponentialRamp 的目标值全为正（传 0 会抛 RangeError）`);
+    ok(calls.every(([, , , t]) => t >= ctx.currentTime), `FX5c ${dir} 没有排到过去的时间点`);
+    ok(nodes.filter((n) => n.kind === 'osc').length === Math.min(evs.length, TUNING.note.maxNotes) && nodes.filter((n) => n.kind === 'osc').every((n) => n.started === 1), `FX5d ${dir} 音符数按上限截断，每颗气泡一个音且只起一次`);
+    ok(nodes.filter((n) => n.kind === 'source').length === nodes.filter((n) => n.kind === 'osc').length + 1 && nodes.filter((n) => n.kind === 'source').every((n) => n.started === 1), `FX5e ${dir} 噪声源 = 一个底噪 + 每颗气泡一撮起音，都起了且只起一次`);
+    ok(nodes.filter((n) => n.kind === 'comp').length === 1 && nodes.some((n) => n.kind === 'comp' && n.ratio.value >= 4), `FX5f ${dir} 有且只有一个压限器`);
+  }
+  let threw = false; try { renderAudio(ctx, ctx, 'sideways', []); } catch { threw = true; } ok(threw, 'FX5g 未知方向抛错');
+}
+
+console.log(`\n${fail ? '✗' : '✓'} test-fx：${pass} 过 / ${fail} 挂`);
+process.exit(fail ? 1 : 0);

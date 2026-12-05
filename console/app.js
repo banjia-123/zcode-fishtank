@@ -9,6 +9,10 @@ const fmtTime = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTim
 const fmtNum = (n) => n == null ? '—' : (n >= 10000 ? (n / 1000).toFixed(1) + 'K' : String(n));
 const hhmm = (h) => String(h).padStart(2, '0') + ':00';
 
+// 鱼上下线的背景动效与音效在 fx.js（先于本文件加载）。拿不到就静默降级为没有动效——例如控制台还没重启、
+// 静态白名单里暂时没有 /fx.js 的时候，页面其余功能照常
+const fx = () => window.FX;
+
 // ── API 封装：AbortController 超时（默认 8s；长任务用 timeoutMs 覆盖，如上线全家桶 150s）──
 async function api(path, opts = {}) {
   const ac = new AbortController();
@@ -97,6 +101,9 @@ function renderHealth() {
     const a = j.data.adapter;
     lastGood.health = j.data;
     renderModeSwitch(Boolean(a.online));
+    // 她真在线 = 适配器在线且 WS 连着 NapCat（上线后适配器先起来的那 60~90 秒不算）；
+    // 首次同步只设灯，之后在线 / 离线翻转时由 fx.js 放涌泉
+    fx()?.poll({ online: Boolean(a.online && a.patrol?.napcatConnected), reachable: true });
     if (a.online) {
       setPill('#pill-adapter', a.stats || a.quotas ? 'ok' : 'warn', `适配器 <b>在线</b> <span class="mono" style="color:var(--mute)">${a.ms}ms</span>`);
       const pt = a.patrol;
@@ -116,6 +123,7 @@ function renderHealth() {
     // 控制台自身失联：胶囊转红但不清数据（数据旧 > 数据空）
     setPill('#pill-adapter', 'err', '适配器 <b>?</b>');
     renderModeSwitch(false);
+    fx()?.poll({ reachable: false }); // 连不上控制台：fx.js 连续 3 次才认失联（与顶栏"连接中断"同阈值）
   });
 }
 
@@ -916,8 +924,12 @@ function renderModeSwitch(online) {
   sw.dataset.online = online ? '1' : '';
 }
 
+// 关掉上下线模态。上线确认 / 下线发起时会自动关：结论已有 toast，模态留着只会挡住涌泉和游进来的鱼
+const closeModeModal = () => $('#mode-modal').classList.add('hidden');
+
 async function openModeModal() {
   if (modeBusy) return;
+  $('#mode-modal').classList.remove('running'); // 上一次执行留下的"遮罩变淡"不带进这一次
   const online = Boolean($('#modeSwitch').dataset.online);
   const target = online ? 'offline' : 'online';
   $('#mode-title').textContent = online ? '下线（全家桶）' : '上线（全家桶）';
@@ -959,6 +971,8 @@ async function execMode() {
   $('#mode-go').disabled = true;
   const out = $('#mode-out');
   out.classList.remove('hidden');
+  $('#mode-modal').classList.add('running'); // 执行中遮罩变淡：涌泉若发生在模态后面也看得见（模态框本身照旧挡误点）
+  if (target === 'online') fx()?.fill(true); // 上线进行中：背景缓缓冒泡，像在注水——连上或失败时停
   out.textContent = `正在${target === 'online' ? '上线' : '下线'}…（最长等 2 分钟，别关页面）\n`;
   try {
     const r = await api('/api/actions/mode', { method: 'POST', body: { target, confirm: target.toUpperCase() }, timeoutMs: 150_000 }); // 服务端上限 120s，前端留余量
@@ -966,11 +980,14 @@ async function execMode() {
     out.textContent = (d.output || []).join('\n') + (d.error ? `\n[失败] ${d.error}` : '');
     if (!d.ok) {
       toast(`${target === 'online' ? '上线' : '下线'}失败（退出码 ${d.exitCode ?? '?'}）`);
+      fx()?.fill(false); // 模态留着看诊断；不涌
     } else if (target === 'offline') {
       // 下线是 detach 发起即返回（脚本最后一步会停掉控制台自身，等不到完成回调）——
       // 页面失联属预期；成败以操作流水（ops）里的 offline 记录为准
       out.textContent += '\n✓ 下线流程已发起——全家桶停止后控制台也会退出，本页面失联属预期（上线时会自动拉回）。';
       toast('下线流程已发起');
+      closeModeModal();
+      fx()?.confirm('down'); // 现在就沉：之后适配器停干净之前轮询还会看到"在线"，fx.js 里有锁不作数
     } else {
       // 上线：适配器就绪 ≠ 鱼上线——轮询 WS 连接状态，给确定结论
       out.textContent += '\n[确认] 等待鱼连上 QQ（NapCat 快速登录 + WS 重连，约 60~90 秒）…';
@@ -989,9 +1006,12 @@ async function execMode() {
       if (fishOk) {
         out.textContent += '\n✓ 鱼已上线（WS 已连接，群里可以 @她了）';
         toast('鱼已上线');
+        closeModeModal();
+        fx()?.confirm('up'); // 涌泉 + 鱼游进来；轮询若已抢先看到在线，这里是同值不重复
       } else {
         out.textContent += '\n⚠ 迟迟未连上——NapCat 可能需要扫码登录，去 NapCat 窗口看一眼；或看 fish-adapter/logs/adapter.log';
         toast('全家桶已拉起，但鱼还没连上 QQ');
+        fx()?.fill(false); // 模态留着看诊断；不涌
       }
     }
     renderHealth();
@@ -1000,14 +1020,18 @@ async function execMode() {
       // 下线后控制台随之停止：此后任何请求失败都不是新故障——失联本就是下线的一部分
       out.textContent += '\n✓ 控制台已停止（页面失联属下线的预期一环）——成败以操作流水里的 offline 记录为准。';
       toast('下线中/已下线：控制台停止属预期');
+      closeModeModal();
+      fx()?.confirm('down');
     } else {
       out.textContent += '\n[失败] ' + e.message;
       toast('执行失败：' + e.message);
+      fx()?.fill(false);
     }
   } finally {
     modeBusy = false;
     renderModeSwitch(Boolean($('#modeSwitch').dataset.online));
     $('#mode-go').disabled = false;
+    $('#mode-modal').classList.remove('running');
   }
 }
 
