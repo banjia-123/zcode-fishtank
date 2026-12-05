@@ -1599,6 +1599,7 @@ async function loadAutomations() {
 }
 
 // 任务书外写入报告（2026-11-28，后端 task-guard.mjs）：任务动了任务书没让它动的文件时，状态行下面亮一行
+// 另一个任务在本次运行期间也跑过时（s.concurrent），新增的文件分不清是谁写的，后端不隔离、只报告
 function strayHtml(s) {
   if (!s || s.checkError) return s?.checkError ? `<div class="send-meta" style="color:#e07b7b">⚠ 越界检查失败：${esc(s.checkError)}</div>` : '';
   // 文件名由模型决定，一律过 esc——不能让任务写出的文件名把标签带进管理面板
@@ -1607,10 +1608,11 @@ function strayHtml(s) {
     ...failed.map((x) => `${esc(x.rel)}（隔离失败：${esc(x.error)}）`),
     ...(s.modified ?? []).map((x) => `${esc(x)}（被改动，请检查）`),
     ...(s.removed ?? []).map((x) => `${esc(x)}（被删除）`),
-    ...(s.added ?? []).filter((x) => !failed.some((f) => f.rel === x)).map((x) => `${esc(x)}（已隔离）`),
+    ...(s.added ?? []).filter((x) => !failed.some((f) => f.rel === x)).map((x) => (s.quarantineDir ? `${esc(x)}（已隔离）` : `${esc(x)}（未隔离）`)),
   ];
   if (!parts.length) return '';
-  return `<div style="font-size:11px;color:#e07b7b;margin-top:4px">⚠ 任务动了任务书之外的文件：${parts.join('、')}${s.concurrent ? '（另一任务同时在跑，可能是它写的）' : ''}</div>`;
+  if (s.concurrent) return `<div style="font-size:11px;color:#e07b7b;margin-top:4px">⚠ 任务运行期间任务书之外的文件有变化：${parts.join('、')}（另一个任务期间也在跑，可能是它写的——新增的没有隔离，原样留在鱼缸里）</div>`;
+  return `<div style="font-size:11px;color:#e07b7b;margin-top:4px">⚠ 任务动了任务书之外的文件：${parts.join('、')}</div>`;
 }
 
 // 任务会话 ID（2026-11-28 挂账销账）：任务跑完保留 ZCode sessionId——事后要翻原会话排查

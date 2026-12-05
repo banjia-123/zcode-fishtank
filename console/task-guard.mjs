@@ -11,6 +11,8 @@
 //   · 凭空出现的任务书外文件 → 挪到隔离区（可恢复，保留相对路径）
 //   · 已有文件被改动/被删 → 只报告，不动。原因：分不清是任务改的还是人在任务运行期间走审阅页改的
 //     （审阅会写 core.md），自动还原可能覆盖掉刚批准的记忆。事前拦截交给 fish-guard hook。
+//   · 另一个任务在本次运行期间也跑过 → 新增的也只报告、不隔离（tasksOverlap）。原因同上一条：分不清是谁写的
+//     （2026-12-05：学习收尾时日记任务已先跑完 50 秒，它刚写好的当天日记被当成了学习任务的越界产物）
 // 纯逻辑 + 注入路径，可单测（test-task-guard.mjs）。
 import { readFileSync, statSync, readdirSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -95,10 +97,11 @@ export function quarantineAdded(fishpond, quarantineRoot, kind, added, now = new
 }
 
 // 一步到位：任务后快照 → 对比 → 隔离新增。干净的运行返回 null
-export function checkTaskStray({ fishpond, kind, before, quarantineRoot, now = new Date() }) {
+// quarantine=false：只报告、不隔离——另一个任务在本次运行期间也跑过时用（见 tasksOverlap）
+export function checkTaskStray({ fishpond, kind, before, quarantineRoot, now = new Date(), quarantine = true }) {
   if (!before) return null;
   const d = diffWatch(before, snapshotWatch(fishpond, kind), kind);
-  const q = d.added.length ? quarantineAdded(fishpond, quarantineRoot, kind, d.added, now) : null;
+  const q = quarantine && d.added.length ? quarantineAdded(fishpond, quarantineRoot, kind, d.added, now) : null;
   const failed = q?.failed ?? [];
   if (!d.added.length && !d.modified.length && !d.removed.length) return null;
   return {
@@ -108,6 +111,13 @@ export function checkTaskStray({ fishpond, kind, before, quarantineRoot, now = n
     quarantineDir: q ? q.dir : null,
     quarantineFailed: failed,
   };
+}
+
+// 另一个任务在本次运行期间跑没跑过：两段运行时间有一丁点重叠就算，它先跑完了也算。
+// otherRun = taskRuns 里另一任务的记录（startedAt 必有；finishedAt 没有=还在跑），startedAt = 本次任务的启动时刻
+export function tasksOverlap(otherRun, startedAt, now = Date.now()) {
+  if (!otherRun || typeof startedAt !== 'number') return false;
+  return otherRun.startedAt <= now && (otherRun.finishedAt ?? Infinity) > startedAt;
 }
 
 // 读取任务书并提取 prompt。抛错/返回空串由调用方按 fail-closed 处理（不回落过时快照）

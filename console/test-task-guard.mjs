@@ -1,7 +1,7 @@
 // 任务护栏测试（2026-11-28）：console/task-guard.mjs——prompt 提取 + 任务书外写入检查
-// 覆盖：围栏提取（两份真实任务书模板）/ 快照对比（可写、免检、新增、改动、删除）/ 隔离 / 干净返回 null
+// 覆盖：围栏提取（两份真实任务书模板）/ 快照对比（可写、免检、新增、改动、删除）/ 隔离 / 并发时不隔离 / 干净返回 null
 // 跑法：node test-task-guard.mjs，退出码 0 = 全过
-import { extractTaskPrompt, loadTaskPrompt, snapshotWatch, diffWatch, quarantineAdded, checkTaskStray, prepareTaskRun } from './task-guard.mjs';
+import { extractTaskPrompt, loadTaskPrompt, snapshotWatch, diffWatch, quarantineAdded, checkTaskStray, tasksOverlap, prepareTaskRun } from './task-guard.mjs';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -104,6 +104,22 @@ try {
   w('memory/zz.json', '{}');
   const q3 = quarantineAdded(pond, quar, 'learn', ['memory/zz.json', 'memory/不存在.json'], new Date('2026-11-28T05:00:00.000Z'));
   ok(q3.quarantined.join() === 'memory/zz.json' && q3.failed.length === 1 && q3.failed[0].rel === 'memory/不存在.json', 'TG12 隔离：成功的移走，失败的逐个报告原因', JSON.stringify(q3));
+
+  // ── 并发：另一个任务在本次运行期间也跑过 → 新增的只报告、不隔离 ──
+  // （2026-12-05 实锤：学习收尾时日记任务已先跑完 50 秒，日记任务刚写好的当天日记被当成学习任务的越界产物隔离了）
+  const b4 = snapshotWatch(pond, 'learn');
+  w('diary/2026-12-05.md', '# 今天');
+  const r13 = checkTaskStray({ fishpond: pond, kind: 'learn', before: b4, quarantineRoot: quar, quarantine: false });
+  ok(r13 && r13.added.join() === 'diary/2026-12-05.md' && r13.quarantineDir === null, 'TG13a quarantine=false：任务书外的新增照样报出，但没有隔离目录', JSON.stringify(r13));
+  ok(existsSync(join(pond, 'diary', '2026-12-05.md')) && readFileSync(join(pond, 'diary', '2026-12-05.md'), 'utf8') === '# 今天', 'TG13b 文件原样留在鱼缸里');
+  const r13c = checkTaskStray({ fishpond: pond, kind: 'learn', before: b4, quarantineRoot: quar });
+  ok(r13c.added.join() === 'diary/2026-12-05.md' && !!r13c.quarantineDir && !existsSync(join(pond, 'diary', '2026-12-05.md')), 'TG13c 默认（没说并发）仍然隔离');
+  ok(tasksOverlap(null, 3000, 76000) === false && tasksOverlap({ startedAt: 1000 }, undefined, 76000) === false, 'TG14a 没有另一任务的记录 / 没有本次启动时刻 → 不算并发');
+  ok(tasksOverlap({ startedAt: 4000, finishedAt: 22000 }, 3000, 76000) === true, 'TG14b 另一任务晚 4 秒启动、早 54 秒跑完 → 算并发（12-05 的时间线）');
+  ok(tasksOverlap({ status: 'running', startedAt: 4000 }, 3000, 76000) === true, 'TG14c 另一任务还在跑（没有结束时刻）→ 算并发');
+  ok(tasksOverlap({ status: 'running', startedAt: 80000 }, 3000, 76000) === false, 'TG14d 另一任务是本次结束后才启动的 → 不算');
+  ok(tasksOverlap({ startedAt: 1000, finishedAt: 2900 }, 3000, 76000) === false, 'TG14e 另一任务在本次启动前就跑完了 → 不算（新增的只能是本次写的）');
+  ok(tasksOverlap({ startedAt: 1000, finishedAt: 3001 }, 3000, 76000) === true, 'TG14f 另一任务的结束时刻压在本次启动之后 1 毫秒 → 算并发');
 
   // ── PT 任务启动准备（prepareTaskRun）：真实执行——顺序错误（暂时性死区）在这里就会炸，而不是等点按钮 ──
   w('.learner-prompt.md', '# 任务书\n\n```text\n你是<鱼名>的学习任务。\n```\n\n## 维护记录\n- 噪音');

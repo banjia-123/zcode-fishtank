@@ -18,7 +18,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
 import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
-import { prepareTaskRun, checkTaskStray } from './task-guard.mjs';
+import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1599,13 +1599,16 @@ async function runTaskAsync(kind) {
     // 任务书外写入检查（2026-11-28，task-guard.mjs）：对比任务前后快照——凭空出现的任务书外文件挪进
     // 隔离区；已有文件被改动只报告（分不清是任务改的还是人在任务期间走审阅页改的，不自动还原）。
     // 干净的运行不占字段。已知局限：超时路径的 finish 先于子进程完全退出，退出前的最后几笔写入可能漏检
+    // 两个任务可以同时跑：另一个在本次运行期间跑过（先跑完了也算），报出的新增文件就可能是它的产物——只报告、不隔离
+    // （2026-12-05：学习 19:55:43 起、日记 19:55:47 起，日记先跑完 50 秒，学习收尾时只看"另一任务此刻在不在跑"，
+    // 把日记刚写好的当天日记隔离了）。控制台在任务运行中重启过的话，内存里的运行记录丢了、判不出并发——照旧隔离
     let stray = null;
-    try { stray = checkTaskStray({ fishpond: FISHPOND, kind, before, quarantineRoot: TASK_QUARANTINE }); } catch (e) { stray = { checkError: String(e?.message ?? e) }; }
+    const concurrent = tasksOverlap(taskRuns.get(kind === 'learn' ? 'diary' : 'learn'), st.startedAt);
+    try { stray = checkTaskStray({ fishpond: FISHPOND, kind, before, quarantineRoot: TASK_QUARANTINE, quarantine: !concurrent }); } catch (e) { stray = { checkError: String(e?.message ?? e) }; }
     if (stray) {
-      // 两个任务可以同时跑：另一个正在运行时，报出的变化也可能出自它——标出来，免得冤枉
-      if (taskRuns.get(kind === 'learn' ? 'diary' : 'learn')?.status === 'running') stray.concurrent = true;
+      if (concurrent) stray.concurrent = true;
       logConsoleOp('task-stray', { kind, status, ...stray });
-      console.log(`[task-stray] ${kind} 任务动了任务书之外的文件: ${JSON.stringify(stray)}`);
+      console.log(`[task-stray] ${kind} 任务结束时任务书之外的文件有变化（${concurrent ? '另一任务期间也在跑，新增的没有隔离' : '新增的已隔离'}）: ${JSON.stringify(stray)}`);
     }
     // sessionId 一并保留（2026-11-28 挂账销账）：finish 重设 Map 时此前不带 sessionId，任务一结束
     // 就查不到原会话——事后想翻"模型当时到底干了什么"没有入口（style.json 排查时踩过的盲区）。
