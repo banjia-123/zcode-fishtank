@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=tank6">
+<link rel="stylesheet" href="/style.css?v=tank7">
 </head>
 <body>
 <!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
@@ -50,19 +50,23 @@
     <i style="--x:6%;--s:8px;--d:11.5s;--dl:-7s;--sw:10px;--o:.5"></i>
     <i style="--x:55%;--s:6px;--d:16s;--dl:-12s;--sw:8px;--o:.4"></i>
   </div>
+  <!-- 巡游的鱼：尾鳍单独成一幅图，叠在鱼身下面——显卡只能整层驱动，驱动不了一幅图里的单个零件。
+       两幅图的叠放顺序 = 原来的绘制顺序（尾鳍压在鱼身下面），路径、转轴、摆动曲线都没变 -->
   <div class="fish-lane">
-    <svg viewBox="0 0 64 28" width="64" height="28" fill="none">
-      <defs>
-        <linearGradient id="fish-body" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stop-color="#a8ddff"/><stop offset=".62" stop-color="#58a6ee"/><stop offset="1" stop-color="#f5a8c8"/>
-        </linearGradient>
-      </defs>
-      <path class="fin" d="M50 14 L62 5 L58 14 L62 23 Z" fill="#f5a8c8" opacity=".85"/>
-      <path d="M4 14 C14 4, 40 3, 52 14 C40 25, 14 24, 4 14 Z" fill="url(#fish-body)"/>
-      <path d="M22 6.5 C27 1.5, 35 2, 37 6.2 C32 6.6, 27 6.8, 22 6.5 Z" fill="#7cc2f7" opacity=".7"/>
-      <path d="M19 17 C22 20.5, 25 22, 28 21.4 C25.4 19, 22.4 18, 19 17 Z" fill="#8ccdfa" opacity=".55"/>
-      <circle cx="13" cy="12" r="1.6" fill="#fff" opacity=".92"/>
-    </svg>
+    <div class="fish-pitch">
+      <svg class="fin" viewBox="0 0 64 28" width="64" height="28" fill="none"><path d="M50 14 L62 5 L58 14 L62 23 Z" fill="#f5a8c8" opacity=".85"/></svg>
+      <svg viewBox="0 0 64 28" width="64" height="28" fill="none">
+        <defs>
+          <linearGradient id="fish-body" x1="0" y1="0" x2="1" y2="0">
+            <stop offset="0" stop-color="#a8ddff"/><stop offset=".62" stop-color="#58a6ee"/><stop offset="1" stop-color="#f5a8c8"/>
+          </linearGradient>
+        </defs>
+        <path d="M4 14 C14 4, 40 3, 52 14 C40 25, 14 24, 4 14 Z" fill="url(#fish-body)"/>
+        <path d="M22 6.5 C27 1.5, 35 2, 37 6.2 C32 6.6, 27 6.8, 22 6.5 Z" fill="#7cc2f7" opacity=".7"/>
+        <path d="M19 17 C22 20.5, 25 22, 28 21.4 C25.4 19, 22.4 18, 19 17 Z" fill="#8ccdfa" opacity=".55"/>
+        <circle cx="13" cy="12" r="1.6" fill="#fff" opacity=".92"/>
+      </svg>
+    </div>
   </div>
   <!-- 离线时把水体压暗一点（body.fish-off）；.surge 是上下线那次涌泉的空容器，气泡由 fx.js 现铺 -->
   <div class="night"></div>
@@ -532,7 +536,7 @@
 <div class="toast" id="toast"></div>
 <noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
 <!-- fx.js 要先于 app.js：app.js 喂状态时直接找全局 FX（文件缺失时静默降级为没有动画） -->
-<script src="/fx.js?v=fx2"></script>
+<script src="/fx.js?v=fx3"></script>
 <script src="/app.js?v=tank3"></script>
 </body>
 </html>

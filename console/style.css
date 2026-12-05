@@ -85,16 +85,24 @@ body.fish-filling .tank .g2{opacity:.7}
 .tank .fill{position:absolute;inset:0;opacity:0;transition:opacity 1.4s ease}
 body.fish-filling .tank .fill{opacity:1}
 .tank .fill i{position:absolute;bottom:-40px;left:var(--x);width:var(--s);height:var(--s);opacity:0;animation:rise var(--d) linear var(--dl) infinite}
+/* 巡游的鱼分三层，每层只动显卡能自己管的位置 / 透明度，主线程不必每帧醒来算她
+   （可见性的切换、一幅图里单个零件的转动，都得主线程一帧一帧来）：
+   .fish-lane 横着巡游 → .fish-pitch 整条鱼起伏俯仰，半透明和投影放在这一层（两幅图各自算的话尾鳍根部会更深、还会出两份投影）
+   → 尾鳍 .fin 和鱼身各一幅图，叠在一起。
+   前提是页面里没有挂着每帧的 requestAnimationFrame 回调：一挂上，主线程就又每帧醒来把这些动画重算一遍，和改之前一样忙——常驻代码里别放每帧循环 */
 .tank .fish-lane{position:absolute;left:0;top:68vh;width:64px;height:28px;animation:fish-x 78s linear infinite}
-.tank .fish-lane svg{display:block;opacity:.66;filter:drop-shadow(0 0 14px rgba(255,160,200,.35));animation:fish-y 5.4s ease-in-out infinite alternate}
+.tank .fish-pitch{position:absolute;left:0;top:0;width:64px;height:28px;opacity:.66;filter:drop-shadow(0 0 14px rgba(255,160,200,.35));animation:fish-y 5.4s ease-in-out infinite alternate}
+.tank .fish-pitch svg{position:absolute;left:0;top:0;display:block}
 .tank .fish-lane .fin{transform-origin:51px 14px;animation:fin .72s ease-in-out infinite alternate}
-@keyframes fish-x{0%{transform:translate3d(108vw,0,0);visibility:visible}44%{transform:translate3d(-8vw,0,0);visibility:visible}44.01%,100%{transform:translate3d(-8vw,0,0);visibility:hidden}}
+/* 游出画面左边后把她透明掉。44% 那一格写阶梯式缓动：透明度是瞬间切换的，不插值（fx.js 也读这个值判断她在不在画面里） */
+@keyframes fish-x{0%{transform:translate3d(108vw,0,0);opacity:1}44%{transform:translate3d(-8vw,0,0);opacity:1;animation-timing-function:steps(1,end)}44.01%,100%{transform:translate3d(-8vw,0,0);opacity:0}}
 @keyframes fish-y{from{transform:translateY(0) rotate(-1.5deg)}to{transform:translateY(10px) rotate(1.5deg)}}
 @keyframes fin{from{transform:rotate(-10deg)}to{transform:rotate(10deg)}}
-/* 鱼只在她在线时巡游：离线 / 拿不准就藏起来并停住游动（上涌时 fx.js 让她从刚要露头的地方接着游） */
-body.fish-off .fish-lane,body.fish-unknown .fish-lane{opacity:0;animation-play-state:paused}
+/* 鱼只在她在线时巡游：离线 / 拿不准就藏起来并停住游动（上涌时 fx.js 让她从刚要露头的地方接着游）。
+   这里用可见性来藏：透明度归巡游那段关键帧管，在这儿写会被关键帧盖住 */
+body.fish-off .fish-lane,body.fish-unknown .fish-lane{visibility:hidden;animation-play-state:paused}
 /* 下班游走的这一两秒她还在画面里：位移由 fx.js 接管，放完撤掉 fish-leaving 就藏起来；尾巴摆快一点，像真的要走 */
-body.fish-leaving .fish-lane{opacity:1}
+body.fish-leaving .fish-lane{visibility:visible}
 body.fish-leaving .fish-lane .fin{animation-duration:.3s}
 /* 离线时把水体压暗一点（玻璃面板后面跟着暗下来） */
 .tank .night{position:absolute;inset:0;background:rgba(2,8,26,.3);opacity:0;transition:opacity 1.8s ease}
@@ -108,7 +116,7 @@ body.fish-off .tank .night{opacity:1}
 @keyframes surge-up{0%{transform:translate3d(0,0,0) scale(.82);opacity:0}9%{opacity:var(--o,.8)}80%{opacity:var(--o,.8)}100%{transform:translate3d(0,calc(-100vh - 100px),0) scale(1.14);opacity:0}}
 @keyframes surge-down{0%{transform:translate3d(0,0,0) scale(1.08);opacity:0}10%{opacity:var(--o,.45)}85%{opacity:var(--o,.45)}100%{transform:translate3d(0,calc(100vh + 100px),0) scale(.7);opacity:0}}
 @media (prefers-reduced-motion:reduce){
-  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-lane svg,.tank .fish-lane .fin,.tank .lamp::after{animation:none}
+  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-pitch,.tank .fish-lane .fin,.tank .lamp::after{animation:none}
   .tank .bubbles i,.tank .fill,.tank .fish-lane{display:none}
 }
 

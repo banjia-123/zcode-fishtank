@@ -288,14 +288,14 @@
   }
 
   // 鱼下班：接着往左游出画面——头本来就是这么朝的。起步接得上巡游的速度，然后越来越快，钻出左边的缸壁。
-  // 只有她此刻在画面里才放；正好藏在画面外的那半个多周期里没什么可看的，CSS 直接把她藏起来
+  // 只有她此刻在画面里才放；正好藏在画面外的那半个多周期里没什么可看的，CSS 直接把她藏起来（透明度切到 0）
   function leaveFish() {
     const lane = inBrowser && document.querySelector('.tank .fish-lane');
     const swim = lane && lane.getAnimations().find((a) => a.animationName === 'fish-x');
     if (!swim || reduceMotion()) return;
     const P = TUNING.fishLeave;
     const cs = getComputedStyle(lane);
-    const here = cs.visibility === 'hidden' ? NaN : new DOMMatrixReadOnly(cs.transform === 'none' ? undefined : cs.transform).m41;
+    const here = cs.opacity === '0' ? NaN : new DOMMatrixReadOnly(cs.transform === 'none' ? undefined : cs.transform).m41;
     if (!(here >= -P.off && here <= innerWidth - 40)) return;
     swim.pause();
     document.body.classList.add('fish-leaving'); // 这一两秒她还在画面里，先别藏
