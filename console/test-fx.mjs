@@ -133,7 +133,17 @@ const mk = () => {
 { const h = mk(); h.m.poll(OFF); ok(h.run(h.m.confirm('up'), h.m.confirm('up')) === 'up', 'FX4t 结论与已知相同不涌（重复点也不重复放）'); }
 { let threw = false; try { createFishState().confirm('sideways'); } catch { threw = true; } ok(threw, 'FX4u 未知方向的结论抛错'); }
 
-// ── FX5 音频图排布（假 AudioContext：只记录调用，检查真实上下文里会抛错或跑偏的用法）──
+// ── FX5 冷却里欠下的那一下（下线不再让页面失联后，20 秒内"下线 → 上线"成了常规操作）──
+{ const h = mk(); h.m.poll(ON); h.m.confirm('down'); h.at(8000); ok(h.run(h.m.poll(OFF)) === '' && h.s.goingOffline === false, 'FX5a 下线 8 秒后轮询看到离线：解锁，不重复沉');
+  ok(h.run(h.m.poll(ON)) === '' && h.s.known === true, 'FX5b 10 秒后她又回来：冷却里轮询只静默翻转');                                   // t=11s
+  ok(h.run(h.m.confirm('up')) === 'up', 'FX5c 随后"上线"的结论到达：把冷却里欠下的那一下补上');                                          // t=14s
+  ok(h.run(h.m.poll(ON), h.m.confirm('up')) === '', 'FX5d 补过之后同值不涌'); }                                                              // t=17s
+{ const h = mk(); h.m.poll(OFF); h.m.poll(ON); h.at(5000); h.m.poll(OFF); h.m.poll(OFF); ok(h.s.known === false && h.run(h.m.poll(OFF), h.m.poll(OFF)) === '', 'FX5e 冷却里静默离线：轮询自己不补（防抖照旧）'); }
+{ const h = mk(); h.m.poll(ON); h.m.confirm('down'); h.at(8000); h.m.poll(OFF); h.at(15_000); ok(h.run(h.m.poll(ON)) === 'up', 'FX5f 过了冷却再回来：轮询照常涌'); }   // t=23s > 20s
+{ const h = mk(); h.m.poll(ON); h.m.confirm('down'); h.at(8000); h.m.poll(OFF); h.at(3000); h.m.poll(ON);
+  ok(h.run(h.m.confirm('down')) === 'down' && h.s.known === false, 'FX5g 回来后马上又点下线：照常送她走'); }
+
+// ── FX6 音频图排布（假 AudioContext：只记录调用，检查真实上下文里会抛错或跑偏的用法）──
 {
   const calls = [];
   const param = (name) => ({
@@ -158,14 +168,14 @@ const mk = () => {
     calls.length = 0; nodes.length = 0;
     const evs = planSurge(dir, 5);
     const dispose = renderAudio(ctx, ctx, dir, evs);
-    ok(typeof dispose === 'function', `FX5a ${dir} 返回收尾函数（放完摘主干）`);
-    ok(calls.filter(([, kind]) => kind === 'exp').every(([, , v]) => v > 0), `FX5b ${dir} exponentialRamp 的目标值全为正（传 0 会抛 RangeError）`);
-    ok(calls.every(([, , , t]) => t >= ctx.currentTime), `FX5c ${dir} 没有排到过去的时间点`);
-    ok(nodes.filter((n) => n.kind === 'osc').length === Math.min(evs.length, TUNING.note.maxNotes) && nodes.filter((n) => n.kind === 'osc').every((n) => n.started === 1), `FX5d ${dir} 音符数按上限截断，每颗气泡一个音且只起一次`);
-    ok(nodes.filter((n) => n.kind === 'source').length === nodes.filter((n) => n.kind === 'osc').length + 1 && nodes.filter((n) => n.kind === 'source').every((n) => n.started === 1), `FX5e ${dir} 噪声源 = 一个底噪 + 每颗气泡一撮起音，都起了且只起一次`);
-    ok(nodes.filter((n) => n.kind === 'comp').length === 1 && nodes.some((n) => n.kind === 'comp' && n.ratio.value >= 4), `FX5f ${dir} 有且只有一个压限器`);
+    ok(typeof dispose === 'function', `FX6a ${dir} 返回收尾函数（放完摘主干）`);
+    ok(calls.filter(([, kind]) => kind === 'exp').every(([, , v]) => v > 0), `FX6b ${dir} exponentialRamp 的目标值全为正（传 0 会抛 RangeError）`);
+    ok(calls.every(([, , , t]) => t >= ctx.currentTime), `FX6c ${dir} 没有排到过去的时间点`);
+    ok(nodes.filter((n) => n.kind === 'osc').length === Math.min(evs.length, TUNING.note.maxNotes) && nodes.filter((n) => n.kind === 'osc').every((n) => n.started === 1), `FX6d ${dir} 音符数按上限截断，每颗气泡一个音且只起一次`);
+    ok(nodes.filter((n) => n.kind === 'source').length === nodes.filter((n) => n.kind === 'osc').length + 1 && nodes.filter((n) => n.kind === 'source').every((n) => n.started === 1), `FX6e ${dir} 噪声源 = 一个底噪 + 每颗气泡一撮起音，都起了且只起一次`);
+    ok(nodes.filter((n) => n.kind === 'comp').length === 1 && nodes.some((n) => n.kind === 'comp' && n.ratio.value >= 4), `FX6f ${dir} 有且只有一个压限器`);
   }
-  let threw = false; try { renderAudio(ctx, ctx, 'sideways', []); } catch { threw = true; } ok(threw, 'FX5g 未知方向抛错');
+  let threw = false; try { renderAudio(ctx, ctx, 'sideways', []); } catch { threw = true; } ok(threw, 'FX6g 未知方向抛错');
 }
 
 console.log(`\n${fail ? '✗' : '✓'} test-fx：${pass} 过 / ${fail} 挂`);

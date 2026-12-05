@@ -1,8 +1,8 @@
 // 鱼缸控制台 · 鱼上下线的背景动画与合成音效（fx.js，2026-12-05）
 // 「她回来了 / 她下班了」是鱼缸里看得见、听得着的事：
 //   上线完成 → 气泡从缸底涌上来 + 水泡声，小鱼从右边游进来，粉灯亮起
-//   下线     → 气泡往下沉 + 低沉的退水声，鱼沉下去，粉灯熄到只剩余光、水体略暗
-//   上线进行中（60~90 秒）→ 背景缓缓冒小气泡，像在往缸里注水
+//   下线     → 气泡往下沉 + 低沉的退水声，鱼接着往左游出画面（她本来就是这个方向），粉灯熄到只剩余光、水体略暗
+//   上线进行中（几秒到一两分钟）→ 背景缓缓冒小气泡，像在往缸里注水
 // 分三层：纯逻辑（涌泉规划 / 音符映射 / 鱼的状态机——不碰 DOM，Node 里可单测，见 test-fx.mjs）
 //        + 画面（往 .tank 里铺气泡、放鱼、切 body 上的鱼状态 class）
 //        + 声音（Web Audio 现场合成，不加载任何音频文件——CSP 不用动）。
@@ -22,6 +22,7 @@
     lostNeed: 3,        // 健康检查连续失败几次算控制台失联（与顶栏"连接中断"同阈值）
     lockMs: 120_000,    // 下线发起后这段时间里，轮询看到的"在线"不作数（适配器还没停干净）
     fishEnterMs: 2200,   // 巡游周期里鱼刚要露头的那一刻：上涌时从这里接着游
+    fishLeave: { pxPerMs: 0.45, minMs: 1100, maxMs: 3000, off: 80 }, // 下班游走：按到左边的距离定时长，游出画面外 80px 为止
     // 涌泉：count 颗气泡，尺寸 / 穿屏秒数 / 起步错开 / 不透明度各一个范围
     up: { count: 46, size: [8, 30], dur: [1.3, 2.6], spread: 0.9, opacity: [0.6, 0.95] },
     down: { count: 34, size: [7, 22], dur: [1.8, 3.2], spread: 1.3, opacity: [0.3, 0.6] },
@@ -89,10 +90,11 @@
   //  · 失联（控制台连不上）：此前在线就沉一次并记一笔 sank——这是"在控制台外面下线"唯一可靠的依据，
   //    代价是控制台自己崩溃也会沉一次（灯用半暗表示拿不准）；恢复后她还在线就游回来，已离线 / 随后到的
   //    下线结论都不再沉
-  //  · confirm 是控制台内操作的结论：不受冷却与"两次观察"约束，同值不涌（轮询抢先看到也不重复）
+  //  · confirm 是控制台内操作的结论：不受冷却与"两次观察"约束，同值不涌（轮询抢先看到也不重复）；
+  //    但轮询若是在冷却里静默翻转的（没放），这次结论把欠下的那一下补上
   //  · 下线发起后加锁：适配器停干净之前轮询还会看到"在线"，那不作数
   function createFishState({ now = Date.now, cooldownMs = TUNING.cooldownMs, offlineNeed = TUNING.offlineNeed, lostNeed = TUNING.lostNeed, lockMs = TUNING.lockMs } = {}) {
-    const s = { known: null, lost: false, sank: false, filling: false, goingOffline: false, lockUntil: 0, offStreak: 0, failStreak: 0, lastFxAt: -Infinity };
+    const s = { known: null, lost: false, sank: false, owed: null, filling: false, goingOffline: false, lockUntil: 0, offStreak: 0, failStreak: 0, lastFxAt: -Infinity };
     const surge = (dir) => [{ type: 'surge', dir }];
     return {
       state: s,
@@ -102,7 +104,7 @@
           s.failStreak++;
           if (s.failStreak < lostNeed || s.lost) return ev;
           s.lost = true;
-          if (s.known === true) { s.sank = true; s.lastFxAt = now(); return surge('down'); }
+          if (s.known === true) { s.sank = true; s.owed = null; s.lastFxAt = now(); return surge('down'); }
           return ev;
         }
         s.failStreak = 0;
@@ -117,13 +119,14 @@
         if (wasLost && online === false && s.known === true) { s.known = false; s.offStreak = 0; return ev; } // 失联时已经沉过
         if (online === s.known) {
           s.offStreak = 0;
-          if (wasLost && online === true) { s.lastFxAt = now(); return surge('up'); }
+          if (wasLost && online === true) { s.owed = null; s.lastFxAt = now(); return surge('up'); }
           return ev;
         }
         if (online === false && ++s.offStreak < offlineNeed) return ev;
         s.offStreak = 0;
         s.known = Boolean(online);
-        if (now() - s.lastFxAt < cooldownMs) return ev;
+        if (now() - s.lastFxAt < cooldownMs) { s.owed = online ? 'up' : 'down'; return ev; } // 冷却期内翻转：记一笔欠账
+        s.owed = null;
         s.lastFxAt = now();
         return surge(online ? 'up' : 'down');
       },
@@ -136,17 +139,20 @@
         s.filling = false;
         if (dir === 'up') {
           s.goingOffline = false;
-          if (s.known === true) return [];
+          // 同值不涌（轮询已抢先放过）——除非那次翻转落在冷却里、其实没放：这次结论把它补上
+          if (s.known === true && s.owed !== 'up') return [];
           s.known = true;
+          s.owed = null;
           s.lastFxAt = now();
           return surge('up');
         }
         if (dir !== 'down') throw new Error('未知方向：' + dir);
         s.goingOffline = true;
         s.lockUntil = now() + lockMs;
-        if (s.sank) { s.sank = false; s.known = false; return []; } // 失联时已经沉过：这个结论只是把状态落实
-        if (s.known === false) return [];
+        if (s.sank) { s.sank = false; s.owed = null; s.known = false; return []; } // 失联时已经沉过：这个结论只是把状态落实
+        if (s.known === false && s.owed !== 'down') return [];
         s.known = false;
+        s.owed = null;
         s.lastFxAt = now();
         return surge('down');
       },
@@ -228,6 +234,7 @@
   let muted = false;
   let burstTimer = null;
   let lampCls = '';
+  let leaving = null; // 正在往左游走的那段动画（她下班；没在游就是 null）
 
   function readMuted() {
     try { return globalThis.localStorage?.getItem(MUTE_KEY) === '1'; } catch { return false; }
@@ -265,37 +272,44 @@
     return evs;
   }
 
-  // 鱼游进来：巡游周期里有 2 秒多她还在画面右边之外——上涌时直接从"刚要露头"的那一刻接着游，跟气泡一起出现
+  // 鱼游进来：巡游周期里有 2 秒多她还在画面右边之外——上涌时直接从"刚要露头"的那一刻接着游，跟气泡一起出现。
+  // 她要是在下班游走的半道上被叫回来，先把那段游走撤掉
   function relaunchFish() {
     const lane = inBrowser && document.querySelector('.tank .fish-lane');
+    if (leaving) {
+      const a = leaving;
+      leaving = null;
+      a.onfinish = null;
+      a.cancel();
+      document.body.classList.remove('fish-leaving');
+    }
     const swim = lane && lane.getAnimations().find((a) => a.animationName === 'fish-x');
     if (swim) swim.currentTime = TUNING.fishEnterMs;
   }
 
-  // 鱼沉下去：照着巡游鱼此刻的位置放一条克隆往缸底沉；她此刻不在画面里（藏在屏幕外的那半个多周期，
-  // 或刚出发还没进来）时，让她从缸中间沉——这一幕不能发生在屏幕外
-  function sinkFish() {
-    const tank = inBrowser && document.querySelector('.tank');
-    const lane = tank && tank.querySelector('.fish-lane');
-    const svg = lane && lane.querySelector('svg');
-    if (!svg || reduceMotion()) return;
+  // 鱼下班：接着往左游出画面——头本来就是这么朝的。起步接得上巡游的速度，然后越来越快，钻出左边的缸壁。
+  // 只有她此刻在画面里才放；正好藏在画面外的那半个多周期里没什么可看的，CSS 直接把她藏起来
+  function leaveFish() {
+    const lane = inBrowser && document.querySelector('.tank .fish-lane');
+    const swim = lane && lane.getAnimations().find((a) => a.animationName === 'fish-x');
+    if (!swim || reduceMotion()) return;
+    const P = TUNING.fishLeave;
     const cs = getComputedStyle(lane);
     const here = cs.visibility === 'hidden' ? NaN : new DOMMatrixReadOnly(cs.transform === 'none' ? undefined : cs.transform).m41;
-    const x = here >= -64 && here <= innerWidth - 48 ? here : innerWidth * 0.6;
-    const y = lane.offsetTop;
-    const el = document.createElement('div');
-    el.className = 'fish-sink';
-    const clone = svg.cloneNode(true);
-    const defs = clone.querySelector('defs');
-    if (defs) defs.remove(); // 渐变用文档里那一份（id 不能重复）
-    el.appendChild(clone);
-    tank.appendChild(el);
-    const anim = el.animate([
-      { transform: `translate3d(${x}px,${y}px,0) rotate(0deg)`, opacity: 0.66 },
-      { transform: `translate3d(${x - 22}px,${y + innerHeight * 0.1}px,0) rotate(12deg)`, opacity: 0.62, offset: 0.2 },
-      { transform: `translate3d(${x - 64}px,${y + innerHeight * 0.78}px,0) rotate(20deg)`, opacity: 0 },
-    ], { duration: 4200, easing: 'cubic-bezier(.5,.05,.6,.5)', fill: 'forwards' });
-    anim.onfinish = () => el.remove();
+    if (!(here >= -P.off && here <= innerWidth - 40)) return;
+    swim.pause();
+    document.body.classList.add('fish-leaving'); // 这一两秒她还在画面里，先别藏
+    const duration = Math.min(P.maxMs, Math.max(P.minMs, (here + P.off) / P.pxPerMs));
+    const anim = lane.animate([
+      { transform: `translate3d(${here}px,0,0)` },
+      { transform: `translate3d(${-P.off}px,0,0)` },
+    ], { duration, easing: 'cubic-bezier(.5,.05,.75,.55)', fill: 'forwards' });
+    leaving = anim;
+    anim.onfinish = () => { // 放完：先把她藏起来，再撤掉这段位移（撤了她会瞬移回原位，藏好了就看不见）
+      document.body.classList.remove('fish-leaving');
+      anim.cancel();
+      leaving = null;
+    };
   }
 
   // 浏览器只认用户手势：没有手势时 AudioContext 是 suspended，resume 也没用——那就只播画面，不出声，不报错
@@ -316,7 +330,7 @@
   // 一次涌泉：气泡 + 鱼 + 声（预览不碰鱼，且不管静音）
   function play(dir, { fish = true, preview = false } = {}) {
     const evs = burst(dir);
-    if (fish && inBrowser) { if (dir === 'up') relaunchFish(); else sinkFish(); }
+    if (fish && inBrowser) { if (dir === 'up') relaunchFish(); else leaveFish(); }
     if (inBrowser) playSound(dir, evs, preview);
   }
 

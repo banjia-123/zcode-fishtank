@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=tank5">
+<link rel="stylesheet" href="/style.css?v=tank6">
 </head>
 <body>
 <!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
      气泡 / 光斑 / 鱼在卡片间的水体里是清晰的，隔着磨砂玻璃面板成为模糊的光点。
-     常驻的水（光斑 / 气泡 / 巡游的鱼）是纯 CSS 动画；粉灯的明暗、注水泡、上下线那次涌泉与沉下去的鱼由 fx.js 驱动 -->
+     常驻的水（光斑 / 气泡 / 巡游的鱼）是纯 CSS 动画；粉灯的明暗、注水泡、上下线那次涌泉与下班时往左游走的鱼由 fx.js 驱动 -->
 <div class="tank" aria-hidden="true">
   <!-- 右上那盏粉色水族灯：亮暗跟着她在不在线（body 上的鱼状态 class） -->
   <div class="lamp"></div>
@@ -532,7 +532,7 @@
 <div class="toast" id="toast"></div>
 <noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
 <!-- fx.js 要先于 app.js：app.js 喂状态时直接找全局 FX（文件缺失时静默降级为没有动画） -->
-<script src="/fx.js?v=fx1"></script>
-<script src="/app.js?v=tank2"></script>
+<script src="/fx.js?v=fx2"></script>
+<script src="/app.js?v=tank3"></script>
 </body>
 </html>

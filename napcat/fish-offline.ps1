@@ -1,4 +1,4 @@
-﻿# 鱼下线：关闭 watchdog、NapCat、适配器与它的 app-server 子进程（彻底下班），不动主号 QQ
+﻿# 鱼下线：关闭 watchdog、NapCat、适配器与它的 app-server 子进程（彻底下班），不动主号 QQ；控制台留着（见文末）
 # 目录约定：本脚本在 <包根>/napcat/ 下（与 unpacked 同级）
 # 参数：-NoPause 结尾不等回车（控制台 spawn 用）；-Actor cli|console 写进操作流水 ops.jsonl
 param([switch]$NoPause, [string]$Actor = 'cli')
@@ -69,9 +69,8 @@ while ((Get-Date) -lt $deadline -and -not $portFree) {
     if (-not $listen) { $portFree = $true } else { Start-Sleep -Milliseconds 300 }
 }
 
-# 操作流水（ops.jsonl 由脚本自己写，控制台只读）——必须在关控制台之前落账：
-# 2026-11-23 20:37 事故：脚本从控制台 spawn，跑到"杀控制台"一步时连带中断，
-# 流水没写、端口没验、页面还报"下线失败"。顺序改为：实质工作 → 记账 → 最后才碰控制台。
+# 操作流水（ops.jsonl 由脚本自己写，控制台只读）：实质工作做完、端口验完就落账
+#（2026-11-23 20:37 的教训：那时最后一步会杀控制台，脚本被连带中断，流水没写、页面还报"下线失败"）
 $opsPath = Join-Path $PKG 'fish-adapter\state\ops.jsonl'
 try {
     New-Item -ItemType Directory -Force -Path (Split-Path $opsPath) | Out-Null
@@ -79,29 +78,13 @@ try {
     [System.IO.File]::AppendAllText($opsPath, ($op | ConvertTo-Json -Compress -Depth 4) + "`n", (New-Object System.Text.UTF8Encoding($false)))
 } catch { }
 
-# 关控制台放最后（弑父步骤殿后）：此刻鱼相关进程已全停、流水已落盘，
-# 即使脚本在此被连带终止也无实质损失；控制台侧已改为 detach 发起（见 server.mjs）。
-# 同样按进程树：学习任务等子进程是控制台 spawn 的，随控制台一起停。这里重新取一次快照
-#（与开头的快照之间隔了端口等待，期间控制台可能又拉了新任务）。后代里若含本脚本自身
-#（从控制台 spawn 时它就是控制台的孩子）必须排除——否则总结与退出码都来不及输出
-Write-Host '[下线] 正在关闭控制台（127.0.0.1:3201）...'
-$all2 = Get-CimInstance Win32_Process
-$consoles = @($all2 | Where-Object { $_.Name -eq 'node.exe' -and ([string]$_.CommandLine) -match 'console\\server\.mjs' })
-$consoleIds = @($consoles | ForEach-Object { $_.ProcessId })
-$consoleKids = @(Get-Descendants $all2 $consoleIds | Where-Object { $_ -ne $PID })
-$consoles | ForEach-Object {
-    Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-    Write-Host ("  已关控制台 PID " + $_.ProcessId)
-}
-if ($consoleKids.Count -gt 0) {
-    $all2 | Where-Object { $consoleKids -contains $_.ProcessId } | ForEach-Object {
-        Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
-        Write-Host ("  已关控制台子进程 PID " + $_.ProcessId + " (" + $_.Name + ")")
-    }
-}
-
+# 控制台不在这里关（2026-12-05 改）。以前这一步把控制台一起停掉——可"上线"接口就挂在控制台上，
+# 于是下线之后那个页面立刻失联：开关点下去只会报"执行失败：Failed to fetch"，预检还全是假红，
+# 想再上线得先去桌面双击图标把控制台拉回来。现在下线只管鱼，控制台留着，同一个页面点"上线"就能回来；
+# 真要连控制台一起关：运维页「关闭控制台」（它会先下线鱼再退出）。
 Write-Host ''
 Write-Host '[下线] 鱼已彻底下班：NapCat / watchdog / 适配器 / app-server 全部停止。'
+Write-Host '[下线] 控制台还开着——在控制台页面上点「上线」就能把她叫回来；想连控制台一起关，用页面里的「关闭控制台」。'
 if ($portFree) { Write-Host ('[下线] 端口 ' + $port + ' 已释放。✓ 鱼已下线') }
 else { Write-Host ('[下线][警告] 端口 ' + $port + ' 仍被占用——可能有漏网进程，用 netstat -ano | findstr :' + $port + ' 查。') }
 if (-not $NoPause) {

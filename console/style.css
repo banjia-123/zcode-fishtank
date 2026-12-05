@@ -91,11 +91,11 @@ body.fish-filling .tank .fill{opacity:1}
 @keyframes fish-x{0%{transform:translate3d(108vw,0,0);visibility:visible}44%{transform:translate3d(-8vw,0,0);visibility:visible}44.01%,100%{transform:translate3d(-8vw,0,0);visibility:hidden}}
 @keyframes fish-y{from{transform:translateY(0) rotate(-1.5deg)}to{transform:translateY(10px) rotate(1.5deg)}}
 @keyframes fin{from{transform:rotate(-10deg)}to{transform:rotate(10deg)}}
-/* 鱼只在她在线时巡游：离线 / 拿不准就藏起来并停住游动（上涌时 fx.js 让动画从头播 = 从右边游进来） */
+/* 鱼只在她在线时巡游：离线 / 拿不准就藏起来并停住游动（上涌时 fx.js 让她从刚要露头的地方接着游） */
 body.fish-off .fish-lane,body.fish-unknown .fish-lane{opacity:0;animation-play-state:paused}
-/* 沉下去的那一条：fx.js 照着巡游鱼此刻的位置放一条克隆，用 Web Animations API 驱动，这里只管外观 */
-.tank .fish-sink{position:absolute;left:0;top:0;width:64px;height:28px;will-change:transform,opacity}
-.tank .fish-sink svg{display:block;filter:drop-shadow(0 0 14px rgba(255,160,200,.35))}
+/* 下班游走的这一两秒她还在画面里：位移由 fx.js 接管，放完撤掉 fish-leaving 就藏起来；尾巴摆快一点，像真的要走 */
+body.fish-leaving .fish-lane{opacity:1}
+body.fish-leaving .fish-lane .fin{animation-duration:.3s}
 /* 离线时把水体压暗一点（玻璃面板后面跟着暗下来） */
 .tank .night{position:absolute;inset:0;background:rgba(2,8,26,.3);opacity:0;transition:opacity 1.8s ease}
 body.fish-off .tank .night{opacity:1}
@@ -156,6 +156,7 @@ body.fish-off .tank .night{opacity:1}
 .btn{height:28px;padding:0 11px;border-radius:6px;border:1px solid var(--line-2);background:rgba(170,215,255,.06);color:var(--text);font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-family:inherit;transition:background .12s,border-color .12s}
 .btn:hover{background:var(--panel-3);border-color:rgba(168,214,255,.34)}
 .btn.ghost{background:transparent}
+.btn:disabled{opacity:.45;cursor:not-allowed}
 
 /* ── 卡 / 横幅 ── */
 .card,.kpi,.cfg-card,.stats{background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,0) 38%),var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 14px 38px -16px rgba(2,10,28,.75);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur)}

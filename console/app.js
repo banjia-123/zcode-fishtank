@@ -924,7 +924,7 @@ function renderModeSwitch(online) {
   sw.dataset.online = online ? '1' : '';
 }
 
-// 关掉上下线模态。上线确认 / 下线发起时会自动关：结论已有 toast，模态留着只会挡住涌泉和游进来的鱼
+// 关掉上下线模态。上线确认 / 下线完成时会自动关：结论已有 toast，模态留着只会挡住涌泉和进出的鱼
 const closeModeModal = () => $('#mode-modal').classList.add('hidden');
 
 async function openModeModal() {
@@ -933,34 +933,37 @@ async function openModeModal() {
   const online = Boolean($('#modeSwitch').dataset.online);
   const target = online ? 'offline' : 'online';
   $('#mode-title').textContent = online ? '下线（全家桶）' : '上线（全家桶）';
-  // 预检
+  // 预检。控制台自己连不上时（在运维页关过 / 崩了）这个页面发不出任何请求——以前照常显示几项假红，
+  // 点了「上线」才报 "执行失败：Failed to fetch"；现在先探活，探不到就直说该怎么办，按钮也置灰
   const checks = [];
   let cfg = null;
   try { cfg = (await api('/api/config')).data.config; } catch { /* 配置读不了 */ }
-  if (target === 'online') {
+  let consoleUp = true;
+  if (!cfg) { try { await api('/api/health'); } catch { consoleUp = false; } }
+  if (consoleUp && target === 'online') {
     checks.push([cfg?.allow?.groups?.length > 0, `群白名单非空（${cfg?.allow?.groups?.length ?? 0} 群）`]);
     checks.push([Boolean(cfg?.allow?.private?.length), `私聊白名单非空（${cfg?.allow?.private?.length ?? 0} 人）`]);
     checks.push([Boolean(cfg?.patrol?.model?.modelId), `模型已配置（${cfg?.patrol?.model?.modelId ?? '未配'}）`]);
     checks.push([cfg?.patrol?.cliPath !== undefined, 'ZCode CLI 路径已配置（上线脚本自动拉起 NapCat/watchdog/适配器）']);
-  } else {
-    if (online) {
-      try {
-        const s = (await api('/api/health')).data.adapter;
-        const q = s.quotas?.wakes;
-        checks.push([!q || q.active === 0, `进行中唤醒 ${q ? q.active : '—'} 个`]);
-        checks.push([!q || q.queued === 0, `排队唤醒 ${q ? q.queued : '—'} 条`]);
-        checks.push([!s.patrol || s.patrol.peers === 0, `缓冲群 ${s.patrol?.peers ?? '—'} 个（有积压建议等她说完）`]);
-      } catch { checks.push([true, '适配器状态未知——按直接下线处理']); }
-    } else {
-      checks.push([true, '已是下线状态（幂等，再执行一遍也行）']);
-    }
+  } else if (consoleUp && online) {
+    try {
+      const s = (await api('/api/health')).data.adapter;
+      const q = s.quotas?.wakes;
+      checks.push([!q || q.active === 0, `进行中唤醒 ${q ? q.active : '—'} 个`]);
+      checks.push([!q || q.queued === 0, `排队唤醒 ${q ? q.queued : '—'} 条`]);
+      checks.push([!s.patrol || s.patrol.peers === 0, `缓冲群 ${s.patrol?.peers ?? '—'} 个（有积压建议等她说完）`]);
+    } catch { checks.push([true, '适配器状态未知——按直接下线处理']); }
+  } else if (consoleUp) {
+    checks.push([true, '已是下线状态（幂等，再执行一遍也行）']);
   }
   $('#mode-body').innerHTML = `<div class="mode-pre">${checks.map(([ok, text]) =>
     `<div class="p"><span class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'}</span><span>${esc(text)}</span></div>`).join('')}
-    <div class="p"><span>↻</span><span>${target === 'online' ? '将依次拉起 NapCat → watchdog → 适配器，约 60~90 秒后鱼上线' : '将停止 watchdog → NapCat → 适配器 → app-server → 控制台（不动主号 QQ）'}</span></div>
+    ${consoleUp ? '' : '<div class="p"><span class="bad">✗</span><span><b>控制台连不上</b>——它已经停了（在运维页关过，或自己崩了），这个页面发不出上线 / 下线请求。双击桌面「鱼缸控制台」图标把它拉起来，再回来点。</span></div>'}
+    <div class="p"><span>↻</span><span>${target === 'online' ? '将依次拉起 NapCat → watchdog → 适配器；通常几秒内鱼就连上，慢时一两分钟' : '将停止 watchdog → NapCat → 适配器 → app-server（不动主号 QQ；控制台留着，这个页面可以继续用）'}</span></div>
   </div><div class="mode-out hidden" id="mode-out"></div>`;
   $('#mode-go').textContent = target === 'online' ? '上线' : '下线';
   $('#mode-go').dataset.target = target;
+  $('#mode-go').disabled = !consoleUp;
   $('#mode-modal').classList.remove('hidden');
 }
 
@@ -980,17 +983,17 @@ async function execMode() {
     out.textContent = (d.output || []).join('\n') + (d.error ? `\n[失败] ${d.error}` : '');
     if (!d.ok) {
       toast(`${target === 'online' ? '上线' : '下线'}失败（退出码 ${d.exitCode ?? '?'}）`);
-      fx()?.fill(false); // 模态留着看诊断；不涌
+      fx()?.fill(false); // 模态留着看诊断；不涌。下线失败时她的去留交给轮询照实观察
     } else if (target === 'offline') {
-      // 下线是 detach 发起即返回（脚本最后一步会停掉控制台自身，等不到完成回调）——
-      // 页面失联属预期；成败以操作流水（ops）里的 offline 记录为准
-      out.textContent += '\n✓ 下线流程已发起——全家桶停止后控制台也会退出，本页面失联属预期（上线时会自动拉回）。';
-      toast('下线流程已发起');
+      // 下线和上线一样，等脚本跑完才返回（各几秒）。控制台不随下线停止——"上线"接口就挂在它上面，
+      // 以前把它一起停了，下线后这个页面立刻失联，想再上线只能先去桌面把控制台拉回来
+      out.textContent += '\n✓ 她已下班。想让她回来，在这个页面点「上线」就行；想连控制台一起关，去运维页点「关闭控制台」。';
+      toast('鱼已下线');
       closeModeModal();
-      fx()?.confirm('down'); // 现在就沉：之后适配器停干净之前轮询还会看到"在线"，fx.js 里有锁不作数
+      fx()?.confirm('down'); // 现在就送她走：之后轮询还会看到几次"在线"（适配器正在停），fx.js 里有锁不作数
     } else {
       // 上线：适配器就绪 ≠ 鱼上线——轮询 WS 连接状态，给确定结论
-      out.textContent += '\n[确认] 等待鱼连上 QQ（NapCat 快速登录 + WS 重连，约 60~90 秒）…';
+      out.textContent += '\n[确认] 等待鱼连上 QQ（NapCat 快速登录 + WS 重连）…';
       const deadline = Date.now() + 180_000;
       let fishOk = false;
       while (Date.now() < deadline) {
@@ -1016,17 +1019,9 @@ async function execMode() {
     }
     renderHealth();
   } catch (e) {
-    if (target === 'offline') {
-      // 下线后控制台随之停止：此后任何请求失败都不是新故障——失联本就是下线的一部分
-      out.textContent += '\n✓ 控制台已停止（页面失联属下线的预期一环）——成败以操作流水里的 offline 记录为准。';
-      toast('下线中/已下线：控制台停止属预期');
-      closeModeModal();
-      fx()?.confirm('down');
-    } else {
-      out.textContent += '\n[失败] ' + e.message;
-      toast('执行失败：' + e.message);
-      fx()?.fill(false);
-    }
+    out.textContent += '\n[失败] ' + e.message;
+    toast('执行失败：' + e.message);
+    fx()?.fill(false); // 两个方向一样处理：控制台不再随下线停止，请求失败就是真失败（超时的话脚本仍在后台跑，看顶栏状态）
   } finally {
     modeBusy = false;
     renderModeSwitch(Boolean($('#modeSwitch').dataset.online));

@@ -30,7 +30,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
     ├── 装NapCat.cmd       ← 一键装 NapCat（锁版本下载或本地包 + OneBot 配置自动生成）
     ├── watchdog.mjs       ← v3.2 双守护（NapCat 死→验身份清场重拉；适配器死→TCP 探活拉起；鉴权失败只告警不重拉）
     ├── fish-online.ps1    ← 一键上线（拉全家，确定文案"✓ 鱼已上线（WS 已连接）"）
-    ├── fish-offline.ps1   ← 一键下线（连 watchdog 一起关，"✓ 鱼已下线"）
+    ├── fish-offline.ps1   ← 一键下线（连 watchdog 一起关，"✓ 鱼已下线"；控制台留着，页面上可直接再上线）
     └── unpacked/          ← ← 你要自己解压 NapCat Shell 到这里（napcat.bat 应位于此）
 ```
 
