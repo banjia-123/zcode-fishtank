@@ -14,6 +14,9 @@
 //                  收到的 Authorization——客户端必须把它抹掉）
 // 鉴权：Authorization 必须等于 Bearer <FAKE_KEY>，否则 401——顺带锁定"请求头确实带了 key"
 // requests 记录每个请求的 method/path/auth/解析后的 body，测试直接断言请求形态（无 tools、参数、图片块）
+// 可选参数（都默认关闭，老用例不受影响；控制台的 test-config-mask 用它测"换密钥 / 模型不存在"）：
+//   acceptKeys  允许的 key 数组，默认只认 FAKE_KEY
+//   models      模型名单；给了之后 model 不在名单里的请求回 400（智谱的"模型不存在"）
 import { createServer } from 'node:http';
 
 export const FAKE_KEY = 'fake-glm-key-0123456789abcdef';
@@ -41,7 +44,9 @@ function sse(res, chunks) {
   res.end();
 }
 
-export function startFakeGlm() {
+export function startFakeGlm(opts = {}) {
+  const acceptKeys = opts.acceptKeys ?? [FAKE_KEY];
+  const models = opts.models ?? null;
   const requests = [];
   const server = createServer((req, res) => {
     let raw = '';
@@ -51,7 +56,8 @@ export function startFakeGlm() {
       let body = {};
       try { body = JSON.parse(raw || '{}'); } catch { /* 坏体按空处理 */ }
       requests.push({ method: req.method, path: req.url, auth: req.headers.authorization ?? null, body });
-      if (req.headers.authorization !== `Bearer ${FAKE_KEY}`) { json(res, 401, { error: { code: '1000', message: '令牌无效' } }); return; }
+      if (!acceptKeys.some((k) => req.headers.authorization === `Bearer ${k}`)) { json(res, 401, { error: { code: '1000', message: '令牌无效' } }); return; }
+      if (models && !models.includes(String(body?.model ?? ''))) return json(res, 400, { error: { code: '1211', message: '模型不存在，或您没有开通该模型' } });
       const scene = /FAKE:([A-Z0-9]+)/.exec(pick(body))?.[1] ?? 'OK';
       switch (scene) {
         case 'OK': return sse(res, normal('好的'));

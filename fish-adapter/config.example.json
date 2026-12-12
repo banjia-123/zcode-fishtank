@@ -53,7 +53,7 @@
     }
   },
   "glmDirect": {
-    "_comment": "唤醒链路直连智谱（绕开 ZCode）。enabled=true 时上面的 patrol.cliPath / patrol.model 只在回退时生效；apiKey 只填在部署区的 config.json，不进仓库。reasoningEffort 只认 low / high / max",
+    "_comment": "唤醒链路直连智谱（绕开 ZCode）。enabled=true 时上面的 patrol.cliPath / patrol.model 只在回退时生效；apiKey 只填在部署区的 config.json（或控制台配置页的「直连密钥」，保存前会实测），不进仓库。reasoningEffort 只认 low / high / max",
     "enabled": false,
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
     "apiKey": "<智谱开放平台的APIKey>",

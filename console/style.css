@@ -369,7 +369,7 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .frow:last-child{border-bottom:none}
 .frow .flabel{font-size:11.5px;color:var(--dim)}
 .frow .flabel small{display:block;color:#7c96b2;font-size:10px;margin-top:2px;line-height:1.4}
-.frow input[type=text],.frow input[type=number],.frow textarea,.frow select{width:100%;background:rgba(4,16,38,.42);border:1px solid var(--line-2);border-radius:6px;color:var(--text);font-size:12px;padding:5px 8px;font-family:inherit;outline:none}
+.frow input[type=text],.frow input[type=number],.frow input[type=password],.frow textarea,.frow select{width:100%;background:rgba(4,16,38,.42);border:1px solid var(--line-2);border-radius:6px;color:var(--text);font-size:12px;padding:5px 8px;font-family:inherit;outline:none}
 .frow textarea{min-height:56px;resize:vertical;font-family:var(--mono);font-size:11px;line-height:1.6}
 .frow input:focus,.frow textarea:focus{border-color:rgba(102,198,255,.65)}
 .frow.dirty input,.frow.dirty textarea,.frow.dirty select{border-color:rgba(102,198,255,.6);background:rgba(102,198,255,.07)}
@@ -416,6 +416,11 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .diff-row .arrow{text-align:center;color:var(--mute)}
 .warn-list{margin-top:10px}
 .warn-list .w{color:#ecc784;font-size:11.5px;line-height:1.6;padding:2px 0}
+.warn-list .w.ok{color:#8fd3ad}
+/* 直连密钥行（2026-12-12）：遮住显示的输入框 + 一句状态（已保存 / 未填） */
+.frow .keyrow{display:flex;align-items:center;gap:10px}
+.frow .keyrow input{font-family:var(--mono);letter-spacing:.5px}
+.frow .kstat{font-size:10.5px;color:var(--mute);white-space:nowrap}
 .cfg-countdown{margin-top:10px;color:var(--mute);font-size:11px}
 .mode-pre{display:grid;gap:6px}
 .mode-pre .p{display:grid;grid-template-columns:16px 1fr auto;gap:8px;align-items:center;font-size:12px}

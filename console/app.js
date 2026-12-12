@@ -728,8 +728,13 @@ const TRANSPORT_DEF = {
   path: 'glmDirect.enabled', label: '唤醒链路', type: 'transport', group: 3,
   hint: '直连＝不经 ZCode、直接调智谱接口，没有工具面；经 ZCode＝回退链路。应用后要点「现在重启适配器」才切换',
 };
+// 直连密钥：两种链路模式下都显示——还没填密钥时「直连智谱」是灰的，这行藏起来就成了死局
+const KEY_DEF = {
+  path: 'glmDirect.apiKey', label: '直连密钥', type: 'secret', veil: true, group: 3,
+  hint: '智谱开放平台的 APIKey。只存在本机 config.json，页面不回显；预览时会用它和所选模型实测一次，通过才能应用',
+};
 const CHAT_TRIO_DIRECT = [
-  { path: 'glmDirect.model', label: '直连·模型', type: 'model-direct', trio: 'chat', trioLabel: '聊天模型', group: 3, lead: '智谱直连', hint: '直连链路在用的模型，改它请保持「唤醒链路」选着直连' },
+  { path: 'glmDirect.model', label: '直连·模型', type: 'model-direct', trio: 'chat', trioLabel: '聊天模型', group: 3, lead: '智谱直连', hint: '下拉只列 GLM-5.3 系列；标准档的输入价约为 Flash 档的 10 倍。要用清单外的模型手改 config.json' },
   { path: 'glmDirect.reasoningEffort', label: '直连·档位', type: 'enum', values: ['low', 'high', 'max'], trio: 'chat', group: 3 },
 ];
 const CHAT_TRIO_ZCODE = [
@@ -752,9 +757,9 @@ const SELFCHECK_TRIO = [
 ];
 const chatTrio = (direct) => (direct ? CHAT_TRIO_DIRECT : CHAT_TRIO_ZCODE);
 // 当前唤醒链路模式下生效的字段表：聊天组随模式换，自检组只在经 ZCode 时有
-const fieldDefs = (direct) => [...BASE_DEFS, TRANSPORT_DEF, ...chatTrio(direct), ...TASK_TRIOS, ...(direct ? [] : SELFCHECK_TRIO)];
+const fieldDefs = (direct) => [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...chatTrio(direct), ...TASK_TRIOS, ...(direct ? [] : SELFCHECK_TRIO)];
 
-const cfgState = { baseVersion: null, original: null, pending: null, models: [], defs: [], patrol: null }; // pending = PATCH 预览返回；models = /api/models；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态
+const cfgState = { baseVersion: null, original: null, pending: null, models: [], glmModels: [], defs: [], patrol: null }; // pending = PATCH 预览返回；models = /api/models；glmModels = 直连模型清单（服务端下发）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态
 // 各链路模式下聊天模型组、自检模型组的未应用修改（值 = 当时表单里的字符串）：切到另一条链路看一眼再切回来，不改丢
 const modelDraft = { direct: null, zcode: null, selfcheck: null };
 const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
@@ -783,16 +788,50 @@ function modelOptions(cur, provIdOverride, provPath) {
     ? `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在该供应商列表）</option>` + opts
     : opts;
 }
-// 直连链路的模型下拉：候选是智谱的 GLM 系列，按模型名筛。不能按供应商筛——机器上也登记着别家供应商，
-// 而且智谱系供应商名下还挂着代码、角色、情感分类模型（选了她不是聊不了就是答非所问）。
-// 订阅型条目的模型名也列：那条"无头会话装不上订阅模型"的限制是 ZCode 的，直连不经 ZCode。
-// 当前值不在候选里时保留为"当前值"选项
+// 直连链路的模型下拉：候选取服务端下发的清单（GLM-5.3 系列，带价格档；清单与出处见 server.mjs 的
+// GLM_DIRECT_MODELS）。当前值不在清单里时保留为"当前值"选项——清单外的模型手改 config.json 仍能用，
+// 存不存得进去由保存前的实测说了算。清单拿不到（旧服务端）时退回老办法：从 ZCode 登记的模型里按名字筛——
+// 只能按模型名筛，不能按供应商筛，智谱系供应商名下还挂着代码、角色、情感分类模型
 function directModelOptions(cur) {
-  if (!cfgState.models.length) return null;
-  const names = [...new Set(cfgState.models.flatMap((p) => p.models ?? []).filter((m) => /^glm-/i.test(m)))];
-  const opts = names.map((m) => `<option value="${esc(m)}" ${m === cur ? 'selected' : ''}>${esc(m)}</option>`).join('');
-  if (cur && !names.includes(cur)) return `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在列表）</option>` + opts;
+  const list = cfgState.glmModels.length ? cfgState.glmModels : null;
+  const names = list ? list.map((m) => m.id) : legacyGlmNames();
+  if (!names.length) return null;
+  const opts = list
+    ? list.map((m) => `<option value="${esc(m.id)}" ${m.id === cur ? 'selected' : ''} title="${esc(m.note ?? '')}">${esc(m.id)}${m.tier ? ` · ${esc(m.tier)}` : ''}</option>`).join('')
+    : names.map((m) => `<option value="${esc(m)}" ${m === cur ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  if (cur && !names.includes(cur)) return `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在清单）</option>` + opts;
   return (cur ? '' : `<option value="" selected>（选择模型）</option>`) + opts;
+}
+function legacyGlmNames() {
+  if (!cfgState.models.length) return [];
+  return [...new Set(cfgState.models.flatMap((p) => p.models ?? []).filter((m) => /^glm-/i.test(m)))];
+}
+// 某个直连模型支持的档位：清单里有就用它的；清单外的模型按 5.3 系列的三档给
+function effortsForModel(modelId) {
+  return cfgState.glmModels.find((m) => m.id === modelId)?.efforts ?? ['low', 'high', 'max'];
+}
+// 换了直连的模型：档位下拉换成该模型支持的那几档，当前档位不在其中就落到第一档
+function refreshEffortOptions() {
+  const sel = document.querySelector('[data-path="glmDirect.reasoningEffort"]');
+  if (!sel || sel.tagName !== 'SELECT') return;
+  const efforts = effortsForModel(document.querySelector('[data-path="glmDirect.model"]')?.value);
+  const cur = sel.value;
+  sel.innerHTML = efforts.map((x) => `<option value="${x}" ${x === cur ? 'selected' : ''}>${x}</option>`).join('');
+  if (!efforts.includes(cur)) sel.value = efforts[0];
+}
+// 直连密钥算不算已填：已保存的（接口回的是掩码 ****），或者本页密钥框里刚填了别的值
+function directKeyOk() {
+  if (cfgState.original?.glmDirect?.apiKey === '****') return true;
+  const typed = document.querySelector('[data-path="glmDirect.apiKey"]')?.value?.trim();
+  return Boolean(typed) && typed !== '****';
+}
+// 在密钥框里打字后，「直连智谱」可能从不可选变成可选（或反过来）：只在可选状态真变了时重画唤醒链路那一行。
+// 密钥行自己不动——重画会把正在输入的内容冲掉
+function refreshTransportRow() {
+  const radio = document.querySelector('input[name="glmDirect.enabled"][value="direct"]');
+  if (!radio || radio.disabled === !directKeyOk()) return;
+  $('#cfg-transport-slot').innerHTML = renderRow([TRANSPORT_DEF]);
+  collectPatch();
 }
 
 function fieldInput(def, val, providerId) {
@@ -803,14 +842,14 @@ function fieldInput(def, val, providerId) {
   }
   if (def.type === 'transport') {
     const on = v === true;
-    // 两条链路各自的"能启动"前提，与服务端落盘前的校验同一口径。密钥只看打码后的值：有值才会被打码成 ****
-    const keyOk = cfgState.original?.glmDirect?.apiKey === '****';
+    // 两条链路各自的"能启动"前提，与服务端落盘前的校验同一口径。密钥：已保存的（接口回的是掩码）或本页刚填的
+    const keyOk = directKeyOk();
     const cliOk = Boolean(cfgState.original?.patrol?.cliPath);
     const opt = (value, text, ok, why) => {
       const sel = (value === 'direct') === on;
       return `<label class="${sel ? 'on' : ''}${ok ? '' : ' off'}"${ok ? '' : ` title="${esc(why)}"`}><input type="radio" name="${esc(def.path)}" data-path="${esc(def.path)}" value="${value}" ${sel ? 'checked' : ''} ${ok ? '' : 'disabled'}>${text}</label>`;
     };
-    return `<div class="tpick"><div class="seg">${opt('direct', '直连智谱', keyOk, 'config.json 的 glmDirect.apiKey 还没填——密钥只能手填在那个文件里，不通过控制台填写')}${opt('zcode', '经 ZCode', cliOk, 'config.json 的 patrol.cliPath 没填——经 ZCode 链路需要它')}</div><span class="t-now">适配器当前：${transportText(cfgState.patrol)}</span></div>`;
+    return `<div class="tpick"><div class="seg">${opt('direct', '直连智谱', keyOk, '还没填直连密钥——在下面「直连密钥」里填好，这里才可以选')}${opt('zcode', '经 ZCode', cliOk, 'config.json 的 patrol.cliPath 没填——经 ZCode 链路需要它')}</div><span class="t-now">适配器当前：${transportText(cfgState.patrol)}</span></div>`;
   }
   if (def.type === 'enum') {
     return `<select ${name}>${def.values.map((x) => `<option value="${x}" ${x === v ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
@@ -831,7 +870,10 @@ function fieldInput(def, val, providerId) {
     return `<textarea ${name} placeholder="${esc(def.hint ?? '')}">${esc(Array.isArray(v) ? v.join('\n') : v)}</textarea>`;
   }
   if (def.type === 'secret') {
-    return `<input type="text" ${name} value="${esc(v || '****')}" autocomplete="off">`;
+    if (!def.veil) return `<input type="text" ${name} value="${esc(v || '****')}" autocomplete="off">`;
+    // 密钥输入（veil）：遮住显示，不让浏览器当密码记下来。值只会从页面流向服务端——接口回的永远是掩码 ****
+    const saved = v === '****';
+    return `<div class="keyrow"><input type="password" ${name} value="${esc(v)}" autocomplete="new-password" spellcheck="false" placeholder="${saved ? '' : '粘贴 APIKey'}"><span class="kstat">${saved ? '已保存：保持 **** 即不改' : '未填'}</span></div>`;
   }
   if (def.type === 'hhmm') {
     return `<input type="text" ${name} value="${esc(v)}" placeholder="HH:MM">`;
@@ -845,7 +887,10 @@ function renderRow(fields, draft) {
   const cfg = cfgState.original;
   const valOf = (f) => (draft && f.path in draft ? draft[f.path] : getPath(cfg, f.path));
   const provOf = (f) => (f.provPath ? { path: f.provPath } : { path: 'patrol.model.providerId' });
-  const cell = (f) => `<div class="trio-cell" title="${esc(f.label)}">${fieldInput(f, valOf(f), valOf(provOf(f)))}</div>`;
+  // 直连档位的可选值跟着同一行的模型走（草稿里改过的模型也算）
+  const modelField = fields.find((x) => x.path === 'glmDirect.model');
+  const withEfforts = (f) => (modelField && f.path === 'glmDirect.reasoningEffort' ? { ...f, values: effortsForModel(valOf(modelField)) } : f);
+  const cell = (f) => `<div class="trio-cell" title="${esc(f.label)}">${fieldInput(withEfforts(f), valOf(f), valOf(provOf(f)))}</div>`;
   if (fields[0].trio) {
     const head = fields.find((x) => x.trioLabel) ?? fields[0];
     return `<div class="frow" data-row="${esc(fields[0].path)}">
@@ -886,7 +931,8 @@ function renderModelCard(direct) {
     ${transportNote(cfgState.patrol, direct)}
     <div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">${MODEL_NOTE}</div>
     <div class="cfg-body">
-      ${renderRow([TRANSPORT_DEF])}
+      <div id="cfg-transport-slot">${renderRow([TRANSPORT_DEF])}</div>
+      ${renderRow([KEY_DEF])}
       <div id="cfg-chat-slot">${renderRow(chatTrio(direct), modelDraft[direct ? 'direct' : 'zcode'])}</div>
       ${taskRows}
       <div id="cfg-selfcheck-slot">${direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck)}</div>
@@ -902,6 +948,7 @@ async function loadConfig(reload) {
   ]);
   cfgState.models = m.data.providers ?? [];
   const d = r.data;
+  cfgState.glmModels = Array.isArray(d.glmModels) ? d.glmModels : [];
   // 模型组按配置文件里的唤醒链路显示；适配器实际上报的 transport（cfgState.patrol）另存，两者不一致时卡片顶部提示
   cfgState.patrol = h?.data?.adapter?.patrol ?? null;
   const direct = d.config.glmDirect?.enabled === true;
@@ -952,6 +999,10 @@ function collectPatch() {
       if (el.value.trim() === '') continue; // 空输入不进 patch——未显式配置的字段保持用默认值（Number('')=0 会误判）
       v = Number(el.value);
     }
+    else if (f.type === 'secret' && f.veil) { // 密钥框留空 = 不改（服务端也不允许用页面清空密钥）
+      if (el.value.trim() === '') continue;
+      v = el.value.trim();
+    }
     else v = el.value;
     const old = getPath(cfgState.original, f.path);
     const dflt = f.type === 'qq-list' || f.type === 'str-list' ? [] : f.type === 'transport' ? false : '';
@@ -967,7 +1018,8 @@ async function previewConfig() {
   const { patch, dirty } = collectPatch();
   if (!dirty) { toast('没有修改任何字段'); return; }
   try {
-    const r = await api('/api/config', { method: 'PATCH', body: { patch, baseVersion: cfgState.baseVersion } });
+    // 改了直连的密钥 / 模型 / 档位 / 开关时，服务端会拿应用后的配置真调一次接口，最多等十几秒
+    const r = await api('/api/config', { method: 'PATCH', body: { patch, baseVersion: cfgState.baseVersion }, timeoutMs: 30_000 });
     cfgState.pending = { ...r.data, patch };
     renderDiffModal(r.data);
   } catch (e) {
@@ -980,8 +1032,10 @@ function renderDiffModal(d) {
     <div class="dp">${esc(x.path)}</div>
     <div class="from">${esc(JSON.stringify(x.from) ?? '')}</div><div class="arrow">→</div><div class="to">${esc(JSON.stringify(x.to) ?? '')}</div>
   </div>`).join('');
-  $('#cfg-warnings').innerHTML = (d.warnings || []).length
-    ? `<div class="warn-list">${d.warnings.map((w) => `<div class="w">⚠ ${esc(w)}</div>`).join('')}</div>` : '';
+  // 实测通过单独一行；没通过的情况到不了这里——服务端直接拒绝预览，或者（应用后仍经 ZCode 时）把它写进了 warnings
+  const probeLine = d.probe?.ok ? `<div class="w ok">✓ 直连实测通过：${esc(d.probe.model ?? '')}${d.probe.ms != null ? `，${d.probe.ms}ms` : ''}</div>` : '';
+  const warnLines = (d.warnings || []).map((w) => `<div class="w">⚠ ${esc(w)}</div>`).join('');
+  $('#cfg-warnings').innerHTML = probeLine || warnLines ? `<div class="warn-list">${probeLine}${warnLines}</div>` : '';
   $('#cfg-modal').classList.remove('hidden');
   const t0 = Date.now();
   const tick = setInterval(() => {
@@ -1003,9 +1057,11 @@ async function applyConfig() {
     closeCfgModal();
     const b = $('#cfg-banner');
     b.classList.remove('hidden', 'err');
-    // 要在 loadConfig 清掉 pending 之前读：这一单是不是切了唤醒链路
-    const switching = cfgState.pending.patch['glmDirect.enabled'];
-    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching === undefined ? '' : `<br>唤醒链路将在重启后切换为「${switching ? '直连智谱' : '经 ZCode'}」。`}
+    // 要在 loadConfig 清掉 pending 之前读：这一单是不是切了唤醒链路、换了直连密钥
+    const patch = cfgState.pending.patch;
+    const switching = patch['glmDirect.enabled'];
+    const rekeyed = patch['glmDirect.apiKey'] && patch['glmDirect.apiKey'] !== '****';
+    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching === undefined ? '' : `<br>唤醒链路将在重启后切换为「${switching ? '直连智谱' : '经 ZCode'}」。`}${rekeyed ? '<br>直连密钥已更新。' : ''}
       <button class="btn sm" id="cfg-restart" style="margin-left:10px">现在重启适配器</button>`;
     document.querySelector('#cfg-restart').addEventListener('click', () => doRestart());
     await loadConfig();
@@ -1028,11 +1084,16 @@ $('#cfg-apply').addEventListener('click', applyConfig);
 $('#cfg-cancel').addEventListener('click', closeCfgModal);
 $('#cfg-modal-x').addEventListener('click', closeCfgModal);
 $('#cfg-reload').addEventListener('click', () => loadConfig(true).catch((e) => toast(e.message)));
-// 表单输入即时脏标记 + provider→model 联动（select 的变化走 change 不走 input）
-$('#cfg-forms').addEventListener('input', () => collectPatch());
+// 输入即时脏标记；在密钥框里打字会让「直连智谱」在可选 / 不可选之间变化，那时只重画唤醒链路那一行。
+// select 的变化走 change 不走 input
+$('#cfg-forms').addEventListener('input', (e) => {
+  collectPatch();
+  if (e.target?.dataset?.path === KEY_DEF.path) refreshTransportRow();
+});
 $('#cfg-forms').addEventListener('change', (e) => {
   const changed = e.target.dataset?.path;
   if (changed === TRANSPORT_DEF.path) { switchTransport(e.target.value === 'direct'); return; } // 切换唤醒链路：聊天组、自检组换成另一套字段
+  if (changed === 'glmDirect.model') { refreshEffortOptions(); collectPatch(); return; } // 换了直连的模型：档位下拉跟着换
   // 任意供应商下拉变化 → 联动刷新以它为 provPath 的模型下拉（G9 起三组模型各自独立联动）
   for (const f of cfgState.defs) {
     if (f.type !== 'model' || f.provPath !== changed) continue;
