@@ -109,7 +109,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 | 想知道她为什么没说话 | 同上看 `result` 字段：`silent`=她自己选择不说，`skipped: 原因`=被闸拦（静默时段/限额/间隔/熔断） |
 | 她彻底不理人 | 看 `adapter.log` 的 `[health]` 告警（多半是 NapCat 假在线，重启 NapCat——watchdog 也会自动处理） |
 | 巡逻熔断（总览显示熔断） | 只会出现在回退到 ZCode 链路时：`adapter.log` 搜「工具面自检」——双跑确认后的真漏禁：把方括号里的工具名补进 `wake/app-server.mjs` 的 DENY_ALL，重启适配器 |
-| 巡逻灯黄、写着"直连异常" | 她不说话的第一落点：`curl 127.0.0.1:3200/stats` 看 `patrol.direct.lastError`（多半是 key 失效、欠费或限流）；`adapter.log` 搜「直连探针」。应急回退：`config.json` 里 `glmDirect.enabled` 改回 `false`，重启适配器 |
+| 巡逻灯黄、写着"直连异常" | 她不说话的第一落点：`curl 127.0.0.1:3200/stats` 看 `patrol.direct.lastError`（多半是 key 失效、欠费或限流）；`adapter.log` 搜「直连探针」。应急回退：控制台配置页「唤醒链路」切到「经 ZCode」→ 应用 → 重启适配器；或 `config.json` 里 `glmDirect.enabled` 改回 `false`，重启适配器 |
 
 ## 日常使用（控制台为主，`http://127.0.0.1:3201`）
 
@@ -144,7 +144,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 - 图片收发已支持（收图视觉理解、表情包图文同条、分享卡片扫标题/简介/封面）；**语音未做**；视频本体不能看（仅卡片层），模型需支持图片输入
 - **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token
 - NapCat 断连期间的群消息不会补发（OneBot 推送制固有限制，重连只保证"之后的"消息）
-- **唤醒的传输层二选一**（2026-12-12）：`config.json` 里 `glmDirect.enabled=true` 时直连智谱接口——不经过 ZCode，没有工具面、不受 ZCode 升级影响，每次还省掉约 2900 token 的固定开销；缺省是经 ZCode CLI（`patrol.cliPath`）的回退链路，那条路上 ZCode 升级若改协议或加新工具，靠**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），退回去用的话升级 ZCode 后要瞄一眼 `adapter.log` 的自检结果。启用与排查见 [fish-adapter/README.md](fish-adapter/README.md) 的「唤醒链路直连智谱」
+- **唤醒的传输层二选一**（2026-12-12）：`config.json` 里 `glmDirect.enabled=true` 时直连智谱接口——不经过 ZCode，没有工具面、不受 ZCode 升级影响，每次还省掉约 2900 token 的固定开销；缺省是经 ZCode CLI（`patrol.cliPath`）的回退链路，那条路上 ZCode 升级若改协议或加新工具，靠**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），退回去用的话升级 ZCode 后要瞄一眼 `adapter.log` 的自检结果。切换在控制台配置页「脑子（模型）」卡片的「唤醒链路」一行（选完要重启适配器），也可以手改 config.json；启用与排查见 [fish-adapter/README.md](fish-adapter/README.md) 的「唤醒链路直连智谱」
 - **学习/日记任务仍锁定 ZCode**：QQ 协议层可平替（LLOneBot / Lagrange，适配器零改动）；唤醒直连之后，只剩学习与日记任务跑在 ZCode 会话里（要读写文件，guard 边界也在这个生态里）——这两条目前没有平替方案，ZCode 层仍是它们的承重墙
 - 订阅型模型（Start Plan 等 `account:` 前缀）在无头会话不可用（ZCode 产品边界），控制台下拉置灰留位——官方开放后自动可用；直连走的是智谱按量 API key，本来就不涉及订阅额度
 

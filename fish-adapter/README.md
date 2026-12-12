@@ -83,7 +83,12 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
 **范围**：只换唤醒（业务唤醒、打回重写、试聊台共用同一个客户端）。学习/日记任务仍走控制台的
 ZCode 会话（要读写文件，99% 缓存命中）。
 
-**启用**：`config.json` 加一段（示例见 `config.example.json`），重启适配器：
+**启用**：两种方式，都要重启适配器才切换（开关在启动时定死）。
+
+- **控制台**：配置页「脑子（模型）」卡片最上面一行「唤醒链路」，选「直连智谱」→ 预览 → 应用 → 点「现在重启
+  适配器」。选直连时，下面的「聊天模型」写的就是直连用的模型和档位；选经 ZCode 时，写的是回退链路用的。
+  这一行右侧标着适配器**当前实际**在跑的链路，与所选不一致时（改完没重启）卡片顶部有红字
+- **手改**：`config.json` 加一段（示例见 `config.example.json`），重启适配器：
 
 ```json
 "glmDirect": { "enabled": true, "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
@@ -93,8 +98,10 @@ ZCode 会话（要读写文件，99% 缓存命中）。
 - `enabled` 缺省/false = 经 ZCode（原链路原样保留，回退就改回这一档再重启）
 - `apiKey` 只填在部署区的 config.json，不进仓库；启动时占位符/空值一律拒绝启动，报错只报字段名
 - `reasoningEffort` 只认 `low` / `high` / `max`（5.3-Flash 官方支持集），别的值拒绝启动
-- 出站的密钥值闸按字段名自动覆盖 `glmDirect.apiKey`；控制台的配置读取接口对它打码；这两段不可通过
-  控制台修改（不在白名单）
+- 出站的密钥值闸按字段名自动覆盖 `glmDirect.apiKey`；控制台的配置读取接口对它打码
+- 控制台能改的只有 `enabled`、`model`、`reasoningEffort` 三个字段；`apiKey` 与 `baseUrl` 不在白名单，只能
+  手改文件。应用之前控制台会检查"改完之后适配器还能不能启动"：切到直连要先填好 key，切回经 ZCode 要有
+  `patrol.cliPath`，否则拒绝应用、文件不动
 
 **实现取舍**（`wake/direct.mjs`，改动前先读）：
 
@@ -125,8 +132,8 @@ ZCode 会话（要读写文件，99% 缓存命中）。
 | 她不说话，控制台巡逻灯黄、写着"直连异常" | `/stats.patrol.direct.lastError`；多半是 key 失效、欠费、限流（日志里 `直连探针失败`） |
 | 她不说话，巡逻灯正常 | `wake.jsonl` 的 `result`：`error` 的 `direct-http-4xx/5xx` 是上游拒绝，`direct-truncated`/`direct-empty` 是流异常；`timeout` 是超时 |
 | 带图轮她答非所问 | `adapter.log` 搜 `跳过` 与 `finish_reason` |
-| 改了开关没变化 | 开关在启动时定死——重启适配器；控制台配置页顶部也会提示"还在经 ZCode" |
-| 想回退 | `glmDirect.enabled` 改回 `false`，重启适配器；`/stats` 的 `transport` 回到 `app-server` |
+| 改了开关没变化 | 开关在启动时定死——重启适配器；控制台配置页「唤醒链路」右侧标着适配器当前实际在用的链路，与所选不一致时卡片顶部有红字 |
+| 想回退 | 控制台配置页把「唤醒链路」切到「经 ZCode」→ 应用 → 重启适配器；或手改 `glmDirect.enabled` 为 `false` 后重启。`/stats` 的 `transport` 回到 `app-server` |
 
 **观察期基线**（切直连前 7 天，137 次）：说话率 96%，每次输出约 81 token，耗时中位约 5 秒，零超时零错误。
 

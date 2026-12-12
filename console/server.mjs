@@ -482,6 +482,11 @@ const SCHEMA = {
   'tasks.selfCheckModel.providerId': { type: 'string', max: 60 },
   'tasks.selfCheckModel.modelId': { type: 'string', max: 60 },
   'tasks.selfCheckModel.reasoningLevel': { type: 'enum', values: ['low', 'medium', 'high'] },
+  // 唤醒链路（2026-12-12 直连）：开关、直连用的模型与档位可在页面上改；apiKey / baseUrl 仍不在白名单
+  // ——控制台不碰密钥与接口地址，要换只能手改 config.json
+  'glmDirect.enabled': { type: 'bool' },
+  'glmDirect.model': { type: 'string', max: 60 },
+  'glmDirect.reasoningEffort': { type: 'enum', values: ['low', 'high', 'max'] }, // 5.3-Flash 官方支持集
   'private.maxPerDay': { type: 'int', min: 1, max: 200 },
   'maintenance.pruneAfterMin': { type: 'int', min: 5, max: 1440 },
   'maintenance.activeGraceMin': { type: 'int', min: 1, max: 120 },
@@ -585,9 +590,23 @@ function apiPatchConfig(body) {
     diff.push({ path, from: maskValue(path, old), to: maskValue(path, validated) });
   }
   if (!diff.length) throw httpErr(400, 'E_BAD_PARAM', '没有任何实际变更（值与当前配置相同）');
+  // 应用后的配置必须是适配器能启动的（2026-12-12 唤醒链路开关）：切到直连要有 key / 地址 / 模型，切回
+  // 经 ZCode 要有 cliPath——否则下一次重启适配器会 fail-closed 拒绝启动，鱼直接下线。这里只把人挡在
+  // 落盘之前；真正的拒绝启动仍在适配器里（手改 config 也要过那一关）
+  const applied = (p) => getPath(newCfg, p);
+  const filled = (v) => v != null && String(v) !== '' && !/[<>]/.test(String(v));
+  if (applied('glmDirect.enabled') === true) {
+    if (!filled(applied('glmDirect.apiKey'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先在 config.json 的 glmDirect.apiKey 填入智谱开放平台的 APIKey（密钥不通过控制台填写）');
+    if (!filled(applied('glmDirect.baseUrl'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先填 glmDirect.baseUrl');
+    if (!filled(applied('glmDirect.model'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先选 glmDirect.model（聊天模型）');
+  } else if (!filled(applied('patrol.cliPath'))) {
+    throw httpErr(400, 'E_BAD_PARAM', '切回经 ZCode 链路需要 config.patrol.cliPath（ZCode CLI 的 zcode.cjs 路径）');
+  }
   // 提示性警告（不阻断）
   const warnings = [];
-  const after = (p) => getPath(newCfg, p);
+  const after = applied;
+  if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('唤醒链路的开关在适配器启动时定死——应用后要点「现在重启适配器」才真正切换');
+  if (after('glmDirect.reasoningEffort') === 'max') warnings.push('直连档位 max：最聪明但最慢最贵，回复可能明显变慢');
   if (after('patrol.maxDailyWakes') > 300) warnings.push(`思考额度 ${after('patrol.maxDailyWakes')}/天 偏高——按当前单价每天成本可能明显上升`);
   if (after('patrol.model.reasoningLevel') === 'high') warnings.push('reasoningLevel=high 更聪明但更贵更慢（回复可能超过 30 秒）');
   if (after('patrol.silentHours.end') < after('patrol.silentHours.start')) warnings.push('静默时段跨午夜（如 01:00→07:00 反向则不跨，此提示供人工确认）');

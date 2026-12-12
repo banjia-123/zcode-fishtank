@@ -380,6 +380,20 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .frow .trio{display:grid;grid-template-columns:1.15fr 1.35fr .55fr;gap:8px;align-items:center}
 .frow .trio-cell select{width:100%;background:rgba(4,16,38,.42);border:1px solid var(--line-2);border-radius:6px;color:var(--text);font-size:12px;padding:5px 8px;font-family:inherit;outline:none}
 .frow .trio-cell select:focus{border-color:rgba(102,198,255,.65)}
+/* 唤醒链路切换行（2026-12-12 直连）：分段单选 + 适配器当前实际在用的链路。容器沿用 .seg */
+.frow .tpick{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.frow .seg label{position:relative;display:flex;align-items:center;height:28px;padding:0 12px;color:var(--dim);font-size:11.5px;cursor:pointer;user-select:none;transition:background .12s,color .12s}
+.frow .seg label+label{border-left:1px solid var(--line-2)}
+.frow .seg label input{position:absolute;opacity:0;width:1px;height:1px;margin:0;pointer-events:none}
+.frow .seg label:hover{color:var(--text)}
+.frow .seg label.on{background:var(--aqua-soft);color:#e0f2ff}
+.frow .seg label.off{opacity:.4;cursor:not-allowed}
+.frow .seg label.off:hover{color:var(--dim)}
+.frow .seg label:focus-within{outline:1px solid var(--aqua);outline-offset:-1px}
+.frow .t-now{font-size:11px;color:var(--dim)}
+.frow.dirty .seg{border-color:rgba(102,198,255,.6)}
+/* 直连的聊天模型行：第一格是"智谱直连"静态占位（直连不选供应商），与其它三件套行对齐 */
+.frow .trio .static{height:28px;display:flex;align-items:center;padding:0 10px;border:1px dashed var(--line-2);border-radius:6px;color:var(--mute);font-size:11.5px;white-space:nowrap}
 
 /* 日记列表限高滚动：页面长度与日记数量无关（与阅读区 .diary-body 同高） */
 #diary-list{max-height:420px;overflow-y:auto}

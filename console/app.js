@@ -110,11 +110,13 @@ function transportText(pt) {
 }
 // 直连探针连续 2 次不过 → 巡逻灯转黄（单次失败可能只是上游抖动）
 const directTrouble = (pt) => pt?.transport === 'direct' && pt.direct?.ok === false && pt.direct.fails >= 2;
-// 配置页模型组顶部的传输层提示：直连生效时，页面上那两组模型只在回退到 ZCode 链路时才起作用
-function transportNote(transport, directCfg) {
-  const style = 'padding:8px 14px 0;font-size:10.5px;line-height:1.6';
-  if (transport === 'direct') return `<div style="${style};color:var(--warn)">唤醒当前<b>直连智谱</b>（config.json 的 glmDirect 段）：下面的「聊天模型」「自检模型」只在回退到 ZCode 链路（glmDirect.enabled 改回 false 并重启适配器）时生效；直连用的模型与档位在 glmDirect 段手改，不在页面上。</div>`;
-  if (directCfg) return `<div style="${style};color:var(--err)">config.json 里 glmDirect.enabled=true，但适配器${transport === 'app-server' ? '还在经 ZCode——多半是改完没重启适配器' : '离线，无法确认是否在直连'}。</div>`;
+// 配置页模型卡片顶部：配置里的唤醒链路与适配器实际在跑的不一致时提示（多半是改完没重启）。
+// 两者一致、或适配器离线读不到实际链路时不出声——模型组本身已经按配置里的模式显示了
+function transportNote(patrol, directCfg) {
+  const style = 'padding:8px 14px 0;font-size:10.5px;line-height:1.6;color:var(--err)';
+  const running = patrol?.transport;
+  if (directCfg && running === 'app-server') return `<div style="${style}">配置里唤醒链路已是<b>直连智谱</b>，但适配器还在经 ZCode——多半是改完没重启适配器。下面的聊天模型按配置显示（直连）。</div>`;
+  if (!directCfg && running === 'direct') return `<div style="${style}">适配器在<b>直连智谱</b>，但配置里唤醒链路已是<b>经 ZCode</b>——多半是改完没重启适配器。下面的聊天模型按配置显示（经 ZCode）。</div>`;
   return '';
 }
 function renderHealth() {
@@ -689,7 +691,7 @@ $('#mem-refresh').addEventListener('click', () => { loadMemoryPage().then(() => 
 
 // ── 配置页（G6）：五组表单 + 两段式（PATCH 预览 → 30s applyToken → 落盘备份）──
 const GROUPS = ['白名单与人格', '说多少（限额）', '什么时候醒（作息）', '脑子（模型）', '卫生与门禁'];
-const FIELD_DEFS = [
+const BASE_DEFS = [
   { path: 'allow.groups', label: '群白名单', type: 'qq-list', group: 0, hint: '每行一个群号（5~12 位数字）' },
   { path: 'allow.private', label: '私聊白名单', type: 'qq-list', group: 0, hint: '每行一个 QQ 号，名单外私聊不回' },
   { path: 'ownerQQ', label: '主人 QQ', type: 'string', group: 0 },
@@ -714,24 +716,47 @@ const FIELD_DEFS = [
   { path: 'maintenance.pruneAfterMin', label: '清会话窗口', type: 'int', unit: '分钟', group: 2 },
   { path: 'maintenance.activeGraceMin', label: '活跃保护', type: 'int', unit: '分钟', group: 2, hint: '最近有活动的会话不清理' },
   { path: 'patrol.wakeTimeoutMs', label: '唤醒超时', type: 'int', unit: 'ms', group: 2, hint: '单次思考的耐心上限，超时算一次空过' },
-  { path: 'patrol.model.providerId', label: '聊天·供应商', type: 'provider', trio: 'chat', trioLabel: '聊天模型', group: 3 },
+  { path: 'bannedWords', label: '禁词', type: 'str-list', group: 4, hint: '每行一个，命中整条丢弃并审计' },
+  { path: 'audit.blockPrivateIP', label: '拦内网 IP', type: 'bool', group: 4, hint: '误伤率高（聊路由器会中招），默认关' },
+  { path: 'onebot.accessToken', label: 'NapCat 令牌', type: 'secret', group: 4, hint: '显示 **** 时保持原样即不改' },
+];
+
+// 模型组（第 4 张卡）按唤醒链路模式生成（2026-12-12 直连）。「聊天模型」在直连时写 glmDirect 段——
+// 直接调智谱接口，没有供应商可选，档位只认 low / high / max；在经 ZCode 时写 patrol.model 段。
+// 自检模型属于工具面自检，只在经 ZCode 时存在。学习 / 日记任务两种模式下都走 ZCode，不变
+const TRANSPORT_DEF = {
+  path: 'glmDirect.enabled', label: '唤醒链路', type: 'transport', group: 3,
+  hint: '直连＝不经 ZCode、直接调智谱接口，没有工具面；经 ZCode＝回退链路。应用后要点「现在重启适配器」才切换',
+};
+const CHAT_TRIO_DIRECT = [
+  { path: 'glmDirect.model', label: '直连·模型', type: 'model-direct', trio: 'chat', trioLabel: '聊天模型', group: 3, lead: '智谱直连', hint: '直连链路在用的模型，改它请保持「唤醒链路」选着直连' },
+  { path: 'glmDirect.reasoningEffort', label: '直连·档位', type: 'enum', values: ['low', 'high', 'max'], trio: 'chat', group: 3 },
+];
+const CHAT_TRIO_ZCODE = [
+  { path: 'patrol.model.providerId', label: '聊天·供应商', type: 'provider', trio: 'chat', trioLabel: '聊天模型', group: 3, hint: '经 ZCode 链路在用的模型，改它请保持「唤醒链路」选着经 ZCode' },
   { path: 'patrol.model.modelId', label: '聊天·模型', type: 'model', provPath: 'patrol.model.providerId', trio: 'chat', group: 3 },
-  { path: 'patrol.model.reasoningLevel', label: '聊天·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'chat', group: 3, hint: 'GLM-5.3 系列必选，low 快且便宜' },
+  { path: 'patrol.model.reasoningLevel', label: '聊天·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'chat', group: 3 },
+];
+const TASK_TRIOS = [
   { path: 'tasks.learnModel.providerId', label: '学习·供应商', type: 'provider', trio: 'learn', trioLabel: '学习任务模型', group: 3, hint: '「立即学习」按钮用；不配走默认 GLM-5.3-Flash/low' },
   { path: 'tasks.learnModel.modelId', label: '学习·模型', type: 'model', provPath: 'tasks.learnModel.providerId', trio: 'learn', group: 3 },
   { path: 'tasks.learnModel.reasoningLevel', label: '学习·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'learn', group: 3 },
   { path: 'tasks.diaryModel.providerId', label: '日记·供应商', type: 'provider', trio: 'diary', trioLabel: '日记任务模型', group: 3, hint: '「写今日日记」按钮用；不配走默认 GLM-5.3-Flash/low' },
   { path: 'tasks.diaryModel.modelId', label: '日记·模型', type: 'model', provPath: 'tasks.diaryModel.providerId', trio: 'diary', group: 3 },
   { path: 'tasks.diaryModel.reasoningLevel', label: '日记·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'diary', group: 3 },
+];
+const SELFCHECK_TRIO = [
   { path: 'tasks.selfCheckModel.providerId', label: '自检·供应商', type: 'provider', trio: 'selfcheck', trioLabel: '自检模型', group: 3, hint: '每小时工具面自检用；不配跟随聊天模型，改完下个自检周期生效（无需重启）' },
   { path: 'tasks.selfCheckModel.modelId', label: '自检·模型', type: 'model', provPath: 'tasks.selfCheckModel.providerId', trio: 'selfcheck', group: 3 },
   { path: 'tasks.selfCheckModel.reasoningLevel', label: '自检·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'selfcheck', group: 3 },
-  { path: 'bannedWords', label: '禁词', type: 'str-list', group: 4, hint: '每行一个，命中整条丢弃并审计' },
-  { path: 'audit.blockPrivateIP', label: '拦内网 IP', type: 'bool', group: 4, hint: '误伤率高（聊路由器会中招），默认关' },
-  { path: 'onebot.accessToken', label: 'NapCat 令牌', type: 'secret', group: 4, hint: '显示 **** 时保持原样即不改' },
 ];
+const chatTrio = (direct) => (direct ? CHAT_TRIO_DIRECT : CHAT_TRIO_ZCODE);
+// 当前唤醒链路模式下生效的字段表：聊天组随模式换，自检组只在经 ZCode 时有
+const fieldDefs = (direct) => [...BASE_DEFS, TRANSPORT_DEF, ...chatTrio(direct), ...TASK_TRIOS, ...(direct ? [] : SELFCHECK_TRIO)];
 
-const cfgState = { baseVersion: null, original: null, pending: null, models: [] }; // pending = PATCH 预览返回；models = /api/models
+const cfgState = { baseVersion: null, original: null, pending: null, models: [], defs: [], patrol: null }; // pending = PATCH 预览返回；models = /api/models；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态
+// 各链路模式下聊天模型组、自检模型组的未应用修改（值 = 当时表单里的字符串）：切到另一条链路看一眼再切回来，不改丢
+const modelDraft = { direct: null, zcode: null, selfcheck: null };
 const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
 
 // provider/model 联动下拉的 options（列表拉不到时回退手填）
@@ -758,12 +783,34 @@ function modelOptions(cur, provIdOverride, provPath) {
     ? `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在该供应商列表）</option>` + opts
     : opts;
 }
+// 直连链路的模型下拉：候选是智谱的 GLM 系列，按模型名筛。不能按供应商筛——机器上也登记着别家供应商，
+// 而且智谱系供应商名下还挂着代码、角色、情感分类模型（选了她不是聊不了就是答非所问）。
+// 订阅型条目的模型名也列：那条"无头会话装不上订阅模型"的限制是 ZCode 的，直连不经 ZCode。
+// 当前值不在候选里时保留为"当前值"选项
+function directModelOptions(cur) {
+  if (!cfgState.models.length) return null;
+  const names = [...new Set(cfgState.models.flatMap((p) => p.models ?? []).filter((m) => /^glm-/i.test(m)))];
+  const opts = names.map((m) => `<option value="${esc(m)}" ${m === cur ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  if (cur && !names.includes(cur)) return `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在列表）</option>` + opts;
+  return (cur ? '' : `<option value="" selected>（选择模型）</option>`) + opts;
+}
 
 function fieldInput(def, val, providerId) {
   const v = val == null ? '' : val;
   const name = `data-path="${esc(def.path)}"`;
   if (def.type === 'bool') {
     return `<div class="bool-row"><input type="checkbox" ${name} ${v === true ? 'checked' : ''}><span>${v === true ? '开' : '关'}</span></div>`;
+  }
+  if (def.type === 'transport') {
+    const on = v === true;
+    // 两条链路各自的"能启动"前提，与服务端落盘前的校验同一口径。密钥只看打码后的值：有值才会被打码成 ****
+    const keyOk = cfgState.original?.glmDirect?.apiKey === '****';
+    const cliOk = Boolean(cfgState.original?.patrol?.cliPath);
+    const opt = (value, text, ok, why) => {
+      const sel = (value === 'direct') === on;
+      return `<label class="${sel ? 'on' : ''}${ok ? '' : ' off'}"${ok ? '' : ` title="${esc(why)}"`}><input type="radio" name="${esc(def.path)}" data-path="${esc(def.path)}" value="${value}" ${sel ? 'checked' : ''} ${ok ? '' : 'disabled'}>${text}</label>`;
+    };
+    return `<div class="tpick"><div class="seg">${opt('direct', '直连智谱', keyOk, 'config.json 的 glmDirect.apiKey 还没填——密钥只能手填在那个文件里，不通过控制台填写')}${opt('zcode', '经 ZCode', cliOk, 'config.json 的 patrol.cliPath 没填——经 ZCode 链路需要它')}</div><span class="t-now">适配器当前：${transportText(cfgState.patrol)}</span></div>`;
   }
   if (def.type === 'enum') {
     return `<select ${name}>${def.values.map((x) => `<option value="${x}" ${x === v ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
@@ -775,6 +822,10 @@ function fieldInput(def, val, providerId) {
   if (def.type === 'model') {
     const opts = modelOptions(v, providerId, def.provPath);
     return opts == null ? `<input type="text" ${name} value="${esc(v ?? '')}">` : `<select ${name}>${opts}</select>`;
+  }
+  if (def.type === 'model-direct') {
+    const opts = directModelOptions(v);
+    return opts == null ? `<input type="text" ${name} value="${esc(v ?? '')}" placeholder="GLM-5.3-Flash">` : `<select ${name}>${opts}</select>`;
   }
   if (def.type === 'qq-list' || def.type === 'str-list') {
     return `<textarea ${name} placeholder="${esc(def.hint ?? '')}">${esc(Array.isArray(v) ? v.join('\n') : v)}</textarea>`;
@@ -788,6 +839,61 @@ function fieldInput(def, val, providerId) {
   return `<input type="${def.type === 'int' ? 'number' : 'text'}" ${name} value="${esc(v)}">`;
 }
 
+// 渲染：trio 标记的字段聚合成一行（供应商/模型/档位），其余一字段一行。
+// 值一律取 cfgState.original；带草稿的字段（聊天组、自检组）取草稿——切过链路再切回来，没应用的修改还在
+function renderRow(fields, draft) {
+  const cfg = cfgState.original;
+  const valOf = (f) => (draft && f.path in draft ? draft[f.path] : getPath(cfg, f.path));
+  const provOf = (f) => (f.provPath ? { path: f.provPath } : { path: 'patrol.model.providerId' });
+  const cell = (f) => `<div class="trio-cell" title="${esc(f.label)}">${fieldInput(f, valOf(f), valOf(provOf(f)))}</div>`;
+  if (fields[0].trio) {
+    const head = fields.find((x) => x.trioLabel) ?? fields[0];
+    return `<div class="frow" data-row="${esc(fields[0].path)}">
+      <div class="flabel">${esc(head.trioLabel ?? fields[0].label)}${head.hint ? `<small>${esc(head.hint)}</small>` : ''}</div>
+      <div class="trio">${head.lead ? `<div class="trio-cell"><div class="static" title="直连不选供应商，直接写智谱的模型名">${esc(head.lead)}</div></div>` : ''}${fields.map(cell).join('')}</div>
+    </div>`;
+  }
+  const f = fields[0];
+  return `<div class="frow" data-row="${esc(f.path)}">
+    <div class="flabel">${f.label}${f.unit ? ` <span class="unit">(${f.unit})</span>` : ''}${f.hint ? `<small>${esc(f.hint)}</small>` : ''}</div>
+    <div>${fieldInput(f, valOf(f), valOf(provOf(f)))}</div>
+  </div>`;
+}
+// 一组字段 → 行列表：trio 组整行渲染一次（成员一起传），其余一字段一行
+function groupRows(gi) {
+  const rows = [];
+  for (const f of cfgState.defs.filter((x) => x.group === gi)) {
+    if (f.trio) {
+      if (!rows.some((r) => r[0].trio === f.trio)) rows.push(cfgState.defs.filter((x) => x.trio === f.trio));
+      continue;
+    }
+    rows.push([f]);
+  }
+  return rows;
+}
+function renderCard(gi) {
+  return `<div class="cfg-card">
+    <div class="card-head"><h2>${GROUPS[gi]}</h2></div>
+    <div class="cfg-body">${groupRows(gi).map((r) => renderRow(r)).join('')}</div>
+  </div>`;
+}
+// 模型卡片：唤醒链路切换在最上面，底下的聊天组和自检组随它变（见 switchTransport——只换这两个槽位，学习/日记不动）
+const MODEL_NOTE = '下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。直连的模型下拉不受此限——它不经 ZCode。';
+function renderModelCard(direct) {
+  const taskRows = ['learn', 'diary'].map((k) => renderRow(TASK_TRIOS.filter((f) => f.trio === k))).join('');
+  return `<div class="cfg-card" id="cfg-card-models">
+    <div class="card-head"><h2>${GROUPS[3]}</h2></div>
+    ${transportNote(cfgState.patrol, direct)}
+    <div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">${MODEL_NOTE}</div>
+    <div class="cfg-body">
+      ${renderRow([TRANSPORT_DEF])}
+      <div id="cfg-chat-slot">${renderRow(chatTrio(direct), modelDraft[direct ? 'direct' : 'zcode'])}</div>
+      ${taskRows}
+      <div id="cfg-selfcheck-slot">${direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck)}</div>
+    </div>
+  </div>`;
+}
+
 async function loadConfig(reload) {
   const [r, m, h] = await Promise.all([
     api('/api/config'),
@@ -796,56 +902,50 @@ async function loadConfig(reload) {
   ]);
   cfgState.models = m.data.providers ?? [];
   const d = r.data;
-  // 传输层：以适配器实际上报的为准，不信配置文件（改完没重启 = 配置说直连、实际还经 ZCode）
-  const transport = h?.data?.adapter?.patrol?.transport ?? null;
-  const directCfg = d.config.glmDirect?.enabled === true;
+  // 模型组按配置文件里的唤醒链路显示；适配器实际上报的 transport（cfgState.patrol）另存，两者不一致时卡片顶部提示
+  cfgState.patrol = h?.data?.adapter?.patrol ?? null;
+  const direct = d.config.glmDirect?.enabled === true;
   cfgState.baseVersion = d.baseVersion;
   cfgState.original = d.config;
   cfgState.pending = null;
-  const byGroup = GROUPS.map((_, gi) => FIELD_DEFS.filter((f) => f.group === gi));
-  // 渲染：trio 标记的字段聚合成一行三下拉（供应商/模型/档位），其余一字段一行
-  const renderRow = (fields, cfg) => {
-    if (fields[0].trio) {
-      const head = fields.find((x) => x.trioLabel) ?? fields[0];
-      return `<div class="frow" data-row="${esc(fields[0].path)}">
-        <div class="flabel">${esc(head.trioLabel ?? fields[0].label)}${head.hint ? `<small>${esc(head.hint)}</small>` : ''}</div>
-        <div class="trio">${fields.map((f) => `<div class="trio-cell" title="${esc(f.label)}">${fieldInput(f, getPath(cfg, f.path), f.provPath ? getPath(cfg, f.provPath) : getPath(cfg, 'patrol.model.providerId'))}</div>`).join('')}</div>
-      </div>`;
-    }
-    const f = fields[0];
-    return `<div class="frow" data-row="${esc(f.path)}">
-      <div class="flabel">${f.label}${f.unit ? ` <span class="unit">(${f.unit})</span>` : ''}${f.hint ? `<small>${esc(f.hint)}</small>` : ''}</div>
-      <div>${fieldInput(f, getPath(cfg, f.path), f.provPath ? getPath(cfg, f.provPath) : getPath(cfg, 'patrol.model.providerId'))}</div>
-    </div>`;
-  };
-  $('#cfg-forms').innerHTML = GROUPS.map((g, gi) => {
-    const rows = [];
-    for (const f of byGroup[gi]) {
-      if (f.trio) { // trio 组头（首个成员）整行渲染，其余成员跳过
-        if (!rows.some((r) => r[0].trio === f.trio)) rows.push(byGroup[gi].filter((x) => x.trio === f.trio));
-        continue;
-      }
-      rows.push([f]);
-    }
-    return `<div class="cfg-card">
-      <div class="card-head"><h2>${g}</h2></div>
-      ${gi === 3 ? transportNote(transport, directCfg) + `<div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。</div>` : ''}
-      <div class="cfg-body">${rows.map((r) => renderRow(r, d.config)).join('')}</div>
-    </div>`;
-  }).join('');
+  cfgState.defs = fieldDefs(direct);
+  modelDraft.direct = modelDraft.zcode = modelDraft.selfcheck = null;
+  $('#cfg-forms').innerHTML = GROUPS.map((_, gi) => (gi === 3 ? renderModelCard(direct) : renderCard(gi))).join('');
   $('#cfg-sub').textContent = `两段式：改表单 → 预览 diff → 30 秒内确认应用（自动备份 10 份）· 基线 ${d.baseVersion.slice(-8)}`;
   if (reload) toast('已重载（未应用的修改已丢弃）');
+}
+
+// 切换唤醒链路：聊天组和自检组换成另一套字段。只换这两个槽位——学习/日记两组的 DOM 不动，已改的值自然留住；
+// 被换掉那组的修改存进草稿，切回来还在
+function switchTransport(direct) {
+  const save = (key, defs) => {
+    const draft = {};
+    for (const f of defs) {
+      const el = document.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
+      if (el) draft[f.path] = el.value;
+    }
+    modelDraft[key] = draft;
+  };
+  save(direct ? 'zcode' : 'direct', chatTrio(!direct));
+  if (direct) save('selfcheck', SELFCHECK_TRIO); // 自检组只在经 ZCode 时显示：切到直连之前先把它的修改收起来
+  cfgState.defs = fieldDefs(direct);
+  $('#cfg-chat-slot').innerHTML = renderRow(chatTrio(direct), modelDraft[direct ? 'direct' : 'zcode']);
+  $('#cfg-selfcheck-slot').innerHTML = direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck);
+  collectPatch();
 }
 
 // 收集与原值不同的字段 → patch
 function collectPatch() {
   const patch = {};
   let dirty = 0;
-  for (const f of FIELD_DEFS) {
-    const el = document.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
+  for (const f of cfgState.defs) {
+    const el = f.type === 'transport'
+      ? document.querySelector(`input[name="${CSS.escape(f.path)}"]:checked`)
+      : document.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
     if (!el) continue;
     let v;
     if (f.type === 'bool') v = el.checked;
+    else if (f.type === 'transport') v = el.value === 'direct';
     else if (f.type === 'qq-list') v = el.value.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
     else if (f.type === 'str-list') v = el.value.split('\n').map((x) => x.trim()).filter(Boolean);
     else if (f.type === 'int') {
@@ -854,7 +954,8 @@ function collectPatch() {
     }
     else v = el.value;
     const old = getPath(cfgState.original, f.path);
-    const changed = JSON.stringify(old ?? (f.type === 'qq-list' || f.type === 'str-list' ? [] : '')) !== JSON.stringify(v);
+    const dflt = f.type === 'qq-list' || f.type === 'str-list' ? [] : f.type === 'transport' ? false : '';
+    const changed = JSON.stringify(old ?? dflt) !== JSON.stringify(v);
     // 从输入元素向上找所属行（trio 聚合行没有独立 data-row，closest 通用）
     el.closest('.frow')?.classList.toggle('dirty', changed);
     if (changed) { patch[f.path] = v; dirty++; }
@@ -902,7 +1003,9 @@ async function applyConfig() {
     closeCfgModal();
     const b = $('#cfg-banner');
     b.classList.remove('hidden', 'err');
-    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——配置是启动时读一次的快照，<b>重启适配器后生效</b>。
+    // 要在 loadConfig 清掉 pending 之前读：这一单是不是切了唤醒链路
+    const switching = cfgState.pending.patch['glmDirect.enabled'];
+    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching === undefined ? '' : `<br>唤醒链路将在重启后切换为「${switching ? '直连智谱' : '经 ZCode'}」。`}
       <button class="btn sm" id="cfg-restart" style="margin-left:10px">现在重启适配器</button>`;
     document.querySelector('#cfg-restart').addEventListener('click', () => doRestart());
     await loadConfig();
@@ -929,8 +1032,9 @@ $('#cfg-reload').addEventListener('click', () => loadConfig(true).catch((e) => t
 $('#cfg-forms').addEventListener('input', () => collectPatch());
 $('#cfg-forms').addEventListener('change', (e) => {
   const changed = e.target.dataset?.path;
+  if (changed === TRANSPORT_DEF.path) { switchTransport(e.target.value === 'direct'); return; } // 切换唤醒链路：聊天组、自检组换成另一套字段
   // 任意供应商下拉变化 → 联动刷新以它为 provPath 的模型下拉（G9 起三组模型各自独立联动）
-  for (const f of FIELD_DEFS) {
+  for (const f of cfgState.defs) {
     if (f.type !== 'model' || f.provPath !== changed) continue;
     const sel = document.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
     if (sel && sel.tagName === 'SELECT') {
@@ -1755,7 +1859,7 @@ $('#diary-list').addEventListener('click', async (e) => {
 $('#diary-reader-close').addEventListener('click', () => $('#diary-reader').classList.add('hidden'));
 
 // ── 启动 ──
-window.__cfg = { loadConfig, FIELD_DEFS, fieldInput, cfgState, providerOptions, modelOptions }; // 调试钩子（排障用，无敏感）
+window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, collectPatch, transportNote }; // 调试钩子（排障用，无敏感）
 $('#btn-refresh').addEventListener('click', () => { renderHealth(); renderOverview(); toast('已手动刷新'); });
 setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 route();
