@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
 import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
 import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
+import { DIRECT_PROVIDERS, directProviderOf } from '../fish-adapter/wake/providers.mjs';
 import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
@@ -483,13 +484,16 @@ const SCHEMA = {
   'tasks.selfCheckModel.providerId': { type: 'string', max: 60 },
   'tasks.selfCheckModel.modelId': { type: 'string', max: 60 },
   'tasks.selfCheckModel.reasoningLevel': { type: 'enum', values: ['low', 'medium', 'high'] },
-  // 唤醒链路（2026-12-12 直连）：开关、直连的密钥、模型与档位都可在页面上改。密钥走和 NapCat 令牌同一条
-  // secret 路径（回显永远是掩码，掩码值 = 不改），并且落盘前要真调一次接口（见 probeDirect）——填错的密钥
-  // 当场被拦，不会等到重启适配器才发现她不说话。baseUrl 仍不在白名单：接口地址要换只能手改 config.json
+  // 唤醒链路（2026-12-12 直连）：开关、供应商、直连的密钥 / 地址 / 模型与档位都可在页面上改。密钥走和 NapCat
+  // 令牌同一条 secret 路径（回显永远是掩码，掩码值 = 不改），并且落盘前要真调一次接口（见 probeDirect）——填错的
+  // 密钥当场被拦，不会等到重启适配器后发现她不说话。
+  // provider / 档位的合法取值、地址的规则见 wake/providers.mjs（供应商档案，与适配器共用一份）
   'glmDirect.enabled': { type: 'bool' },
+  'glmDirect.provider': { type: 'enum', values: Object.keys(DIRECT_PROVIDERS) },
   'glmDirect.model': { type: 'string', max: 60 },
-  'glmDirect.reasoningEffort': { type: 'enum', values: ['low', 'high', 'max'] }, // 5.3-Flash 官方支持集
+  'glmDirect.reasoningEffort': { type: 'string', max: 20 }, // 取值按供应商校验（自定义供应商不传档位）
   'glmDirect.apiKey': { type: 'secret' },
+  'glmDirect.baseUrl': { type: 'string', max: 300 }, // 规则见 checkDirectBaseUrl：https，或本机回环的 http
   'private.maxPerDay': { type: 'int', min: 1, max: 200 },
   'maintenance.pruneAfterMin': { type: 'int', min: 5, max: 1440 },
   'maintenance.activeGraceMin': { type: 'int', min: 1, max: 120 },
@@ -506,17 +510,17 @@ const SCHEMA = {
 };
 
 const SECRET_MASK = '****';
-// 直连模型清单（2026-12-12）：配置页「聊天模型」在直连下的下拉候选。只列 GLM-5.3 系列——直连请求固定带
-// reasoning_effort，这一参数官方只给了 5.3 系列；更早的模型不列。清单外的模型仍可用（手改 config.json，
-// 页面会保留当前值），因为下面每一项都要过保存前的实测，清单不准也只是"选不了"，存不进坏配置。
-// 价格是按量刊例价（元/百万 token，输入 / 输出），只用来在界面上提醒量级，以官网为准：
-//   GLM-5.3-Flash 0.8 / 2.8（缓存命中 0.23）；GLM-5.3 约 8 / 28；GLM-5.4 与 5.3 同价。标准档输入是 Flash 的 10 倍
-// efforts：5.3-Flash 与 5.3 的档位有官方说明；5.4 按 5.3 同系列推定，没单独查证——选了不支持的档位会被实测拦下
-const GLM_DIRECT_MODELS = [
-  { id: 'GLM-5.3-Flash', tier: 'Flash 档', note: '最便宜：输入约 0.8 元/百万 token；官方说明可原生看图', efforts: ['low', 'high', 'max'] },
-  { id: 'GLM-5.3', tier: '标准档', note: '输入约 8 元/百万 token，是 Flash 档的 10 倍', efforts: ['low', 'high', 'max'] },
-  { id: 'GLM-5.4', tier: '标准档', note: '最新旗舰，价同 GLM-5.3：输入约 8 元/百万 token，是 Flash 档的 10 倍', efforts: ['low', 'high', 'max'] },
-];
+// 直连接口地址的规则（2026-12-12 多供应商）：自定义供应商的地址由人填，密钥会发往这里，所以只收 https——
+// 本机回环地址放宽到 http（本地模型）。不能带账号密码、查询参数或锚点。返回 null = 合法，否则是给人看的原因
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+function checkDirectBaseUrl(v) {
+  let u;
+  try { u = new URL(String(v)); } catch { return '不是合法的地址（要带上 https://）'; }
+  if (u.username || u.password) return '地址里不能带账号密码';
+  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && LOOPBACK_HOSTS.has(u.hostname))) return '必须是 https（只有本机地址可以是 http）';
+  if (u.search || u.hash) return '只填基址，不要带查询参数或锚点';
+  return null;
+}
 function getPath(obj, path) { return path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj); }
 function setPath(obj, path, v) {
   const ks = path.split('.');
@@ -572,7 +576,7 @@ function apiGetConfig() {
   const masked = JSON.parse(JSON.stringify(st.cfg));
   for (const p of SECRET_PATHS) if (getPath(masked, p)) setPath(masked, p, SECRET_MASK);
   // 前端从不回显密钥，但它们不该出现在任何响应体里（2026-11-29 审计中危⑥；glmDirect.apiKey 2026-12-12 随直连加入）
-  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA), glmModels: GLM_DIRECT_MODELS };
+  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA), directProviders: DIRECT_PROVIDERS };
 }
 
 // PATCH /api/config {patch, baseVersion} → {diff, warnings, applyToken, expiresAt}（30s 一次性）
@@ -620,10 +624,11 @@ async function apiPatchConfig(body) {
     }
     if (validated === 'SKIP') continue; // secret 掩码：跳过不写
     if (path === 'glmDirect.apiKey') {
-      // 形态先挡一道（真伪交给下面的实测）。不允许用页面清空密钥：清空后切到直连，适配器会拒绝启动
+      // 形态先挡一道（真伪交给下面的实测）。不允许用页面清空密钥：清空后切到直连，适配器会拒绝启动。
+      // 各家密钥长相不同（智谱带点、DeepSeek 是 sk- 加十六进制、中转站有短令牌），所以只挡空白与尖括号，不猜形态
       const bad = validated === '' ? '不能通过页面清空（要清空请手改 config.json）'
-        : /\s/.test(validated) || validated.length < 20 || validated.length > 200 || /[<>]/.test(validated)
-          ? '的格式不对：智谱开放平台的 APIKey 是一长串字母数字、中间有一个点，不含空格' : null;
+        : /\s/.test(validated) || validated.length > 200 || /[<>]/.test(validated)
+          ? '的格式不对：APIKey 是一长串不含空白的字符（不超过 200 位），可能是没复制完整' : null;
       if (bad) throw httpErr(400, 'E_BAD_PARAM', `glmDirect.apiKey ${bad}`);
     }
     if (def.min != null && def.max != null && (validated < def.min || validated > def.max)) {
@@ -635,14 +640,33 @@ async function apiPatchConfig(body) {
     diff.push({ path, from: maskValue(path, old), to: maskValue(path, validated) });
   }
   if (!diff.length) throw httpErr(400, 'E_BAD_PARAM', '没有任何实际变更（值与当前配置相同）');
+  // —— 直连这一段：供应商档案（wake/providers.mjs）决定地址有没有缺省、档位认哪些值、模型清单 ——
+  const applied = (p) => getPath(newCfg, p);
+  const filled = (v) => v != null && String(v) !== '' && !/[<>]/.test(String(v));
+  const P = directProviderOf(newCfg);
+  // 换了预置供应商：地址跟着换成它档案里的默认（这一单同时指定了地址的除外——走中转是有意为之）。不这么做，
+  // 地址会残留成上一家的：新密钥被发到旧供应商，实测 401，或者更糟——两家都认这个密钥，请求悄悄发错了地方
+  if (diff.some((d) => d.path === 'glmDirect.provider') && P.baseUrl && !diff.some((d) => d.path === 'glmDirect.baseUrl')
+      && applied('glmDirect.baseUrl') !== P.baseUrl) {
+    const from = applied('glmDirect.baseUrl');
+    setPath(newCfg, 'glmDirect.baseUrl', P.baseUrl);
+    diff.push({ path: 'glmDirect.baseUrl', from, to: P.baseUrl });
+  }
+  // 动了直连的任何字段，地址就得合规（密钥要发往这里）；档位按供应商校验——自定义供应商不传档位，存什么都行
+  if (diff.some((d) => d.path.startsWith('glmDirect.')) && applied('glmDirect.baseUrl')) {
+    const badUrl = checkDirectBaseUrl(applied('glmDirect.baseUrl'));
+    if (badUrl) throw httpErr(400, 'E_BAD_PARAM', `直连的接口地址不对（glmDirect.baseUrl）：${badUrl}`);
+  }
+  const effort = applied('glmDirect.reasoningEffort');
+  if (P.effortParam && effort != null && effort !== '' && !P.efforts.includes(effort)) {
+    throw httpErr(400, 'E_BAD_PARAM', `glmDirect.reasoningEffort 取值非法（${P.label} 只认 ${P.efforts.join(' / ')}）`);
+  }
   // 应用后的配置必须是适配器能启动的（2026-12-12 唤醒链路开关）：切到直连要有 key / 地址 / 模型，切回
   // 经 ZCode 要有 cliPath——否则下一次重启适配器会 fail-closed 拒绝启动，鱼直接下线。这里只把人挡在
   // 落盘之前；真正的拒绝启动仍在适配器里（手改 config 也要过那一关）
-  const applied = (p) => getPath(newCfg, p);
-  const filled = (v) => v != null && String(v) !== '' && !/[<>]/.test(String(v));
   if (applied('glmDirect.enabled') === true) {
-    if (!filled(applied('glmDirect.apiKey'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先在页面「直连密钥」里填入智谱开放平台的 APIKey（glmDirect.apiKey）');
-    if (!filled(applied('glmDirect.baseUrl'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先填 glmDirect.baseUrl（config.json）');
+    if (!filled(applied('glmDirect.apiKey'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先在页面「直连密钥」里填入所选供应商的 APIKey（glmDirect.apiKey）');
+    if (!filled(applied('glmDirect.baseUrl')) && !P.baseUrl) throw httpErr(400, 'E_BAD_PARAM', `切到直连需要先填接口地址（glmDirect.baseUrl）——「${P.label}」没有默认地址`);
     if (!filled(applied('glmDirect.model'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先选 glmDirect.model（聊天模型）');
   } else if (!filled(applied('patrol.cliPath'))) {
     throw httpErr(400, 'E_BAD_PARAM', '切回经 ZCode 链路需要 config.patrol.cliPath（ZCode CLI 的 zcode.cjs 路径）');
@@ -651,18 +675,27 @@ async function apiPatchConfig(body) {
   const warnings = [];
   const after = applied;
   if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('唤醒链路的开关在适配器启动时定死——应用后要点「现在重启适配器」才真正切换');
+  if (diff.some((d) => d.path === 'glmDirect.provider') && after('glmDirect.enabled') === true) {
+    warnings.push(`直连供应商换成「${P.label}」：重启适配器后生效。她的人设是围着原来的模型调的，换一家语气可能变`);
+  }
   if (after('glmDirect.reasoningEffort') === 'max') warnings.push('直连档位 max：最聪明但最慢最贵，回复可能明显变慢');
   if (diff.some((d) => d.path === 'glmDirect.model') && after('glmDirect.enabled') === true) {
-    const picked = GLM_DIRECT_MODELS.find((m) => m.id === after('glmDirect.model'));
-    if (picked && picked.tier !== 'Flash 档') warnings.push(`所选模型是${picked.tier}：输入价约为 Flash 档的 10 倍，唤醒费用会跟着涨`);
+    const picked = P.models.find((m) => m.id === after('glmDirect.model'));
+    if (picked && picked.tier !== 'Flash 档' && P.dearNote) warnings.push(`所选模型是${picked.tier}：${P.dearNote}，唤醒费用会跟着涨`);
   }
-  // 直连实测：改了直连的密钥 / 模型 / 档位 / 开关，就拿应用后的配置真调一次——填错的密钥、选了不可用的模型，
-  // 在落盘之前就拦住，而不是等重启适配器后才发现她不说话。应用后走直连的，不过就拒绝；应用后仍经 ZCode 的
-  // （只是先把密钥备好）只警告不拦。不触直连字段的预览不发任何请求
+  // 直连实测：改了直连的供应商 / 地址 / 密钥 / 模型 / 档位 / 开关，就拿应用后的配置真调一次——填错的密钥、
+  // 选了不可用的模型，在落盘之前就拦住，而不是等重启适配器后才发现她不说话。应用后走直连的，不过就拒绝；
+  // 应用后仍经 ZCode 的（只是先把密钥备好）只警告不拦。不触直连字段的预览不发任何请求
   const probe = { attempted: false };
   const newKey = diff.some((d) => d.path === 'glmDirect.apiKey');
+  // 换了供应商却没带新密钥：配置里只有一把密钥，是上一家的——实测会把它原样发给新供应商（发了就收不回来，
+  // 被 401 拦下也已经晚了）。所以在发出之前就拒绝，要求连密钥一起换。地址跟不跟供应商走由上面收尾，
+  // 这里只认"有效供应商变了"这一件事
+  if (diff.some((d) => d.path === 'glmDirect.provider') && P.id !== directProviderOf(st.cfg).id && !newKey) {
+    throw httpErr(400, 'E_BAD_PARAM', '换了直连供应商：上一家保存的密钥不能发给新供应商——请在「直连密钥」里填这家的密钥，和供应商一起提交（glmDirect.apiKey）');
+  }
   if (newKey || (diff.some((d) => d.path.startsWith('glmDirect.')) && after('glmDirect.enabled') === true)) {
-    Object.assign(probe, { attempted: true }, await probeDirect(newCfg));
+    Object.assign(probe, { attempted: true, provider: P.id }, await probeDirect(newCfg));
     if (!probe.ok) {
       if (after('glmDirect.enabled') === true) throw httpErr(400, 'E_PROBE_FAILED', `直连实测没通过，没有应用：${probe.error}`);
       warnings.push(`直连密钥 / 模型实测没通过（${probe.error}）——现在走的是经 ZCode，不影响运行；切到直连之前请先检查`);
@@ -676,7 +709,49 @@ async function apiPatchConfig(body) {
   const token = randomUUID().replace(/-/g, '');
   applyTokens.set(token, { patchHash, baseVersion: st.baseVersion, newCfgRaw: JSON.stringify(newCfg, null, 2) + '\n', expiresAt: Date.now() + 30_000 });
   for (const [k, v] of applyTokens) if (v.expiresAt < Date.now()) applyTokens.delete(k);
-  return { diff, warnings, applyToken: token, patchHash, expiresAt: Date.now() + 30_000, probe: probe.attempted ? probe : null };
+  return { diff, warnings, applyToken: token, patchHash, expiresAt: Date.now() + 30_000, probe: probe.attempted ? probe : null, provider: P.id };
+}
+
+// POST /api/config/models {provider, baseUrl, apiKey} → {provider, models}：列出"这把密钥在这个地址能用的模型"，
+// 给配置页的模型下拉用（2026-12-12 多供应商）。走 OpenAI 兼容端点常见的 GET /models：DeepSeek 的官方文档写了
+//（响应还带每个模型支持的档位）；智谱的文档没写这个接口，但 2026-12-12 实测 GET /paas/v4/models 可用（给了小写的
+// 模型名）。对方不提供 / 失败就走维护的清单 / 手填，不是错误状态。
+// 密钥：请求里是新值就用新值，是掩码或没给就用已保存的那把——但"换了供应商"时不用已保存的（那是上一家的密钥，
+// 不能发给新供应商），直接要求先填这家的。地址只认 https 或本机 http（同 checkDirectBaseUrl）——这一步会把
+// 密钥发往该地址，和保存前的实测同性质。错误消息里不带密钥，响应里只有模型名
+async function apiListDirectModels(body) {
+  const P = DIRECT_PROVIDERS[String(body?.provider ?? '')] ?? DIRECT_PROVIDERS.custom;
+  let apiKey = String(body?.apiKey ?? '');
+  let saved = '';
+  let savedProvider = 'zhipu';
+  try {
+    const cur = JSON.parse(readFileSync(CONFIG_PATH, 'utf8'));
+    saved = String(cur?.glmDirect?.apiKey ?? '');
+    savedProvider = directProviderOf(cur).id;
+  } catch { saved = ''; savedProvider = 'zhipu'; }
+  if ((!apiKey || apiKey === SECRET_MASK) && P.id !== savedProvider) {
+    throw httpErr(400, 'E_BAD_PARAM', '换了直连供应商：已保存的是上一家的密钥，不能发给新供应商——先在「直连密钥」里填这家的，再拉取');
+  }
+  let baseUrl = String(body?.baseUrl ?? '').trim() || P.baseUrl;
+  if (!baseUrl) throw httpErr(400, 'E_BAD_PARAM', '还没有填接口地址');
+  const bad = checkDirectBaseUrl(baseUrl);
+  if (bad) throw httpErr(400, 'E_BAD_PARAM', `接口地址不对：${bad}`);
+  if (!apiKey || apiKey === SECRET_MASK) apiKey = saved;
+  if (!apiKey) throw httpErr(400, 'E_BAD_PARAM', '还没有可用的密钥——先在「直连密钥」里填');
+  baseUrl = baseUrl.replace(/\/+$/, '');
+  let res;
+  try {
+    res = await fetch(`${baseUrl}/models`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(10_000) });
+  } catch (e) {
+    throw httpErr(502, 'E_UPSTREAM', `连不上 ${baseUrl}/models（${String(e?.cause?.code ?? e?.name ?? '网络错误').slice(0, 60)}）——手填模型名即可`);
+  }
+  if (!res.ok) throw httpErr(502, 'E_UPSTREAM', `接口返回 ${res.status}${res.status === 401 ? '（密钥无效或已失效）' : ''}——这家可能不提供模型列表，手填模型名即可`);
+  let j = null;
+  try { j = await res.json(); } catch { /* 下面按"没有模型"处理 */ }
+  const list = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : [];
+  const models = [...new Set(list.map((m) => String(m?.id ?? m?.name ?? '').trim()).filter((x) => x && x.length <= 80))].sort();
+  if (!models.length) throw httpErr(502, 'E_UPSTREAM', '接口没有返回任何模型——手填模型名即可');
+  return { provider: P.id, models, count: models.length };
 }
 
 // POST /api/config/apply {applyToken, patchHash} → 备份轮换（10 份）+ 原子写
@@ -2013,6 +2088,7 @@ const server = createServer((req, res) => {
         if (url === '/api/config' && req.method === 'GET') return route(() => apiGetConfig());
         if (url === '/api/models' && req.method === 'GET') return route(() => apiModels());
         if (url === '/api/config' && req.method === 'PATCH') return route(() => readBody().then(apiPatchConfig));
+        if (url === '/api/config/models' && req.method === 'POST') return route(() => readBody().then(apiListDirectModels));
         if (url === '/api/config/apply' && req.method === 'POST') return route(() => readBody().then(apiApplyConfig));
         if (url === '/api/actions/mode' && req.method === 'POST') return route(() => readBody().then(apiModeAction));
         if (url === '/api/actions/restart' && req.method === 'POST') return route(() => readBody().then(apiRestart));

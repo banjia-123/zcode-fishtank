@@ -21,7 +21,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 │   ├── restart-adapter.mjs ← 重启适配器（改 config.json 后双击 重启适配器.cmd）
 │   ├── vocab-review.mjs   ← 行话审校（双击 审词库.cmd）
 │   ├── memory-review.mjs  ← 记忆审校（双击 审记忆.cmd）
-│   ├── wake/              ← 秒回巡逻的唤醒层（直连智谱的客户端 + 回退用的 ZCode 会话客户端 + 护栏 + prompt 合成）
+│   ├── wake/              ← 秒回巡逻的唤醒层（直连所选供应商的客户端 + 回退用的 ZCode 会话客户端 + 护栏 + prompt 合成）
 │   └── lib/...
 ├── guard/                 ← PreToolUse 守卫（钉死鱼会话的工具与路径；记忆/人格卡/任务书/hooks 配置不许鱼写，logs/ 整树只读——切片是学习基准）
 │   └── fish-guard.mjs
@@ -144,9 +144,9 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 - 图片收发已支持（收图视觉理解、表情包图文同条、分享卡片扫标题/简介/封面）；**语音未做**；视频本体不能看（仅卡片层），模型需支持图片输入
 - **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token
 - NapCat 断连期间的群消息不会补发（OneBot 推送制固有限制，重连只保证"之后的"消息）
-- **唤醒的传输层二选一**（2026-12-12）：`config.json` 里 `glmDirect.enabled=true` 时直连智谱接口——不经过 ZCode，没有工具面、不受 ZCode 升级影响，每次还省掉约 2900 token 的固定开销；缺省是经 ZCode CLI（`patrol.cliPath`）的回退链路，那条路上 ZCode 升级若改协议或加新工具，靠**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），退回去用的话升级 ZCode 后要瞄一眼 `adapter.log` 的自检结果。切换在控制台配置页「脑子（模型）」卡片的「唤醒链路」一行（选完要重启适配器），也可以手改 config.json；启用与排查见 [fish-adapter/README.md](fish-adapter/README.md) 的「唤醒链路直连智谱」
+- **唤醒的传输层二选一**（2026-12-12）：`config.json` 里 `glmDirect.enabled=true` 时直连所选供应商的接口（预置智谱与 DeepSeek，另有一个"自定义 OpenAI 兼容"入口，在控制台配置页切换）——不经过 ZCode，没有工具面、不受 ZCode 升级影响，每次还省掉约 2900 token 的固定开销；缺省是经 ZCode CLI（`patrol.cliPath`）的回退链路，那条路上 ZCode 升级若改协议或加新工具，靠**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），退回去用的话升级 ZCode 后要瞄一眼 `adapter.log` 的自检结果。切换在控制台配置页「脑子（模型）」卡片的「唤醒链路」一行（选完要重启适配器），也可以手改 config.json；启用、换供应商与排查见 [fish-adapter/README.md](fish-adapter/README.md) 的「唤醒链路直连」。换供应商要连密钥一起换（配置里只有一把）
 - **学习/日记任务仍锁定 ZCode**：QQ 协议层可平替（LLOneBot / Lagrange，适配器零改动）；唤醒直连之后，只剩学习与日记任务跑在 ZCode 会话里（要读写文件，guard 边界也在这个生态里）——这两条目前没有平替方案，ZCode 层仍是它们的承重墙。把它们也改成直连的方案已经调查完，列为后续调整项目，见 [docs/学习与日记直连计划.md](docs/学习与日记直连计划.md)
-- 订阅型模型（Start Plan 等 `account:` 前缀）在无头会话不可用（ZCode 产品边界），控制台下拉置灰留位——官方开放后自动可用；直连走的是智谱按量 API key，本来就不涉及订阅额度
+- 订阅型模型（Start Plan 等 `account:` 前缀）在无头会话不可用（ZCode 产品边界），控制台下拉置灰留位——官方开放后自动可用；直连走的是所选供应商的按量 API key，本来就不涉及订阅额度
 
 ## 诚实声明
 

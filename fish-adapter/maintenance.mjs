@@ -6,7 +6,7 @@
 //       node maintenance.mjs --prune-after 30 --apply （本次用 30 分钟窗口；默认读 config.maintenance.pruneAfterMin）
 // 清理策略：
 //   1. tasks 表软删（deleted=1）超过 40 分钟的鱼缸会话条目（S3.4：会话寿命分钟级，
-//      1 小时→40 分钟；patrol 的 wake 会话不是 automation，按 fishpond 工作区识别。唤醒直连智谱后
+//      1 小时→40 分钟；patrol 的 wake 会话不是 automation，按 fishpond 工作区识别。唤醒直连后
 //      （glmDirect.enabled=true，2026-12-12）wake 不再产生 ZCode 会话，这条识别只剩回退链路会命中；
 //      学习/日记任务的会话同样在 fishpond 工作区，照常清理）；
 //      排除最近 10 分钟有活动（updated_at）的会话——正在用的（比如人工开着鱼缸查）不动；

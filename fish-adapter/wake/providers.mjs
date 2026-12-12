@@ -1,0 +1,62 @@
+// 直连供应商档案（2026-12-12）：唤醒链路直连时"这一家长什么样"——接口地址、思考参数怎么传、有哪些档位、
+// 模型清单、收哪些图片格式。direct.mjs 按档案拼请求，控制台按档案渲染配置页并在落盘前实测；两边读同一份，
+// 不各写一套。
+// 范围：OpenAI 兼容的 chat/completions（Bearer 认证、SSE 流式）。协议不同的供应商不在此列，要另写客户端。
+// 纪律：档案只写"文档上有依据"的事实，出处写在各条注释里；没查证的不要写成事实。价格只用来在界面上
+// 提醒量级，以官网为准。每换一家、每加一个字段，先读那家的接口文档，再用控制台的实测验一遍。
+export const DIRECT_PROVIDERS = {
+  zhipu: {
+    id: 'zhipu', label: '智谱',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    // GLM-5.3 系列的写法（官方接口页）：思考始终开启；reasoning_effort 只认 low / high / max，别的值拒绝
+    thinking: { type: 'enabled' }, effortParam: 'reasoning_effort', efforts: ['low', 'high', 'max'], effortDefault: 'low',
+    imageMimes: ['image/jpeg', 'image/png'], // 官方接口页列出的格式；gif / webp 不内联
+    dearNote: '输入价约为 Flash 档的 10 倍',
+    // 按量刊例价（元/百万 token，输入 / 输出）：GLM-5.3-Flash 0.8 / 2.8（缓存命中 0.23）；GLM-5.3 与 GLM-5.4 约 8 / 28
+    models: [
+      { id: 'GLM-5.3-Flash', tier: 'Flash 档', note: '最便宜：输入约 0.8 元/百万 token；官方说明可原生看图', efforts: ['low', 'high', 'max'] },
+      { id: 'GLM-5.3', tier: '标准档', note: '输入约 8 元/百万 token，是 Flash 档的 10 倍', efforts: ['low', 'high', 'max'] },
+      // 5.4 的档位按 5.3 同系列推定，没单独查证——选了不支持的档位会被保存前的实测拦下
+      { id: 'GLM-5.4', tier: '标准档', note: '最新旗舰，价同 GLM-5.3：输入约 8 元/百万 token，是 Flash 档的 10 倍', efforts: ['low', 'high', 'max'] },
+    ],
+  },
+  deepseek: {
+    id: 'deepseek', label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com',
+    // 与智谱同形的写法（官方"思考模式"与接口页）：thinking.type = enabled / disabled；reasoning_effort 取
+    // low / high / max（minimal→low、medium / xhigh→high）。注意它默认开思考、默认档位 high——显式传档位才有意义
+    thinking: { type: 'enabled' }, effortParam: 'reasoning_effort', efforts: ['low', 'high', 'max'], effortDefault: 'low',
+    // 流式时带用量（官方接口页：须与 stream:true 一起用）。智谱那边的参数名不同，所以按档案带，不写死在客户端里
+    streamOptions: { include_usage: true },
+    imageMimes: ['image/jpeg', 'image/png', 'image/gif', 'image/webp'], // 官方接口页列出的格式；只有 deepseek-flash 收图
+    dearNote: '价格高于 Flash 档（以官网为准）',
+    // 官方"列出模型"接口的示例响应：两个模型，档位都是 low / high / max；flash 支持图片输入，v4-pro 仅文本
+    models: [
+      { id: 'deepseek-flash', tier: 'Flash 档', note: '官方说明支持看图；这家默认档位是 high，这里显式用你选的档位', efforts: ['low', 'high', 'max'] },
+      { id: 'deepseek-v4-pro', tier: '旗舰', note: '仅文本，不看图', efforts: ['low', 'high', 'max'] },
+    ],
+  },
+  custom: {
+    id: 'custom', label: '自定义（OpenAI 兼容）',
+    // 什么都不知道的端点：只发 OpenAI 标准里最稳的部分（model / stream / messages）。思考开关与档位各家写法
+    // 不同，传错有的直接拒绝——所以不传，跟随服务端默认。模型名手填；能不能"拉取模型列表"取决于对方
+    baseUrl: '',
+    thinking: null, effortParam: null, efforts: [], effortDefault: '',
+    imageMimes: ['image/jpeg', 'image/png'],
+    models: [],
+  },
+};
+
+// 这份配置对应哪个档案。没写 provider = 智谱（老配置的缺省）；写了不认识的按自定义处理——不猜是哪一家
+export function directProviderOf(cfg) {
+  const id = String(cfg?.glmDirect?.provider ?? 'zhipu');
+  return DIRECT_PROVIDERS[id] ?? DIRECT_PROVIDERS.custom;
+}
+
+// 实际生效的接口地址：配置里写了就用配置的（保留"手改地址就能换端点"，比如走中转）；没写才用档案里的默认地址。
+// 页面上切换供应商时由控制台把地址一起写成新档案的默认（console/server.mjs），所以不存在地址残留成上一家的；
+// 手改配置换了 provider 记得连地址一起看一眼——适配器启动时地址与档案默认不一致会记一条告警
+export function directBaseUrlOf(cfg, P = directProviderOf(cfg)) {
+  const own = String(cfg?.glmDirect?.baseUrl ?? '').trim().replace(/\/+$/, '');
+  return own || P.baseUrl;
+}

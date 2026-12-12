@@ -1,7 +1,7 @@
 // fish-adapter 主入口：QQ(OneBot v11) ⇄ 秒回巡逻的桥
 // 启动：start.cmd（或 node adapter.mjs）
 // 链路：NapCat WS 事件 → inbound（过滤/解析/攒批）→ patrol flush → wakeSafe（零工具纯文本；传输层二选一：
-//       glmDirect.enabled=true 直连智谱接口 wake/direct.mjs，否则经 ZCode 会话 wake/app-server.mjs）
+//       glmDirect.enabled=true 直连所选供应商的接口 wake/direct.mjs，否则经 ZCode 会话 wake/app-server.mjs）
 //       → outbound（审计/限额/表情闸/分段）→ NapCat HTTP
 // webhook 老链路已切除（2026-11-28）：POST ZCode /api/bots/webhook 入站 + /zcode 出站回调
 // 整条退役——patrol 秒回是唯一链路，file 桥只留 inbox 留档与 outbox 轮询代码（回滚见 README）
@@ -28,6 +28,7 @@ const tokensMatch = (a, b) => {
 import { poolExtrasFor, sortByNewest } from './lib/imgpool.mjs';
 import { createAppServerClient, DENY_ALL } from './wake/app-server.mjs';
 import { createDirectClient } from './wake/direct.mjs';
+import { directBaseUrlOf, directProviderOf } from './wake/providers.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
 import { buildPrompt, buildTestPrompt, fishpondDir, TOOL_AUDIT_PROMPT, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
 import { noteNameOutcome } from './lib/name-tier.mjs';
@@ -55,7 +56,7 @@ function selfCheckModel() {
 
 const cfg = loadConfig();
 const PATROL = cfg.patrol?.enabled === true;
-// 唤醒链路的传输层（2026-12-12）：glmDirect.enabled=true → 直连智谱接口（wake/direct.mjs）；缺省/false →
+// 唤醒链路的传输层（2026-12-12）：glmDirect.enabled=true → 直连所选供应商的接口（wake/direct.mjs，供应商档案 wake/providers.mjs）；缺省/false →
 // 经 ZCode app-server（wake/app-server.mjs，原链路原样保留作回退）。启动时定死，改开关要重启适配器
 const DIRECT = PATROL && cfg.glmDirect?.enabled === true;
 
@@ -87,17 +88,27 @@ if (PATROL) {
   // 直连必填项 fail-closed：占位符/空值一律拒绝启动。只报字段名不报值——apiKey 不能进日志
   // （requireFilled 会把当前值打出来，所以这里不复用它）
   if (DIRECT) {
-    for (const name of ['apiKey', 'baseUrl', 'model']) {
+    const P = directProviderOf(cfg); // 供应商档案：地址有没有缺省、档位认哪些值，都看它
+    for (const name of ['apiKey', 'model']) {
       const v = cfg.glmDirect?.[name];
-      if (v == null || String(v).includes('<') || String(v).includes('>') || String(v) === '') {
+      if (v == null || String(v).includes('<') || String(v).includes('>') || v === '') {
         log('boot', `config.glmDirect.${name} 未填写（直连已启用：glmDirect.enabled=true）—— 拒绝启动（fail-closed）`);
         process.exit(1);
       }
     }
-    // 档位在启动时挡住：拼错不会报错、只会悄悄改人格输出的风格。5.3-Flash 官方只认 low/high/max
-    const effort = cfg.glmDirect.reasoningEffort ?? 'low';
-    if (!['low', 'high', 'max'].includes(effort)) {
-      log('boot', `config.glmDirect.reasoningEffort 取值非法（只认 low / high / max）—— 拒绝启动（fail-closed）`);
+    // 接口地址：预置供应商有档案默认地址，文件里可以不写；自定义供应商必须自己填
+    const baseUrl = directBaseUrlOf(cfg, P);
+    if (!baseUrl || /[<>]/.test(baseUrl) || /\s/.test(baseUrl)) {
+      log('boot', `config.glmDirect.baseUrl 未填写或不是地址（供应商「${P.label}」${P.baseUrl ? '有默认地址' : '没有默认地址'}）—— 拒绝启动（fail-closed）`);
+      process.exit(1);
+    }
+    if (P.baseUrl && baseUrl !== P.baseUrl) {
+      log('boot', `警告: 直连供应商是「${P.label}」，但 glmDirect.baseUrl 不是它的默认地址——走中转是有意为之就没问题；手改过 provider 忘了改地址的话，请核对`);
+    }
+    // 档位在启动时挡住：拼错不会报错、只会悄悄改人格输出的风格。合法取值按供应商档案；自定义供应商不传档位，不校验
+    const effort = cfg.glmDirect.reasoningEffort ?? P.effortDefault;
+    if (P.effortParam && !P.efforts.includes(effort)) {
+      log('boot', `config.glmDirect.reasoningEffort 取值非法（${P.label} 只认 ${P.efforts.join(' / ')}）—— 拒绝启动（fail-closed）`);
       process.exit(1);
     }
   } else if (!cfg.patrol?.cliPath) {
@@ -173,12 +184,17 @@ if (PATROL) {
     // 上游此刻通不通、回的是不是配置的模型、usage 形态对不对。**失败只告警不闭嘴**——这里没有
     // 安全语义，业务调用失败由 safe 层的按群熔断接管；探针的价值是让"她不说话了"在控制台看得见原因
     const probeModel = String(cfg.glmDirect.model);
+    const probeProvider = directProviderOf(cfg);
     async function directProbe() {
       try {
         const r = await wakeClient.wakeOnce(DIRECT_PROBE_PROMPT, { timeoutMs: 30_000 });
         logProbeUsage(r.usage);
         const inTok = r.usage?.inputTokens ?? 0;
-        const modelOk = !r.model || String(r.model).toLowerCase().includes(probeModel.toLowerCase());
+        // 回的模型名要和配置对得上：任一方向包含即可（配置 gpt-5、回 gpt-5-2025-08-07 也算对）。自定义供应商
+        // 常见"模型名映射"（请求一个别名、回另一个名字），对它不比模型名
+        const a = String(r.model ?? '').toLowerCase();
+        const b = probeModel.toLowerCase();
+        const modelOk = probeProvider.id === 'custom' || !r.model || a.includes(b) || b.includes(a);
         const ok = String(r.content ?? '').trim().length > 0 && inTok > 0 && modelOk;
         if (ok) {
           directState = { ok: true, lastOkAt: Date.now(), lastError: null, lastInputTokens: inTok, fails: 0 };
@@ -346,9 +362,10 @@ const server = createServer((req, res) => {
             napcatConnected: onebot.connected, // WS 已连上 NapCat = 鱼真正在线（控制台"鱼已上线"判定）
             peers: patrolPeers ? patrolPeers.size() : 0,
             buffers: patrolPeers ? patrolPeers.pending() : [],
-            // 传输层标识（2026-12-12）：direct=直连智谱 / app-server=经 ZCode。判断直连是否真生效看它，
-            // 别只看配置文件（假部署教训：自洽 ≠ 生效）；direct 为探针结果
+            // 传输层标识（2026-12-12）：direct=直连 / app-server=经 ZCode。判断直连是否真生效看它，
+            // 别只看配置文件（假部署教训：自洽 ≠ 生效）；direct 为探针结果；provider = 直连的是哪家供应商
             transport: DIRECT ? 'direct' : 'app-server',
+            provider: DIRECT ? directProviderOf(cfg).id : null,
             direct: DIRECT ? { ...directState } : null,
             appServerAlive: DIRECT ? null : (wakeClient ? wakeClient.isAlive() : null),
             selfCheckModel: DIRECT ? null : selfCheckModel(), // 自检模型只属于工具面自检，直连下无意义

@@ -392,8 +392,13 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .frow .seg label:focus-within{outline:1px solid var(--aqua);outline-offset:-1px}
 .frow .t-now{font-size:11px;color:var(--dim)}
 .frow.dirty .seg{border-color:rgba(102,198,255,.6)}
-/* 直连的聊天模型行：第一格是"智谱直连"静态占位（直连不选供应商），与其它三件套行对齐 */
+/* 直连的聊天模型行：第一格是供应商名静态占位（供应商在上一行选），与其它三件套行对齐；自定义供应商时
+   档位格也是静态的（"跟随服务端默认"） */
 .frow .trio .static{height:28px;display:flex;align-items:center;padding:0 10px;border:1px dashed var(--line-2);border-radius:6px;color:var(--mute);font-size:11.5px;white-space:nowrap}
+/* 直连供应商行（2026-12-12 多供应商）：下拉 + 「拉取模型列表」并排 */
+.frow .provrow{display:flex;align-items:center;gap:8px}
+.frow .provrow select{flex:1;width:0;min-width:0}
+.frow .btn.sm{height:26px;padding:0 10px;font-size:11px;white-space:nowrap}
 
 /* 日记列表限高滚动：页面长度与日记数量无关（与阅读区 .diary-body 同高） */
 #diary-list{max-height:420px;overflow-y:auto}

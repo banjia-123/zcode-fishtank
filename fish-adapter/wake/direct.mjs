@@ -1,4 +1,4 @@
-// wake 直连客户端（2026-12-12）：绕开 ZCode app-server，直接调智谱 OpenAI 兼容接口
+// wake 直连客户端（2026-12-12）：绕开 ZCode app-server，直接调所选供应商的 OpenAI 兼容接口
 // 动机（方案文档 direct-glm-plan.md）：经 ZCode 时每次唤醒前面被拼一套 agent harness（自检探针实测
 // 1581→2898 token，一个月涨 83%，且不随我们的代码变）；唤醒是零工具纯文本，这套头纯属白付。
 // 更重的是可用性：ZCode 每次升级都可能新增工具（漏禁靠自检兜底）或改协议——半个月里四次让她闭嘴。
@@ -10,20 +10,25 @@
 // 不重试：与 app-server 客户端一致（超时/失败批次由 safe 层直接丢弃，按群熔断兜底）；重试会造成
 //   "一次唤醒多次计费"的口径差异，等观察期数据说话。
 // key 纪律：apiKey 只进请求头，不进任何日志与错误消息（对外错误统一过 redact）。
+// 供应商（2026-12-12）：不只智谱。请求里的思考开关、档位参数、流式选项、图片格式都按供应商档案拼
+//   （wake/providers.mjs）；接口形态限定 OpenAI 兼容的 chat/completions。智谱是缺省档案，请求体与只有智谱时
+//   逐字段相同（test-direct 锁着键集合）。
 import { readFileSync, statSync } from 'node:fs';
 import { log } from '../lib/util.mjs';
+import { directBaseUrlOf, directProviderOf } from './providers.mjs';
 
 export const DEFAULT_BASE_URL = 'https://open.bigmodel.cn/api/paas/v4';
-// 官方接口页列出的图片格式（jpg / jpeg / png）与单张上限 5M——这里留余量取 4M；gif/webp 先不内联
-const SUPPORTED_IMAGE = new Set(['image/jpeg', 'image/png']);
+// 单张图片上限：官方接口页写 5M——这里留余量取 4M
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
 export function createDirectClient(cfg) {
   const D = cfg.glmDirect ?? {};
-  const baseUrl = String(D.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const P = directProviderOf(cfg); // 供应商档案：地址、思考参数、档位、图片格式都从它来
+  const baseUrl = directBaseUrlOf(cfg, P);
   const apiKey = String(D.apiKey ?? '');
   const model = String(D.model ?? '');
-  const effort = String(D.reasoningEffort || 'low');
+  const effort = String(D.reasoningEffort || P.effortDefault || ''); // 自定义供应商没有缺省档位 = 不传
+  const imageMimes = new Set(P.imageMimes ?? ['image/jpeg', 'image/png']);
 
   let inFlight = 0;
   let stopped = false;
@@ -45,13 +50,14 @@ export function createDirectClient(cfg) {
       inputTokens: input,
       outputTokens: output,
       totalTokens: Number(u.total_tokens) || input + output,
-      cacheReadTokens: Number(u.prompt_tokens_details?.cached_tokens) || 0,
+      cacheReadTokens: Number(u.prompt_tokens_details?.cached_tokens) || Number(u.prompt_cache_hit_tokens) || 0, // 后者是 DeepSeek 等家的字段名
       reasoningTokens: Number(u.completion_tokens_details?.reasoning_tokens) || 0,
     };
   }
 
   // 附件：{kind:'image', localPath, filename, mimeType} → data URL 内容块。不支持的格式/过大/读不到的跳过
-  // 并留痕（这一轮她看不到这些图——prompt 里的 [图片: …] 标记仍在，观察期盯带图轮的表现）
+  // 并留痕（这一轮她看不到这些图——prompt 里的 [图片: …] 标记仍在，观察期盯带图轮的表现）。
+  // 收哪些格式看供应商档案：智谱 jpg / png，DeepSeek 另收 gif / webp
   function imageParts(attachments) {
     const parts = [];
     let skipped = 0;
@@ -59,7 +65,7 @@ export function createDirectClient(cfg) {
       const p = String(a?.localPath ?? a?.path ?? '');
       const mime = String(a?.mimeType ?? '').toLowerCase();
       if (!p) continue;
-      if (!SUPPORTED_IMAGE.has(mime)) { skipped++; continue; }
+      if (!imageMimes.has(mime)) { skipped++; continue; }
       try {
         if (statSync(p).size > MAX_IMAGE_BYTES) { skipped++; continue; }
         parts.push({ type: 'image_url', image_url: { url: `data:${mime};base64,${readFileSync(p).toString('base64')}` } });
@@ -70,18 +76,18 @@ export function createDirectClient(cfg) {
   }
 
   async function callOnce(prompt, attachments, signal) {
+    if (!baseUrl) throw new Error('direct-no-baseurl: 这家供应商还没有填接口地址（glmDirect.baseUrl）');
     const images = imageParts(attachments);
     const content = images.length ? [...images, { type: 'text', text: prompt }] : String(prompt ?? '');
+    // 请求体按供应商档案拼：思考开关、档位参数、流式选项都是"档案里有才带"。智谱档案下与改造前逐字段相同
+    const body = { model, stream: true, messages: [{ role: 'user', content }] };
+    if (P.thinking) body.thinking = P.thinking;
+    if (P.effortParam && effort) body[P.effortParam] = effort;
+    if (P.streamOptions) body.stream_options = P.streamOptions;
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model,
-        stream: true,
-        messages: [{ role: 'user', content }],
-        thinking: { type: 'enabled' },
-        reasoning_effort: effort,
-      }),
+      body: JSON.stringify(body),
       signal,
     });
     if (!res.ok) {
@@ -140,7 +146,7 @@ export function createDirectClient(cfg) {
       log('wake', `WARN direct: finish_reason=${stopReason}，正文 ${text.length} 字照常交付出站`);
     }
     if (!text.trim()) throw new Error('direct-empty: 模型没有输出任何内容');
-    return { content: text, thinking: thinking || null, stopReason, usage: mapUsage(usage), model: respModel };
+    return { content: text, thinking: thinking || null, stopReason, usage: mapUsage(usage), model: respModel, provider: P.id };
   }
 
   async function wakeOnce(prompt, opts = {}) {

@@ -2,7 +2,7 @@
 // 覆盖：A4 配置形状 fail-fast（坏 config 拒绝启动）/ boot 后 /health /stats 契约 /
 //       /outbound/test 鉴权闸。子进程跑真 adapter，无巡逻的最轻装配（不 spawn app-server），
 //       WS 指向无人端口（重连日志无碍 boot——顺带锁定了这个容错事实）。
-//       AD6 试聊台经 fake app-server；AD7 唤醒直连智谱（glmDirect.enabled + fake 智谱端点，2026-12-12）。
+//       AD6 试聊台经 fake app-server；AD7 唤醒直连（glmDirect.enabled + fake 智谱端点，2026-12-12）。
 // 跑法：node test-adapter.mjs，退出码 0 = 全过
 import { STATE_ROOT } from './test-setup.mjs';
 import { spawn } from 'node:child_process';
@@ -169,7 +169,7 @@ const spawnAdapter = (cfg) => {
   await sleep(200);
 }
 
-// —— AD7 直连智谱（2026-12-12）：glmDirect.enabled=true + fake 智谱端点（3297 端口实例）——
+// —— AD7 直连（2026-12-12，智谱档）：glmDirect.enabled=true + fake 智谱端点（3297 端口实例）——
 // 覆盖装配分支：传输层标识 / 试聊台走直连 / 探针通过且 usage 落隔离目录 / 日志不含 key /
 // 启动校验 fail-closed（占位符 key、缺模型、非法档位）/ 未启用直连时 cliPath 仍必填（老行为不变）
 {
@@ -241,6 +241,32 @@ const spawnAdapter = (cfg) => {
   {
     const { code, err } = await boot7({ glmDirect: { ...glm7, enabled: false } });
     ok(code !== 0 && code !== 'timeout' && /patrol\.cliPath/.test(err), 'AD7j 直连未启用时 cliPath 仍必填（老行为一行不变）', `exit=${code} ${err.slice(0, 120)}`);
+  }
+
+  // —— 多供应商（2026-12-12）：没写 provider 上报智谱；自定义档能启动并上报 custom，请求体只带最稳的三个字段
+  //（对接的是"拒绝陌生参数"的严格端点）；自定义档不校验档位；它没有默认地址，不填就拒绝启动 ——
+  ok(s0.patrol?.provider === 'zhipu', 'AD7k 配置里没写 provider → /stats 上报 zhipu（老配置的缺省）', JSON.stringify(s0.patrol).slice(0, 160));
+  const glm2 = await startFakeGlm({ rejectFields: ['thinking', 'reasoning_effort', 'stream_options'] });
+  writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...mkCfg(), listen: { port: PORT3 }, patrol: pat7, glmDirect: { ...glm7, baseUrl: glm2.baseUrl, provider: 'custom', model: 'any-model', reasoningEffort: 'whatever' } }, null, 1));
+  const p8 = spawn(process.execPath, [ADAPTER], { env: { ...process.env, FISH_ADAPTER_ROOT: STATE_ROOT, FISH_SELFCHECK_DELAY_MS: '500' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let s2 = null;
+  for (let i = 0; i < 30; i++) {
+    try { s2 = await (await fetch(`http://127.0.0.1:${PORT3}/stats`, { signal: AbortSignal.timeout(600) })).json(); if (s2?.patrol?.direct?.ok != null) break; } catch { /* 未起 */ }
+    await sleep(300);
+  }
+  ok(s2?.patrol?.transport === 'direct' && s2?.patrol?.provider === 'custom', 'AD7k 自定义档启动：/stats 上报 provider=custom', JSON.stringify(s2?.patrol).slice(0, 160));
+  ok(s2?.patrol?.direct?.ok === true && Object.keys(glm2.requests.at(-1)?.body ?? {}).sort().join(',') === 'messages,model,stream', 'AD7k 自定义档探针通过：请求体只有 model / stream / messages（严格端点没有拒绝）', `${JSON.stringify(s2?.patrol?.direct)} keys=${Object.keys(glm2.requests.at(-1)?.body ?? {}).join(',')}`);
+  p8.kill();
+  await sleep(200);
+  {
+    // 档位存的是随便写的值：自定义档不传档位，不影响启动（boot7 等不到退出 = 启动成功）
+    const { code, err: e2 } = await boot7({ glmDirect: { ...glm7, baseUrl: glm2.baseUrl, provider: 'custom', reasoningEffort: 'medium' } });
+    ok(code === 'timeout', 'AD7l 自定义档不校验档位（不传档位，存什么都不影响启动）', `exit=${code} ${e2.slice(0, 120)}`);
+  }
+  await glm2.close();
+  {
+    const { code, err: e2 } = await boot7({ glmDirect: { ...glm7, baseUrl: '', provider: 'custom' } });
+    ok(code !== 0 && code !== 'timeout' && /glmDirect\.baseUrl/.test(e2), 'AD7m 自定义档没有默认地址：不填 baseUrl → 拒绝启动并点名', `exit=${code} ${e2.slice(0, 120)}`);
   }
 }
 

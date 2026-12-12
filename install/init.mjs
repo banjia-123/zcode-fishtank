@@ -71,7 +71,9 @@ if (!existsSync(allowPath)) {
   // ④ 冒烟自检：逐项列 ✓/⚠，全部通过才算完
 console.log('\n—— 自检 ——');
 let warn = 0;
-const left = leftoverPlaceholders(cfg);
+// 直连没启用时，glmDirect 里密钥的占位符不影响启动（适配器只在启用直连时才查它）——不算残留，
+// 否则刚装完就报一条"启动会被拒绝"的假警告。要用直连时，在控制台配置页填密钥即可
+const left = leftoverPlaceholders(cfg).filter((l) => !(cfg.glmDirect?.enabled !== true && l.startsWith('glmDirect.')));
 if (left.length) { warn++; console.log(`  ⚠ config 里还有没填的占位符（启动会被 fail-closed 拒绝）：\n${left.map((l) => `      ${l}`).join('\n')}`); }
 else console.log('  ✓ config.json 无占位符残留');
 

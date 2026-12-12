@@ -16,12 +16,15 @@
 // requests 记录每个请求的 method/path/auth/解析后的 body，测试直接断言请求形态（无 tools、参数、图片块）
 // 可选参数（都默认关闭，老用例不受影响；控制台的 test-config-mask 用它测"换密钥 / 模型不存在"）：
 //   acceptKeys  允许的 key 数组，默认只认 FAKE_KEY
-//   models      模型名单；给了之后 model 不在名单里的请求回 400（智谱的"模型不存在"）
+//   models      模型名单；给了之后 model 不在名单里的请求回 400（智谱的"模型不存在"）；同时 GET …/models 按它列出
+//   rejectFields  请求体里出现这些字段就回 400——模拟"拒绝陌生参数"的严格供应商（自定义档案必须不带它们）
+//   usageStyle  'deepseek' = 用量按 DeepSeek 的字段名给（缓存命中另有字段、没有 details），测映射的兼容
 import { createServer } from 'node:http';
 
 export const FAKE_KEY = 'fake-glm-key-0123456789abcdef';
 export const FAKE_MODEL = 'GLM-5.3-Flash';
 const USAGE = { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19, prompt_tokens_details: { cached_tokens: 4 }, completion_tokens_details: { reasoning_tokens: 3 } };
+const USAGE_DS = { prompt_tokens: 12, completion_tokens: 7, total_tokens: 19, prompt_cache_hit_tokens: 4, prompt_cache_miss_tokens: 8 };
 
 const frame = (obj) => `data: ${JSON.stringify(obj)}\n\n`;
 const json = (res, status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
@@ -38,15 +41,19 @@ function normal(text, { usage = true, finish = 'stop' } = {}) {
   out.push('data: [DONE]\n\n');
   return out;
 }
-function sse(res, chunks) {
+function sse(res, chunks, usageObj) {
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-  for (const c of chunks) res.write(c);
+  // usageObj：把标准用量替换成另一种字段名的（整段一次写出——解析方按行缓冲，分不分块结果相同）
+  res.write(usageObj ? chunks.join('').split(JSON.stringify(USAGE)).join(JSON.stringify(usageObj)) : chunks.join(''));
   res.end();
 }
 
 export function startFakeGlm(opts = {}) {
   const acceptKeys = opts.acceptKeys ?? [FAKE_KEY];
   const models = opts.models ?? null;
+  const rejectFields = opts.rejectFields ?? [];
+  const usageObj = opts.usageStyle === 'deepseek' ? USAGE_DS : null;
+  const send = (res, chunks) => sse(res, chunks, usageObj);
   const requests = [];
   const server = createServer((req, res) => {
     let raw = '';
@@ -57,12 +64,18 @@ export function startFakeGlm(opts = {}) {
       try { body = JSON.parse(raw || '{}'); } catch { /* 坏体按空处理 */ }
       requests.push({ method: req.method, path: req.url, auth: req.headers.authorization ?? null, body });
       if (!acceptKeys.some((k) => req.headers.authorization === `Bearer ${k}`)) { json(res, 401, { error: { code: '1000', message: '令牌无效' } }); return; }
+      // 列出模型（OpenAI 兼容端点大多有；DeepSeek 的响应带每个模型支持的档位）
+      if (req.method === 'GET' && /\/models$/.test(String(req.url))) {
+        return json(res, 200, { object: 'list', data: (models ?? [FAKE_MODEL]).map((id) => ({ id, object: 'model', owned_by: 'fake', effort: { supported_levels: ['low', 'high', 'max'] } })) });
+      }
+      const bad = rejectFields.find((f) => Object.prototype.hasOwnProperty.call(body, f));
+      if (bad) return json(res, 400, { error: { code: 'invalid_request_error', message: `Unrecognized request argument supplied: ${bad}` } });
       if (models && !models.includes(String(body?.model ?? ''))) return json(res, 400, { error: { code: '1211', message: '模型不存在，或您没有开通该模型' } });
       const scene = /FAKE:([A-Z0-9]+)/.exec(pick(body))?.[1] ?? 'OK';
       switch (scene) {
-        case 'OK': return sse(res, normal('好的'));
-        case 'SILENT': return sse(res, normal('[SILENT]'));
-        case 'NOUSAGE': return sse(res, normal('好的', { usage: false }));
+        case 'OK': return send(res, normal('好的'));
+        case 'SILENT': return send(res, normal('[SILENT]'));
+        case 'NOUSAGE': return send(res, normal('好的', { usage: false }));
         case 'FRAG': {
           const buf = Buffer.from(normal('中文回复跨块').join(''));
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -73,9 +86,9 @@ export function startFakeGlm(opts = {}) {
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
           res.write(frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: { content: '半' } }] }));
           return res.end();
-        case 'LEN': return sse(res, normal('被截断的半句', { finish: 'length' }));
-        case 'SENSITIVE': return sse(res, normal('', { finish: 'sensitive' }));
-        case 'EMPTY': return sse(res, normal(''));
+        case 'LEN': return send(res, normal('被截断的半句', { finish: 'length' }));
+        case 'SENSITIVE': return send(res, normal('', { finish: 'sensitive' }));
+        case 'EMPTY': return send(res, normal(''));
         case 'ERRFRAME':
           res.writeHead(200, { 'Content-Type': 'text/event-stream' });
           res.write(frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: { content: '开' } }] }));

@@ -69,13 +69,13 @@ ZCode（automation 定时驱动"鱼" + guard 管住"鱼的手"）
 两个千行单文件是刻意为之（零依赖、部署即跑），区块注释完整，按图索骥：
 
 - **`fish-adapter/adapter.mjs`**：`启动自检`（fail-closed 占位符校验；直连启用时校验 glmDirect 必填项）→ `组件装配`（inbound/outbound/peers/watch 客户端 + 按 `glmDirect.enabled` 选唤醒的传输层）→ `探针`（直连=健康探针；回退链路=工具面自检，双跑交叉确认）→ `flush 出口`（攒批 → buildPrompt → wakeSafe → 出站，含图片附件提取）→ `patrol 出口`（唤醒结果分流：silent/error/sent）→ `/stats` `/outbound` `/shutdown` 控制端点
-- **`fish-adapter/wake/`**：`direct.mjs`（直连智谱接口的客户端，2026-12-12，`glmDirect.enabled=true` 时用；请求不带 tools）+ `app-server.mjs`（回退链路的协议客户端：session/create→send→事件收流，DENY_ALL 名单在此）+ `safe.mjs`（护栏：并发闸/熔断/静默时段/双额度，本地日界；两种传输层共用）+ `prompt.mjs`（prompt 合成：人格内嵌 + 表情索引摘要 + 输出规则）
+- **`fish-adapter/wake/`**：`direct.mjs`（直连所选供应商接口的客户端，2026-12-12，`glmDirect.enabled=true` 时用；请求不带 tools；预置智谱 / DeepSeek，另有自定义 OpenAI 兼容入口，档案在 `providers.mjs`）+ `app-server.mjs`（回退链路的协议客户端：session/create→send→事件收流，DENY_ALL 名单在此）+ `safe.mjs`（护栏：并发闸/熔断/静默时段/双额度，本地日界；两种传输层共用）+ `prompt.mjs`（prompt 合成：人格内嵌 + 表情索引摘要 + 输出规则）
 - **`fish-adapter/lib/`**：`inbound`（解析/图片下载/卡片）`outbound`（审计/限额/表情解析/分段）`peer`（攒批缓冲）`bridge`（文件桥+滚动清理）`rotate`（日志轮转）`sticky`（便签）`name-tier`（名字三档）`ops-log`（流水）
 - **`console/server.mjs`**：限流令牌桶 → 各 `/api/*` 端点按页分组（overview/wakes/review/memory/tasks/diary/emoji/config/actions）→ 静态白名单三文件 → 两段式配置应用（备份轮换；字段白名单含唤醒链路开关与直连的模型/档位，应用前校验"改完之后适配器还能启动"）；前端 `app.js` 同页分组
 
 ### 2.6 依赖边界（承重墙声明）
 
-QQ 协议层可平替（LLOneBot / Lagrange，OneBot 11 适配器零改动）。大脑层分两块（2026-12-12 起）：**唤醒可以直连智谱**（`glmDirect.enabled=true`，不经过 ZCode）或走 ZCode 会话（缺省，回退链路）；**学习/日记任务仍锁定 ZCode**——它们的会话引擎、guard 边界、限额审计全在 ZCode 生态里，无平替方案。评估本方案前先确认接受后一个依赖。
+QQ 协议层可平替（LLOneBot / Lagrange，OneBot 11 适配器零改动）。大脑层分两块（2026-12-12 起）：**唤醒可以直连供应商接口**（预置智谱、DeepSeek，另有"自定义 OpenAI 兼容"入口；`glmDirect.enabled=true`，不经过 ZCode）或走 ZCode 会话（缺省，回退链路）；**学习/日记任务仍锁定 ZCode**——它们的会话引擎、guard 边界、限额审计全在 ZCode 生态里，无平替方案。评估本方案前先确认接受后一个依赖。
 
 ---
 
@@ -303,7 +303,7 @@ persona.md 必备要素（实测有效结构）：
 | 31 | 秒回链路上线后她 600 条发言 0 表情、看图全靠敷衍 | 表情/看图的**能力指引**只写在信箱任务书里，切链路时随任务删除一起丢失——跨链路迁移要逐项核对 prompt 能力清单（能力指引≠任务配置，属于运行时技能，须迁入新链路 prompt；零工具形态还需把索引摘要由适配器代读嵌入） |
 | 33 | ZCode 自动更新 0.17.1→0.18.0 后无头 app-server 启动即崩（code=1 循环）：找不到 CLI ZCode Built-in Provider Config | 新版查找路径从 <resources>/glm/provider/ 变化——用官方环境变量 **ZCODE_BUILTIN_PROVIDER_CONFIG_FILE** 显式指向实际配置（<resources>/config/provider/zcode-builtin.json，从 cliPath 推导），spawn 时注入 env；巡逻与任务两条 spawn 链都要加 |
 | 34 | automation 会话"复用"省钱是歧路：对话历史每轮累积，每轮 6~7 次请求里按缓存命中价反复重付，攒到 5 万 tok 时单轮反贵 54% | 每轮新会话，稳定内容放固定前缀吃缓存（巡逻 prompt 即此设计）；"止损"靠频繁 compact 反而更贵——compact 本身一次全量大 miss 且时机不可控，不要走这条路 |
-| 35 | 经 ZCode 唤醒时每次白付一套 agent harness：自检探针实测 1581→2898 token（一个月 +83%，不随本包代码变），占每次输入约四成；且半个月里 ZCode 升级四次让她全群闭嘴或断链（新增工具漏禁→自检熔断、自检把幻觉名当真工具、升级后子进程启动即崩） | 唤醒改直连智谱（`glmDirect`，2026-12-12）：请求不带 tools，物理无工具面。缓存救不了（逐字节相同的探针连发 29 次零命中，别再试"加大前缀换命中"）；省钱也不是全部理由，主因是把聊天主链路从"每次升级都要人工救火"里解出来。详见 fish-adapter/README「唤醒链路直连智谱」 |
+| 35 | 经 ZCode 唤醒时每次白付一套 agent harness：自检探针实测 1581→2898 token（一个月 +83%，不随本包代码变），占每次输入约四成；且半个月里 ZCode 升级四次让她全群闭嘴或断链（新增工具漏禁→自检熔断、自检把幻觉名当真工具、升级后子进程启动即崩） | 唤醒改直连（`glmDirect`，2026-12-12，可换供应商）：请求不带 tools，物理无工具面。缓存救不了（逐字节相同的探针连发 29 次零命中，别再试"加大前缀换命中"）；省钱也不是全部理由，主因是把聊天主链路从"每次升级都要人工救火"里解出来。详见 fish-adapter/README「唤醒链路直连」 |
 
 ### 5.1 开发与测试环境纪律（复现前必读）
 

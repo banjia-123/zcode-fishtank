@@ -3,13 +3,16 @@
 // 否则密钥明文进响应体（2026-11-29 审计中危⑥的同类问题；glmDirect.apiKey 随唤醒直连加入）。
 // 断言按通用规则：凡是字段名含 token/key/secret 的字符串值，出现在响应里只能是掩码——
 // 下次新增密钥字段忘了打码会被这里抓住。
-// 同一个文件还锁唤醒链路切换的落盘规则（控制台配置页的「唤醒链路」与「直连密钥」）：
-//   · 开关、直连的模型与档位、密钥可以改；接口地址 baseUrl 不在白名单（403）
-//   · 应用后的配置必须是适配器能启动的——切到直连要先有 key，切回经 ZCode 要有 patrol.cliPath
-//   · 改了直连的密钥 / 模型 / 档位 / 开关，落盘前拿"应用后的"配置真调一次接口：应用后走直连的，不过就拒绝
+// 同一个文件还锁唤醒链路切换的落盘规则（控制台配置页的「唤醒链路」「直连供应商」「直连密钥」）：
+//   · 开关、直连供应商、接口地址、模型与档位、密钥可以改（2026-12-12 多供应商起地址进白名单，按规则校验）
+//   · 应用后的配置必须是适配器能启动的——切到直连要先有 key / 地址 / 模型，切回经 ZCode 要有 patrol.cliPath
+//   · 改了直连的任何字段（供应商 / 地址 / 密钥 / 模型 / 档位 / 开关），落盘前拿"应用后的"配置真调一次接口：
+//     应用后走直连的，不过就拒绝
+//   · 换预置供应商时地址自动落成它档案里的默认；按所选供应商的档案校验档位；「拉取模型列表」接口不回保密钥
 // 做法：临时包根里放假 config，起一份真的 server.mjs（只听 127.0.0.1:3201），直连地址指向测试进程里起的
-// 假端点（wake/fake-glm-server.mjs）——全程不出本机、不碰真密钥。3201 被占用（生产控制台在跑）时起不了
-// 隔离实例，退而对现有实例只做 GET 通用断言，并明确标出隔离用例没跑。
+// 假端点（wake/fake-glm-server.mjs）——全程不出本机、不碰真密钥；供应商档案副本里预置的默认地址也换成假端点，
+// 否则"切到 DeepSeek 不带地址"这一步会打到真实供应商。3201 被占用（生产控制台在跑）时起不了隔离实例，
+// 退而对现有实例只做 GET 通用断言，并明确标出隔离用例没跑。
 // 跑法：node test-config-mask.mjs，退出码 0 = 全过
 import { spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -67,9 +70,14 @@ if (!(await portFree())) {
   const CFG_FILE = join(root, 'fish-adapter', 'config.json');
   const S = { access: 'fake-access-token-AAAAAAAA1111', console: 'fake-console-token-BBBBBB2222' };
   const CLI = '/fake/zcode.cjs'; // 假路径：服务端只查有没有填，不去碰它
-  const KEY2 = 'second-fake-key-ABCDEFGHIJKLMNOPQRSTUVWXYZ1'; // 阶段 D 换密钥用
+  const KEY2 = 'second-fake-key-ABCDEFGHIJKLMNOPQRSTUVWXYZ1'; // 阶段 D / E 换密钥用
   const WRONG = 'wrong-key-0000000000000000000000'; // 阶段 D 填错的密钥
+  const DS_KEY = 'sk-fake-deepseek-0123456789abcdef0123456789'; // 阶段 E 的 DeepSeek 密钥（假值，长得像而已）
+  // 三个假端点：智谱风格的用量字段；DeepSeek 风格（用量字段名不同、模型名单不同）；"拒绝陌生参数"的严格端点
+  //（自定义档案必须只发 model / stream / messages）。密钥各自只认各自的——拿错家的密钥发过去就是 401
   const fake = await startFakeGlm({ acceptKeys: [FAKE_KEY, KEY2], models: ['GLM-5.3-Flash', 'GLM-5.3'] });
+  const fakeDS = await startFakeGlm({ acceptKeys: [DS_KEY], models: ['deepseek-flash', 'deepseek-v4-pro'], usageStyle: 'deepseek' });
+  const fakeStrict = await startFakeGlm({ acceptKeys: [FAKE_KEY], rejectFields: ['thinking', 'reasoning_effort', 'stream_options'] });
   const baseCfg = (over = {}) => ({
     botName: '测试鱼',
     onebot: { accessToken: S.access },
@@ -113,6 +121,12 @@ if (!(await portFree())) {
     copyFileSync(join(HERE, '..', 'fish-adapter', 'lib', 'placeholder.mjs'), join(root, 'fish-adapter', 'lib', 'placeholder.mjs'));
     copyFileSync(join(HERE, '..', 'fish-adapter', 'lib', 'util.mjs'), join(root, 'fish-adapter', 'lib', 'util.mjs'));
     copyFileSync(join(HERE, '..', 'fish-adapter', 'wake', 'direct.mjs'), join(root, 'fish-adapter', 'wake', 'direct.mjs'));
+    // 供应商档案副本：预置的默认地址换成测试进程里的假端点。"切到 DeepSeek 不带地址"时服务端会把地址落成
+    // 档案默认——不换的话这一步会拿着密钥打到真实供应商。替换是否生效由 CM16b 把关（没换掉就不往下跑）
+    const provSrc = readFileSync(join(HERE, '..', 'fish-adapter', 'wake', 'providers.mjs'), 'utf8')
+      .split("'https://open.bigmodel.cn/api/paas/v4'").join(JSON.stringify(fake.baseUrl))
+      .split("'https://api.deepseek.com'").join(JSON.stringify(fakeDS.baseUrl));
+    writeFileSync(join(root, 'fish-adapter', 'wake', 'providers.mjs'), provSrc, 'utf8');
 
     // ── 阶段 A：密钥与 cliPath 都齐，直连已启用 ──
     const data = await boot(baseCfg());
@@ -127,10 +141,13 @@ if (!(await portFree())) {
       ok(c.botName === '测试鱼' && c.glmDirect?.enabled === true && c.glmDirect?.model === 'GLM-5.3-Flash' && c.glmDirect?.baseUrl === fake.baseUrl, 'CM6 非密钥字段原样返回（直连开关、模型、地址）', JSON.stringify(c.glmDirect));
       ok(leakedSecrets(c).length === 0, 'CM7 通用规则：响应里没有未打码的 token/key/secret 值', `泄露字段：${leakedSecrets(c).join(', ') || '无'}`);
 
-      // 接口地址：字段不在白名单 → 403，且文件没被写（密钥已改为可填，见阶段 D）
-      for (const [name, field, val] of [['接口地址', 'glmDirect.baseUrl', 'https://attacker.invalid/v4']]) {
-        const r = await call('/config', 'PATCH', { patch: { [field]: val }, baseVersion: data.baseVersion });
-        ok(r.status === 403 && r.json.code === 'E_FORBIDDEN_POLICY', `CM8 通过控制台改直连${name} → 403（不在可编辑白名单）`, brief(r));
+      // 接口地址：进了白名单，但按规则校验——只认 https（本机地址可以 http）、不带账号密码 / 查询参数。
+      // 合法的地址能过校验，随后落盘前的实测会真的发往它（这里是本机一个没人听的端口 → 连不上 → 拒绝）
+      let r0 = await call('/config', 'PATCH', { patch: { 'glmDirect.baseUrl': 'http://127.0.0.1:1/v4' }, baseVersion: data.baseVersion });
+      ok(r0.status === 400 && r0.json.code === 'E_PROBE_FAILED', 'CM8 接口地址可改：合法地址过了校验，实测连不上 → 400，没有应用', brief(r0));
+      for (const [name, val] of [['非 https 的外机地址', 'http://attacker.invalid/v4'], ['不是地址', 'not a url']]) {
+        const r1 = await call('/config', 'PATCH', { patch: { 'glmDirect.baseUrl': val }, baseVersion: data.baseVersion });
+        ok(r1.status === 400 && r1.json.code === 'E_BAD_PARAM' && String(r1.json.message).includes('glmDirect.baseUrl'), `CM8 接口地址是${name} → 400，点名 glmDirect.baseUrl`, brief(r1));
       }
       const after = (await getConfig())?.config;
       ok(after.glmDirect?.enabled === true && after.glmDirect?.apiKey === MASK && after.glmDirect?.baseUrl === fake.baseUrl, 'CM9 被拒的写请求没有改动配置文件', JSON.stringify(after.glmDirect));
@@ -171,11 +188,18 @@ if (!(await portFree())) {
       if (name === '空串') {
         r = await call('/config', 'PATCH', { patch: { 'glmDirect.apiKey': '' }, baseVersion: d?.baseVersion });
         ok(r.status === 400 && r.json.code === 'E_BAD_PARAM' && String(r.json.message).includes('清空'), 'CM14 不允许用页面清空密钥 → 400', brief(r));
-        for (const [shape, bad] of [['太短', 'short'], ['含空格', 'has space in it 00000000000000000000'], ['占位符', '<智谱开放平台的APIKey>']]) {
+        for (const [shape, bad] of [['含空格', 'has space in it 00000000000000000000'], ['带尖括号的占位符', '<智谱开放平台的APIKey>']]) {
           r = await call('/config', 'PATCH', { patch: { 'glmDirect.apiKey': bad }, baseVersion: d?.baseVersion });
           ok(r.status === 400 && r.json.code === 'E_BAD_PARAM' && String(r.json.message).includes('格式') && !leak(JSON.stringify(r.json), bad), `CM14 ${shape}的密钥 → 400（格式不对），响应不回显它`, brief(r));
         }
-        ok(sent() === n0, 'CM14 以上被拒的几次一条实测都没发', `sent ${sent() - n0}`);
+        // 拉取模型列表：没有可用的密钥 → 400，一个请求都不发
+        const nL = fake.requests.length + fakeDS.requests.length;
+        r = await call('/config/models', 'POST', { provider: 'zhipu' });
+        ok(r.status === 400 && r.json.code === 'E_BAD_PARAM' && String(r.json.message).includes('密钥') && fake.requests.length + fakeDS.requests.length === nL, 'CM14 没有可用密钥时拉取模型列表 → 400，点名密钥，没向接口发请求', brief(r));
+        ok(sent() === nL, 'CM14 以上被拒的几次一条实测都没发', `sent ${sent() - n0}`);
+        // 各家密钥长相不同（中转站有很短的令牌）：短的只要没空白就放行到实测——真伪由那一关说了算
+        r = await call('/config', 'PATCH', { patch: { 'glmDirect.apiKey': 'k' }, baseVersion: d?.baseVersion });
+        ok(r.status === 200 && r.json.data?.probe?.ok === false && last()?.auth === 'Bearer k' && sent() === nL + 1, 'CM14 很短的密钥不被形态校验拦，交给实测判（应用后仍经 ZCode → 实测 401，只警告）', brief(r));
       }
       await stop();
     }
@@ -186,11 +210,22 @@ if (!(await portFree())) {
     ok(rC.status === 400 && rC.json.code === 'E_BAD_PARAM' && JSON.stringify(rC.json).includes('patrol.cliPath'), 'CM15 没有 patrol.cliPath 时切回经 ZCode → 400，点名 patrol.cliPath', brief(rC));
     rC = await call('/config', 'PATCH', { patch: { 'glmDirect.model': 'GLM-5.3' }, baseVersion: dC?.baseVersion });
     ok(rC.status === 200, 'CM15 没有 patrol.cliPath 时改直连的模型 → 200（直连不需要 cliPath）', brief(rC));
+    // 地址规则的后两条放在这个实例（它的写请求额度有富余）：带账号密码 / 带查询参数都在实测之前被拒
+    for (const [name, val] of [['带账号密码', 'https://u:p@x.invalid/v4'], ['带查询参数', 'https://x.invalid/v4?a=1']]) {
+      rC = await call('/config', 'PATCH', { patch: { 'glmDirect.baseUrl': val }, baseVersion: dC?.baseVersion });
+      ok(rC.status === 400 && rC.json.code === 'E_BAD_PARAM' && String(rC.json.message).includes('glmDirect.baseUrl'), `CM15 接口地址${name} → 400，点名 glmDirect.baseUrl`, brief(rC));
+    }
     await stop();
 
     // ── 阶段 D：页面上填密钥 + 落盘前实测 ──
     const dD = await boot(baseCfg());
-    ok(!!dD && Array.isArray(dD.glmModels) && dD.glmModels.some((m) => m.id === 'GLM-5.3-Flash' && Array.isArray(m.efforts) && m.efforts.includes('low')), 'CM16 /api/config 下发直连模型清单（含 GLM-5.3-Flash 与它支持的档位）', JSON.stringify(dD?.glmModels ?? null).slice(0, 150));
+    const PV = dD?.directProviders ?? {};
+    ok(['zhipu', 'deepseek', 'custom'].every((id) => PV[id]?.id === id && Array.isArray(PV[id]?.models)) && PV.zhipu?.models?.some((m) => m.id === 'GLM-5.3-Flash' && Array.isArray(m.efforts) && m.efforts.includes('low')), 'CM16 /api/config 下发供应商档案（智谱 / DeepSeek / 自定义，各带模型清单与档位）', JSON.stringify(Object.keys(PV)));
+    // 档案副本里的预置默认地址必须已被换成假端点——否则后面"切到 DeepSeek 不带地址"会打到真实供应商
+    if (!(String(PV.deepseek?.baseUrl ?? '').startsWith('http://127.0.0.1:') && String(PV.zhipu?.baseUrl ?? '').startsWith('http://127.0.0.1:'))) {
+      throw new Error(`CM16b 档案里的默认地址没有被替换成假端点，停止：zhipu=${PV.zhipu?.baseUrl} deepseek=${PV.deepseek?.baseUrl}`);
+    }
+    console.log('  ✓ CM16b 档案副本里的预置默认地址已换成假端点（后面的用例不会出本机）');
     // 不触直连字段的预览不发请求
     let n0 = sent();
     let r = await call('/config', 'PATCH', { patch: { botName: '测试鱼二号' }, baseVersion: dD.baseVersion });
@@ -229,9 +264,80 @@ if (!(await portFree())) {
     ok(ap2.status === 200 && disk2.glmDirect?.apiKey === KEY2 && disk2.glmDirect?.model === 'GLM-5.3-Flash' && disk2.glmDirect?.enabled === true, 'CM25 应用后：文件里是新密钥（明文，与手改等价），其余直连字段原样', JSON.stringify(disk2.glmDirect));
     ok(got2?.config?.glmDirect?.apiKey === MASK && !leak(JSON.stringify(got2), KEY2), 'CM25 应用后再读：密钥仍是掩码，新密钥没有出现在响应里');
     await stop();
+
+    // ── 阶段 E：换预置供应商（智谱 → DeepSeek）。不带地址时服务端把地址落成新档案的默认——不这么做，地址会
+    // 残留成上一家的，新密钥被发到旧供应商 ──
+    const dE = await boot(baseCfg());
+    const zN0 = fake.requests.length;
+    let rE = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'deepseek', 'glmDirect.apiKey': DS_KEY, 'glmDirect.model': 'deepseek-flash' }, baseVersion: dE.baseVersion });
+    const dE1 = rE.json.data?.diff ?? [];
+    ok(rE.status === 200 && dE1.some((x) => x.path === 'glmDirect.provider' && x.to === 'deepseek') && dE1.some((x) => x.path === 'glmDirect.baseUrl' && x.from === fake.baseUrl && x.to === fakeDS.baseUrl), 'CM30 只换供应商（不带地址）：地址自动落成 DeepSeek 档案的默认，diff 里看得见', brief(rE));
+    const Lds = fakeDS.requests[fakeDS.requests.length - 1];
+    ok(rE.json.data?.probe?.ok === true && rE.json.data?.provider === 'deepseek' && Lds?.auth === `Bearer ${DS_KEY}` && Lds?.body?.model === 'deepseek-flash', 'CM30 实测发往新地址、带新密钥与新模型并通过；预览返回 provider', JSON.stringify({ authOk: Lds?.auth === `Bearer ${DS_KEY}`, model: Lds?.body?.model }));
+    ok(Lds?.body?.thinking?.type === 'enabled' && Lds?.body?.reasoning_effort === 'low' && Lds?.body?.stream_options?.include_usage === true && Lds?.body?.tools === undefined, 'CM30 DeepSeek 档的请求体：思考开、档位、带 stream_options.include_usage（要用量）、不带工具', JSON.stringify(Object.keys(Lds?.body ?? {})));
+    ok(rE.json.data?.probe?.inputTokens === 12, 'CM30 DeepSeek 风格的用量字段名也映射成输入 token 数', JSON.stringify(rE.json.data?.probe));
+    ok(fake.requests.length === zN0 && !leak(JSON.stringify(rE.json), DS_KEY), 'CM30 智谱那边的端点一条都没收到；响应全文不含新密钥', `zhipu 端点收到 ${fake.requests.length - zN0} 条`);
+    ok((rE.json.data?.warnings ?? []).some((w) => String(w).includes('DeepSeek') && String(w).includes('重启')), 'CM30 提醒：供应商换成 DeepSeek、重启适配器后生效', JSON.stringify(rE.json.data?.warnings));
+    const apE = await call('/config/apply', 'POST', { applyToken: rE.json.data?.applyToken, patchHash: rE.json.data?.patchHash });
+    const diskE = JSON.parse(readFileSync(CFG_FILE, 'utf8'));
+    ok(apE.status === 200 && diskE.glmDirect?.provider === 'deepseek' && diskE.glmDirect?.baseUrl === fakeDS.baseUrl && diskE.glmDirect?.model === 'deepseek-flash' && diskE.glmDirect?.apiKey === DS_KEY && diskE.glmDirect?.enabled === true, 'CM31 应用后：文件里的供应商、地址、模型、密钥都是 DeepSeek 档的', JSON.stringify(diskE.glmDirect));
+    const gotE = await getConfig();
+    ok(gotE?.config?.glmDirect?.provider === 'deepseek' && gotE.config.glmDirect.apiKey === MASK && !leak(JSON.stringify(gotE), DS_KEY), 'CM32 应用后再读：供应商是 deepseek，密钥仍是掩码');
+    // 换回智谱但没换密钥：在发出之前就拒绝——配置里只有一把密钥，是上一家（DeepSeek）的，不能发给智谱。
+    // 一个请求都不发（被 401 拦下也已经晚了：密钥已经发过去了），文件不动
+    const zN1 = fake.requests.length;
+    const dsN1 = fakeDS.requests.length;
+    const fileE = readFileSync(CFG_FILE, 'utf8');
+    rE = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'zhipu', 'glmDirect.model': 'GLM-5.3' }, baseVersion: gotE.baseVersion });
+    ok(rE.status === 400 && rE.json.code === 'E_BAD_PARAM' && String(rE.json.message).includes('上一家') && String(rE.json.message).includes('glmDirect.apiKey'), 'CM33 换回智谱但没换密钥 → 400，点名"上一家保存的密钥不能发给新供应商"', brief(rE));
+    ok(fake.requests.length === zN1 && fakeDS.requests.length === dsN1 && readFileSync(CFG_FILE, 'utf8') === fileE, 'CM33 被拒的这一单没有把任何密钥发给任何一家，文件一个字节没动', `zhipu +${fake.requests.length - zN1} deepseek +${fakeDS.requests.length - dsN1}`);
+    await stop();
+
+    // ── 阶段 F：自定义（OpenAI 兼容）端点。对接的是"拒绝陌生参数"的严格端点：自定义档案只能发 OpenAI 标准里
+    // 最稳的 model / stream / messages，思考开关与档位各家写法不同，一概不传 ──
+    const dF = await boot(baseCfg({ glmDirect: { enabled: true, provider: 'custom', baseUrl: fakeStrict.baseUrl, apiKey: FAKE_KEY, model: 'whatever-model', reasoningEffort: 'low' } }));
+    ok(dF?.config?.glmDirect?.provider === 'custom', 'CM40 配置里写自定义供应商：接口原样返回 provider', JSON.stringify(dF?.config?.glmDirect));
+    const shape = () => { const b = fakeStrict.requests[fakeStrict.requests.length - 1]?.body ?? {}; return Object.keys(b).sort().join(','); };
+    let rF = await call('/config', 'PATCH', { patch: { 'glmDirect.model': 'another-model' }, baseVersion: dF.baseVersion });
+    ok(rF.status === 200 && shape() === 'messages,model,stream' && rF.json.data?.provider === 'custom' && rF.json.data?.probe?.ok === true, 'CM41 自定义档的实测请求只带 model / stream / messages（严格端点不拒绝），模型名随便填', `${brief(rF)} | 请求体键：${shape()}`);
+    rF = await call('/config', 'PATCH', { patch: { 'glmDirect.reasoningEffort': 'medium' }, baseVersion: dF.baseVersion });
+    ok(rF.status === 200 && shape() === 'messages,model,stream', 'CM42 自定义档不校验档位（medium 也放行——请求里根本不带它）', `${brief(rF)} | 请求体键：${shape()}`);
+    for (const [name, val] of [['带账号密码', 'https://u:p@x.invalid/v4'], ['带查询参数', 'https://x.invalid/v4?a=1'], ['空串', '']]) {
+      rF = await call('/config', 'PATCH', { patch: { 'glmDirect.baseUrl': val }, baseVersion: dF.baseVersion });
+      ok(rF.status === 400 && rF.json.code === 'E_BAD_PARAM' && String(rF.json.message).includes('glmDirect.baseUrl'), `CM43 自定义档的接口地址是${name} → 400，点名 glmDirect.baseUrl`, brief(rF));
+    }
+    rF = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'nope' }, baseVersion: dF.baseVersion });
+    ok(rF.status === 400 && rF.json.code === 'E_BAD_PARAM', 'CM44 供应商写了清单里没有的 → 400', brief(rF));
+    rF = await call('/config', 'PATCH', { patch: { 'glmDirect.baseUrl': `${fakeStrict.baseUrl}/` }, baseVersion: dF.baseVersion });
+    ok(rF.status === 200 && rF.json.data?.probe?.ok === true && /\/v4\/chat\/completions$/.test(fakeStrict.requests[fakeStrict.requests.length - 1]?.path ?? ''), 'CM45 本机的 http 地址放行（末尾多一个斜杠也能用）', brief(rF));
+    await stop();
+
+    // ── 阶段 G：拉取模型列表（配置页「拉取模型列表」按钮背后的接口）──
+    const dG = await boot(baseCfg());
+    let rG = await call('/config/models', 'POST', { provider: 'zhipu' });
+    const Lg = fake.requests[fake.requests.length - 1];
+    ok(rG.status === 200 && Array.isArray(rG.json.data?.models) && rG.json.data.models.includes('GLM-5.3-Flash') && Lg?.method === 'GET' && /\/models$/.test(Lg?.path ?? '') && Lg?.auth === `Bearer ${FAKE_KEY}`, 'CM50 拉取模型列表：用已保存的密钥向配置里的地址发 GET /models，返回模型名', brief(rG));
+    ok(!leak(JSON.stringify(rG.json), FAKE_KEY) && rG.json.data?.count === rG.json.data?.models?.length, 'CM50 响应不含密钥，count 与清单长度一致', JSON.stringify(rG.json.data));
+    rG = await call('/config/models', 'POST', { provider: 'zhipu', apiKey: WRONG });
+    ok(rG.status === 502 && rG.json.code === 'E_UPSTREAM' && String(rG.json.message).includes('401') && !leak(JSON.stringify(rG.json), WRONG), 'CM51 密钥不对 → 502，点名 401，不回显密钥', brief(rG));
+    const gN = fake.requests.length + fakeDS.requests.length + fakeStrict.requests.length;
+    rG = await call('/config/models', 'POST', { provider: 'custom', baseUrl: 'http://x.invalid/v4', apiKey: FAKE_KEY });
+    ok(rG.status === 400 && String(rG.json.message).includes('https') && rG.json.code === 'E_BAD_PARAM', 'CM52 地址不合规 → 400，一个请求都不发', brief(rG));
+    rG = await call('/config/models', 'POST', { provider: 'custom', baseUrl: 'http://127.0.0.1:1/v4', apiKey: FAKE_KEY });
+    ok(rG.status === 502 && String(rG.json.message).includes('连不上') && String(rG.json.message).includes('手填'), 'CM53 连不上的地址 → 502，提示可以手填模型名', brief(rG));
+    ok(fake.requests.length + fakeDS.requests.length + fakeStrict.requests.length === gN, 'CM52~53 以上被拒 / 失败的拉取没有把密钥发到任何一个假端点上');
+    const dsN = fakeDS.requests.length;
+    // 换了供应商、没带新密钥：已保存的是上一家的，不能拿来去问新供应商——在发出之前就拒绝
+    rG = await call('/config/models', 'POST', { provider: 'deepseek' });
+    ok(rG.status === 400 && rG.json.code === 'E_BAD_PARAM' && String(rG.json.message).includes('上一家') && fakeDS.requests.length === dsN && !leak(JSON.stringify(rG.json), FAKE_KEY), 'CM55 换了供应商却没填这家的密钥就拉取 → 400，没有把已保存的密钥发给新供应商', brief(rG));
+    rG = await call('/config/models', 'POST', { provider: 'deepseek', apiKey: DS_KEY });
+    ok(rG.status === 200 && rG.json.data?.models?.includes('deepseek-flash') && fakeDS.requests.length === dsN + 1 && fakeDS.requests[dsN]?.method === 'GET' && fakeDS.requests[dsN]?.auth === `Bearer ${DS_KEY}`, 'CM54 换一家拉取：地址用这家的档案默认，密钥用请求里新给的', brief(rG));
+    await stop();
   } finally {
     child?.kill();
     await fake.close().catch(() => {});
+    await fakeDS.close().catch(() => {});
+    await fakeStrict.close().catch(() => {});
     await sleep(200);
     rmSync(root, { recursive: true, force: true });
   }

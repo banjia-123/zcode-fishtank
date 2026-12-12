@@ -7,6 +7,7 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { createDirectClient } from './wake/direct.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
 import { startFakeGlm, FAKE_KEY, FAKE_MODEL } from './wake/fake-glm-server.mjs';
+import { DIRECT_PROVIDERS, directBaseUrlOf } from './wake/providers.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,6 +187,70 @@ const mk = (over = {}) => createDirectClient({ ...baseCfg, glmDirect: { ...baseC
   const r4 = await safe.wakeSafe('g:df', 'FAKE:OK', { batchId: 'df9', msgs: 1 });
   ok(r4.skipped === true && /circuit-open/.test(String(r4.reason)), 'D21d 连续 3 次上游 500 → 第 4 次被按群熔断拦下（熔断对直连同样生效）', JSON.stringify(r4).slice(0, 100));
   c.stop();
+}
+
+// —— D22~ 供应商档案（2026-12-12）：直连不只智谱。请求按档案拼；智谱是缺省档案，请求体与只有智谱时逐字段相同 ——
+{
+  // 两个端点：一个按 DeepSeek 的用量字段回话；一个"严格"——请求体里出现陌生参数就拒绝
+  const ds = await startFakeGlm({ models: [FAKE_MODEL, 'deepseek-flash', 'any-model'], usageStyle: 'deepseek' });
+  const strict = await startFakeGlm({ models: ['any-model', 'm'], rejectFields: ['thinking', 'reasoning_effort', 'stream_options'] });
+  const mkP = (s2, over) => createDirectClient({ ...baseCfg, glmDirect: { ...baseCfg.glmDirect, baseUrl: s2.baseUrl, ...over } });
+  const keys = (s2) => JSON.stringify(Object.keys(s2.requests.at(-1).body));
+
+  const c0 = mkP(ds, {});
+  const r0 = await c0.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  ok(keys(ds) === JSON.stringify(['model', 'stream', 'messages', 'thinking', 'reasoning_effort']), 'D22 缺省档案 = 智谱：请求体的键与只有智谱时逐字段相同（没有多带流式选项之类）', keys(ds));
+  ok(r0.provider === 'zhipu', 'D22b 返回值带供应商 id', String(r0.provider));
+  c0.stop();
+
+  const cd = mkP(ds, { provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: 'high' });
+  const rd = await cd.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  const bd = ds.requests.at(-1).body;
+  ok(rd.provider === 'deepseek' && bd.thinking?.type === 'enabled' && bd.reasoning_effort === 'high' && bd.stream_options?.include_usage === true && bd.model === 'deepseek-flash', 'D23 DeepSeek 档案：思考开启 + 档位取配置值 + 流式带用量', JSON.stringify(bd).slice(0, 170));
+  ok(rd.usage?.inputTokens === 12 && rd.usage?.cacheReadTokens === 4 && rd.usage?.outputTokens === 7, 'D23b DeepSeek 字段名的用量（prompt_cache_hit_tokens）也映射到缓存命中数', JSON.stringify(rd.usage));
+  cd.stop();
+  const cd2 = mkP(ds, { provider: 'deepseek', model: 'deepseek-flash', reasoningEffort: '' });
+  await cd2.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  ok(ds.requests.at(-1).body.reasoning_effort === 'low', 'D23c 没配档位 → 用档案的缺省档（这家官方默认是 high，显式传 low 才是便宜快档）', String(ds.requests.at(-1).body.reasoning_effort));
+  cd2.stop();
+
+  const cc = mkP(strict, { provider: 'custom', model: 'any-model', reasoningEffort: 'low' });
+  const rc = await cc.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  ok(rc.provider === 'custom' && rc.content === '好的' && keys(strict) === JSON.stringify(['model', 'stream', 'messages']), 'D24 自定义档案：只发模型 / 流式 / 消息三样（配置里残留的档位也不传），拒绝陌生参数的严格端点能过', `${rc.content} keys=${keys(strict)}`);
+  cc.stop();
+  const cu = mkP(strict, { provider: 'openai', model: 'any-model', reasoningEffort: 'low' });
+  const ru = await cu.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  ok(ru.provider === 'custom' && keys(strict) === JSON.stringify(['model', 'stream', 'messages']), 'D25 配了不认识的供应商 → 按自定义处理（不猜是哪一家）', String(ru.provider));
+  cu.stop();
+  // 对照：同一个严格端点，带智谱参数的请求会被拒——证明上面"能过"确实是因为自定义档案没带那些参数
+  const cz = mkP(strict, {});
+  const ez = await errOf(cz.wakeOnce('FAKE:OK', { timeoutMs: 8000 }));
+  ok(/direct-http-400/.test(ez) && /thinking/.test(ez), 'D24b 对照：带智谱参数的请求被严格端点拒绝', ez);
+
+  const cn = createDirectClient({ ...baseCfg, glmDirect: { enabled: true, provider: 'custom', apiKey: FAKE_KEY, model: 'm' } });
+  const en = await errOf(cn.wakeOnce('FAKE:OK', { timeoutMs: 8000 }));
+  ok(/direct-no-baseurl/.test(en), 'D26 自定义供应商没填接口地址 → 明确报错（不是含糊的网址解析失败）', en);
+  ok(directBaseUrlOf({ glmDirect: { provider: 'deepseek' } }) === DIRECT_PROVIDERS.deepseek.baseUrl, 'D27a 预置供应商没填地址 → 档案默认地址');
+  ok(directBaseUrlOf({ glmDirect: { provider: 'deepseek', baseUrl: 'https://relay.invalid/v4/' } }) === 'https://relay.invalid/v4', 'D27b 填了地址就用填的（走中转；去掉末尾斜杠）');
+  ok(directBaseUrlOf({ glmDirect: { provider: 'custom' } }) === '', 'D27c 自定义供应商没有默认地址');
+
+  // 图片格式按档案：DeepSeek 收 gif / webp，智谱只收 jpg / png
+  const dir = mkdtempSync(join(tmpdir(), 'direct-provider-img-'));
+  cleanOnExit(dir);
+  const gif = Buffer.from('GIF89a-provider-gif');
+  writeFileSync(join(dir, 'c.gif'), gif);
+  const gifAtt = [{ kind: 'image', localPath: join(dir, 'c.gif'), filename: 'c.gif', mimeType: 'image/gif' }];
+  const cg = mkP(ds, { provider: 'deepseek', model: 'deepseek-flash' });
+  await cg.wakeOnce('看图 FAKE:OK', { timeoutMs: 8000, attachments: gifAtt });
+  const parts = ds.requests.at(-1).body.messages[0].content;
+  ok(Array.isArray(parts) && parts[0]?.image_url?.url === `data:image/gif;base64,${gif.toString('base64')}`, 'D28 DeepSeek 档案：gif 附件被内联（官方接口页列了 GIF / WebP）', Array.isArray(parts) ? String(parts[0]?.type) : typeof parts);
+  cg.stop();
+  const cz2 = mkP(ds, {});
+  await cz2.wakeOnce('看图 FAKE:OK', { timeoutMs: 8000, attachments: gifAtt });
+  ok(typeof ds.requests.at(-1).body.messages[0].content === 'string', 'D28b 智谱档案：gif 仍不内联（与改造前一致，这一轮她看不到这张图）');
+  cz2.stop();
+  await ds.close();
+  await strict.close();
 }
 
 await srv.close();
