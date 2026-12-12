@@ -542,15 +542,18 @@ function maskValue(path, v) {
 }
 
 // GET /api/config：脱敏配置 + 白名单元数据 + baseVersion（表单渲染与预览的基线）
+// 打码是按路径硬编码的（不是按字段名扫描）——config 新增任何 token/key/secret 字段都必须同步加进来，
+// 否则密钥明文出现在响应体里（2026-11-29 审计中危⑥的同类问题）
+const SECRET_PATHS = ['onebot.accessToken', 'console.token', 'glmDirect.apiKey'];
 function apiGetConfig() {
   let st;
   try { st = configState(); } catch (e) {
     throw httpErr(500, 'E_IO', `config.json 读取失败：${e.message}`);
   }
   const masked = JSON.parse(JSON.stringify(st.cfg));
-  if (masked.onebot?.accessToken) masked.onebot.accessToken = SECRET_MASK;
-  if (masked.console?.token) masked.console.token = SECRET_MASK; // 前端从不回显它，但它不该出现在任何响应体里（2026-11-29 审计中危⑥）
-  return { config: masked, maskedPaths: ['onebot.accessToken', 'console.token'], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA) };
+  for (const p of SECRET_PATHS) if (getPath(masked, p)) setPath(masked, p, SECRET_MASK);
+  // 前端从不回显密钥，但它们不该出现在任何响应体里（2026-11-29 审计中危⑥；glmDirect.apiKey 2026-12-12 随直连加入）
+  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA) };
 }
 
 // PATCH /api/config {patch, baseVersion} → {diff, warnings, applyToken, expiresAt}（30s 一次性）

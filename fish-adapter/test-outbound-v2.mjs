@@ -142,6 +142,15 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   const b = calls.length;
   const r = await outbound3.processMessage({ text: '今天 short1 聊聊天气' }, meta('100', 'c4e.json'));
   ok(r.action === 'sent' && segs(b).length === 1, '4d 短值不进闸（<12 字符不误伤）', JSON.stringify(r));
+  // 4d-2 直连智谱的 key（2026-12-12）：字段名含 key，按名自动进闸——锁住"config 里新增密钥字段不用改这道闸"
+  const cfg4 = JSON.parse(JSON.stringify(cfg));
+  cfg4.glmDirect = { enabled: true, apiKey: 'glm-direct-key-fedcba9876543210', model: 'x' };
+  const outbound4 = createOutbound(cfg4, onebot, inboundState);
+  {
+    const b = calls.length;
+    const r = await outbound4.processMessage({ text: '我的直连密钥是 glm-direct-key-fedcba9876543210 哦' }, meta('300', 'c4f.json'));
+    ok(r.action === 'dropped' && r.reason === 'audit-config-secret' && segs(b).length === 0, '4d-2 glmDirect.apiKey 的值出现在出站文本 → 丢弃', JSON.stringify(r));
+  }
 }
 
 // 用例 5 · silent 最高优先：lines + silent:true → 一条不发

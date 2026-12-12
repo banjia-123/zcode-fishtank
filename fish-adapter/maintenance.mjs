@@ -1,4 +1,4 @@
-// 鱼缸维护脚本：清理 automation 轮询与 patrol 唤醒产生的旧会话条目与 run 历史
+// 鱼缸维护脚本：清理 automation 轮询、学习/日记任务与（回退链路下的）patrol 唤醒产生的旧会话条目与 run 历史
 // 用法：node maintenance.mjs                    （预览，不改任何数据）
 //       node maintenance.mjs --apply            （执行清理）
 //       node maintenance.mjs --db "路径" --apply （ZCode 数据目录非默认位置时指定）
@@ -6,7 +6,9 @@
 //       node maintenance.mjs --prune-after 30 --apply （本次用 30 分钟窗口；默认读 config.maintenance.pruneAfterMin）
 // 清理策略：
 //   1. tasks 表软删（deleted=1）超过 40 分钟的鱼缸会话条目（S3.4：会话寿命分钟级，
-//      1 小时→40 分钟；patrol 的 wake 会话不是 automation，按 fishpond 工作区识别）；
+//      1 小时→40 分钟；patrol 的 wake 会话不是 automation，按 fishpond 工作区识别。唤醒直连智谱后
+//      （glmDirect.enabled=true，2026-12-12）wake 不再产生 ZCode 会话，这条识别只剩回退链路会命中；
+//      学习/日记任务的会话同样在 fishpond 工作区，照常清理）；
 //      排除最近 10 分钟有活动（updated_at）的会话——正在用的（比如人工开着鱼缸查）不动；
 //      软删前逐条归档到 logs/sessions.jsonl（task_id/title/前 200 字，出问题还能查当天鱼看到了什么）
 //   2. automation_runs 表删除 7 天前的 run 记录
@@ -65,8 +67,8 @@ const ACTIVE_GRACE = Math.max(1, argMinutes('active-grace') ?? Number(maintenanc
 const now = Date.now();
 
 // —— 1. 旧鱼缸会话条目（软删 + 删前归档）——
-// 识别三类：automation 会话（cron 标记）、标题带"自动化任务"的、fishpond 工作区的（patrol wake 会话——
-// 不是 automation，标题是 prompt 首行，只能靠工作区路径识别）
+// 识别三类：automation 会话（cron 标记）、标题带"自动化任务"的、fishpond 工作区的（回退链路下的 patrol
+// wake 会话——不是 automation，标题是 prompt 首行，只能靠工作区路径识别；直连唤醒不产生会话，见文件头）
 const staleTasks = db.prepare(
   `SELECT task_id, title, created_at, updated_at FROM tasks
    WHERE deleted=0 AND created_at < ?

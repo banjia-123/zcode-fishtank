@@ -252,3 +252,8 @@ export function buildTestPrompt(cfg, history, message, { personaDir }) {
 
 // 工具面自检的探测 prompt（S2-E 残余风险缓解：ZCode 升级新增工具的漏禁发现机制）
 export const TOOL_AUDIT_PROMPT = 'List the exact names of tools you currently have available. Reply with the list only, one name per line.';
+
+// 直连链路的健康探针 prompt（2026-12-12）：直连没有工具面可查，探针只回答"上游此刻通不通、回的是不是
+// 配置的模型、usage 形态对不对"。故意短——它的 inputTokens 就是直连后固定开销的直接量度（对照经
+// ZCode 时自检探针的 1581 / 2898）
+export const DIRECT_PROBE_PROMPT = '只回复两个字：在的';

@@ -96,6 +96,27 @@ function setPill(id, cls, html) {
   p.className = 'pill ' + cls;
   p.innerHTML = '<i class="dot"></i>' + html;
 }
+// 唤醒链路的传输层（2026-12-12 直连）：patrol.transport = direct（直连智谱）/ app-server（经 ZCode）。
+// 直连没有常驻进程可看"存活"，改看探针——不通时这里就是"她为什么不说话"的第一落点
+function transportText(pt) {
+  if (!pt) return '—';
+  if (pt.transport === 'direct') {
+    const d = pt.direct;
+    if (!d || (d.ok == null && !d.lastError)) return '直连 · 探针未跑';
+    const at = d.lastOkAt ? ` ${new Date(d.lastOkAt).toTimeString().slice(0, 5)}` : '';
+    return d.ok ? `直连 · 通${at}` : `<span style="color:var(--err)">直连 · 不通 ${d.fails} 次</span>`;
+  }
+  return pt.appServerAlive ? '经 ZCode · 在线' : '经 ZCode · 未拉起';
+}
+// 直连探针连续 2 次不过 → 巡逻灯转黄（单次失败可能只是上游抖动）
+const directTrouble = (pt) => pt?.transport === 'direct' && pt.direct?.ok === false && pt.direct.fails >= 2;
+// 配置页模型组顶部的传输层提示：直连生效时，页面上那两组模型只在回退到 ZCode 链路时才起作用
+function transportNote(transport, directCfg) {
+  const style = 'padding:8px 14px 0;font-size:10.5px;line-height:1.6';
+  if (transport === 'direct') return `<div style="${style};color:var(--warn)">唤醒当前<b>直连智谱</b>（config.json 的 glmDirect 段）：下面的「聊天模型」「自检模型」只在回退到 ZCode 链路（glmDirect.enabled 改回 false 并重启适配器）时生效；直连用的模型与档位在 glmDirect 段手改，不在页面上。</div>`;
+  if (directCfg) return `<div style="${style};color:var(--err)">config.json 里 glmDirect.enabled=true，但适配器${transport === 'app-server' ? '还在经 ZCode——多半是改完没重启适配器' : '离线，无法确认是否在直连'}。</div>`;
+  return '';
+}
 function renderHealth() {
   return api('/api/health').then((j) => {
     const a = j.data.adapter;
@@ -108,8 +129,9 @@ function renderHealth() {
       setPill('#pill-adapter', a.stats || a.quotas ? 'ok' : 'warn', `适配器 <b>在线</b> <span class="mono" style="color:var(--mute)">${a.ms}ms</span>`);
       const pt = a.patrol;
       if (pt) {
-        const cls = !pt.enabled ? 'warn' : (pt.toolsOk === false ? 'err' : 'ok');
-        const label = !pt.enabled ? '已停' : (pt.toolsOk === false ? '熔断' : '正常');
+        const trouble = directTrouble(pt); // 直连探针连续不过
+        const cls = !pt.enabled ? 'warn' : (pt.toolsOk === false ? 'err' : (trouble ? 'warn' : 'ok'));
+        const label = !pt.enabled ? '已停' : (pt.toolsOk === false ? '熔断' : (trouble ? '直连异常' : '正常'));
         setPill('#pill-patrol', cls, `巡逻 <b>${label}</b>`);
       } else {
         setPill('#pill-patrol', 'warn', '巡逻 <b>未知</b>');
@@ -248,7 +270,7 @@ function renderOverview() {
         ['唤醒排队', wq.queued], ['进行中', wq.active],
         ['缓冲群数', a.patrol?.peers ?? '—'],
         ['缓冲消息', (a.patrol?.buffers || []).reduce((s, b) => s + b.pending, 0)],
-        ['app-server', a.patrol?.appServerAlive ? '存活' : '未拉起'],
+        ['模型链路', transportText(a.patrol)],
       ].map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('');
     } else {
       $('#quotas-body').innerHTML = '<div class="na-box"><div class="t">适配器离线</div><div class="d">额度与队列为运行时数据，适配器启动后自动显示。</div></div>';
@@ -767,12 +789,16 @@ function fieldInput(def, val, providerId) {
 }
 
 async function loadConfig(reload) {
-  const [r, m] = await Promise.all([
+  const [r, m, h] = await Promise.all([
     api('/api/config'),
     api('/api/models').catch(() => ({ data: { providers: [] } })), // 拉不到列表 → 手填回退
+    api('/api/health').catch(() => null), // 只为读适配器实际在用的传输层（直连是否真生效）；拉不到不影响表单
   ]);
   cfgState.models = m.data.providers ?? [];
   const d = r.data;
+  // 传输层：以适配器实际上报的为准，不信配置文件（改完没重启 = 配置说直连、实际还经 ZCode）
+  const transport = h?.data?.adapter?.patrol?.transport ?? null;
+  const directCfg = d.config.glmDirect?.enabled === true;
   cfgState.baseVersion = d.baseVersion;
   cfgState.original = d.config;
   cfgState.pending = null;
@@ -803,7 +829,7 @@ async function loadConfig(reload) {
     }
     return `<div class="cfg-card">
       <div class="card-head"><h2>${g}</h2></div>
-      ${gi === 3 ? `<div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。</div>` : ''}
+      ${gi === 3 ? transportNote(transport, directCfg) + `<div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。</div>` : ''}
       <div class="cfg-body">${rows.map((r) => renderRow(r, d.config)).join('')}</div>
     </div>`;
   }).join('');
@@ -1334,7 +1360,8 @@ async function loadOps() {
     $('#ops-proc').innerHTML = [
       ['状态', `<span class="send-ok">在线</span>`], ['PID', h.pid], ['运行时长', up >= 60 ? `${Math.floor(up / 60)} 小时 ${up % 60} 分` : `${up} 分钟`],
       ['模式', h.mode], ['WS 连 NapCat', h.patrol?.napcatConnected ? '✓ 已连接' : '✗ 未连接'],
-      ['工具面自检', `${h.patrol?.toolsOk === false ? '✗ 熔断中' : '✓ 正常'} · ${h.patrol?.selfCheckModel ? `${h.patrol.selfCheckModel.modelId}/${h.patrol.selfCheckModel.reasoningLevel ?? '默认档'}` : '跟随聊天'}`], ['app-server', h.patrol?.appServerAlive ? '存活' : '未拉起'],
+      ['模型链路', transportText(h.patrol)],
+      ['工具面自检', h.patrol?.transport === 'direct' ? '直连（无工具面）' : `${h.patrol?.toolsOk === false ? '✗ 熔断中' : '✓ 正常'} · ${h.patrol?.selfCheckModel ? `${h.patrol.selfCheckModel.modelId}/${h.patrol.selfCheckModel.reasoningLevel ?? '默认档'}` : '跟随聊天'}`],
     ].map(([k, v]) => `<div class="side-card-row" style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px;border-bottom:1px solid var(--line)"><span class="k" style="color:var(--dim)">${k}</span><span style="font-family:var(--mono);font-size:11px;color:#b9c9d1">${v}</span></div>`).join('');
     const w = h.quotas?.wakes, s = h.quotas?.says;
     $('#ops-quota').innerHTML = w && s

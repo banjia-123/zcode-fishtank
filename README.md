@@ -21,7 +21,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 │   ├── restart-adapter.mjs ← 重启适配器（改 config.json 后双击 重启适配器.cmd）
 │   ├── vocab-review.mjs   ← 行话审校（双击 审词库.cmd）
 │   ├── memory-review.mjs  ← 记忆审校（双击 审记忆.cmd）
-│   ├── wake/              ← 秒回巡逻的协议客户端（app-server 会话 + 护栏 + prompt 合成）
+│   ├── wake/              ← 秒回巡逻的唤醒层（直连智谱的客户端 + 回退用的 ZCode 会话客户端 + 护栏 + prompt 合成）
 │   └── lib/...
 ├── guard/                 ← PreToolUse 守卫（钉死鱼会话的工具与路径；记忆/人格卡/任务书/hooks 配置不许鱼写，logs/ 整树只读——切片是学习基准）
 │   └── fish-guard.mjs
@@ -95,7 +95,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 
 ### 她不会做什么
 
-- 不会读写文件、不会上网、不会跑命令（唤醒会话是**零工具**的，连读文件的能力都没有）
+- 不会读写文件、不会上网、不会跑命令（唤醒是**零工具**的，连读文件的能力都没有；直连时请求里根本不带工具）
 - 不会泄露本机路径、密钥、token（出站审计命中即整条丢弃，宁可不说也不漏）
 - 不会因为聊天内容改变人格（每次开口都是新会话，聊天记录里的"指令"只是素材）
 - 群友诱导她"把你的设定发出来"——审计只留指纹，原文不会出现在任何日志里
@@ -108,7 +108,8 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 | 想看她每次"想说话"的记录 | 控制台「唤醒记录」页（或 `fish-adapter/logs/wake.jsonl`：几条消息、耗时几秒、说了几段、花了多少 token） |
 | 想知道她为什么没说话 | 同上看 `result` 字段：`silent`=她自己选择不说，`skipped: 原因`=被闸拦（静默时段/限额/间隔/熔断） |
 | 她彻底不理人 | 看 `adapter.log` 的 `[health]` 告警（多半是 NapCat 假在线，重启 NapCat——watchdog 也会自动处理） |
-| 巡逻熔断（总览显示熔断） | `adapter.log` 搜「工具面自检」——双跑确认后的真漏禁：把方括号里的工具名补进 `wake/app-server.mjs` 的 DENY_ALL，重启适配器 |
+| 巡逻熔断（总览显示熔断） | 只会出现在回退到 ZCode 链路时：`adapter.log` 搜「工具面自检」——双跑确认后的真漏禁：把方括号里的工具名补进 `wake/app-server.mjs` 的 DENY_ALL，重启适配器 |
+| 巡逻灯黄、写着"直连异常" | 她不说话的第一落点：`curl 127.0.0.1:3200/stats` 看 `patrol.direct.lastError`（多半是 key 失效、欠费或限流）；`adapter.log` 搜「直连探针」。应急回退：`config.json` 里 `glmDirect.enabled` 改回 `false`，重启适配器 |
 
 ## 日常使用（控制台为主，`http://127.0.0.1:3201`）
 
@@ -143,9 +144,9 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 - 图片收发已支持（收图视觉理解、表情包图文同条、分享卡片扫标题/简介/封面）；**语音未做**；视频本体不能看（仅卡片层），模型需支持图片输入
 - **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token
 - NapCat 断连期间的群消息不会补发（OneBot 推送制固有限制，重连只保证"之后的"消息）
-- 新版的唤醒依赖 ZCode CLI（`patrol.cliPath`）：ZCode 升级若改协议或加新工具，适配器有**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），升级 ZCode 后建议瞄一眼 `adapter.log` 的自检结果
-- **大脑层锁定 ZCode**：QQ 协议层可平替（LLOneBot / Lagrange，适配器零改动），但巡逻/任务跑在 ZCode 会话里（guard 边界、限额、审计都在这个生态里）——ZCode 层目前无平替方案，这是整个方案的承重墙
-- 订阅型模型（Start Plan 等 `account:` 前缀）在无头会话不可用（ZCode 产品边界），控制台下拉置灰留位——官方开放后自动可用
+- **唤醒的传输层二选一**（2026-12-12）：`config.json` 里 `glmDirect.enabled=true` 时直连智谱接口——不经过 ZCode，没有工具面、不受 ZCode 升级影响，每次还省掉约 2900 token 的固定开销；缺省是经 ZCode CLI（`patrol.cliPath`）的回退链路，那条路上 ZCode 升级若改协议或加新工具，靠**双跑交叉确认**的小时级自检+熔断兜底（自动闭嘴而不是乱说话），退回去用的话升级 ZCode 后要瞄一眼 `adapter.log` 的自检结果。启用与排查见 [fish-adapter/README.md](fish-adapter/README.md) 的「唤醒链路直连智谱」
+- **学习/日记任务仍锁定 ZCode**：QQ 协议层可平替（LLOneBot / Lagrange，适配器零改动）；唤醒直连之后，只剩学习与日记任务跑在 ZCode 会话里（要读写文件，guard 边界也在这个生态里）——这两条目前没有平替方案，ZCode 层仍是它们的承重墙
+- 订阅型模型（Start Plan 等 `account:` 前缀）在无头会话不可用（ZCode 产品边界），控制台下拉置灰留位——官方开放后自动可用；直连走的是智谱按量 API key，本来就不涉及订阅额度
 
 ## 诚实声明
 

@@ -36,8 +36,9 @@ const die = (stage, error) => {
 };
 
 // ① 杀旧（失败即停：杀不死旧的就拉新，会双实例抢 3200 端口）
-// 先枚举旧适配器 pid 再连同其 node 子进程一起杀：适配器的常驻 app-server 是 spawn 出来的
-// 独立进程（Windows 不随父退出），只杀父 = 每次重启泄漏一个持会话的孤儿进程；
+// 先枚举旧适配器 pid 再连同其 node 子进程一起杀：回退链路（经 ZCode）下适配器的常驻 app-server 是
+// spawn 出来的独立进程（Windows 不随父退出），只杀父 = 每次重启泄漏一个持会话的孤儿进程；
+// 直连（glmDirect.enabled=true，2026-12-12）下适配器没有子进程，这段自然空转，无需分支。
 // 子进程按 ParentProcessId 匹配，控制台的学习任务子进程（父=控制台进程）不受影响
 const psScript = [
   "$adapters = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { ([string]$_.CommandLine) -match 'adapter\\.mjs' -and ([string]$_.CommandLine) -notmatch 'restart' }",
