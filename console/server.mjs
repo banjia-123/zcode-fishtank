@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
 import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
 import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
-import { DIRECT_PROVIDERS, directProviderOf } from '../fish-adapter/wake/providers.mjs';
+import { DIRECT_PROVIDERS, directBaseUrlOf, directProviderOf } from '../fish-adapter/wake/providers.mjs';
 import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
 import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
@@ -694,10 +694,9 @@ async function apiPatchConfig(body) {
   if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('唤醒链路的开关在适配器启动时定死——应用后要点「现在重启适配器」才真正切换；写日记不用等，下次点按钮就按新链路走');
   if (diff.some((d) => d.path === 'glmDirect.provider') && after('glmDirect.enabled') === true) {
     warnings.push(`直连供应商换成「${P.label}」：重启适配器后生效。她的人设是围着原来的模型调的，换一家语气可能变`);
-    // 日记直连的请求体照智谱的接口写、也只在智谱上实测过（console/diary-direct.mjs）——换到别家时把话说明白
-    if (P.id !== 'zhipu') warnings.push(P.id === 'custom'
-      ? '写日记也走这家，但日记直连还没适配自定义端点——换过来后「写今日日记」可能失败，不会自动退回 ZCode'
-      : `写日记也走这家，但日记直连还没在${P.label}上验证过——换过来后点一次「写今日日记」确认，失败不会自动退回 ZCode`);
+    // 日记直连的请求体已按供应商档案拼（console/diary-direct.mjs），但真实验证过的只有智谱——换别家时把话说明白，
+    // 失败不会自动退回 ZCode
+    if (P.id !== 'zhipu') warnings.push(`写日记也走这家，但日记直连还没在${P.id === 'custom' ? '自定义端点' : P.label}上验证过——换过来后点一次「写今日日记」确认，失败不会自动退回 ZCode`);
   }
   if (after('glmDirect.reasoningEffort') === 'max') warnings.push('直连档位 max：最聪明但最慢最贵，回复可能明显变慢');
   if (diff.some((d) => d.path === 'glmDirect.model') && after('glmDirect.enabled') === true) {
@@ -1721,8 +1720,8 @@ async function runTaskAsync(kind) {
   }
   const { prompt, before } = prep; // 之后只读不写——没有分离的声明与赋值，就没有"先用后声明"
 
-  // —— 日记直连路径（任务直连化阶段 1，2026-12-13）：不需要 ZCode——控制台读素材、调智谱（JSON 模式，
-  // 见 docs/学习与日记直连计划.md 的实测结论）、自己落盘。直连未启用/无密钥时回落到下面的 ZCode 会话
+  // —— 日记直连路径（任务直连化阶段 1，2026-12-13）：不需要 ZCode——控制台读素材、按供应商档案调接口（JSON
+  // 模式，见 docs/学习与日记直连计划.md 的实测结论）、自己落盘。直连未启用/无密钥时回落到下面的 ZCode 会话
   // 路径（回退）。学习任务不走这条：多候选的 JSON 合并与质量对照未做（阶段 2）。直连分支的落盘是
   // 控制台自己的代码写任务书内路径，没有"AI 拿工具乱写"的风险面，故不做 stray 快照对比
   if (kind === 'diary') {
@@ -1740,10 +1739,15 @@ async function runTaskAsync(kind) {
         return;
       }
       const botName = readAdapterCfgSafe().botName ?? '鱼';
+      // 请求体按供应商档案拼（wake/providers.mjs，与唤醒同一份档案）：地址取配置写的（走中转保留），缺省用
+      // 档案默认；思考 / 档位 / 流式用量"档案里有才带"（DeepSeek 不带用量参数的话 usage 会记 0）；自定义端点
+      // 只发最稳的基本字段，JSON 输出靠 diary-direct 的解析层兜底。档位缺省用档案的默认档
+      const P = directProviderOf({ glmDirect: g });
       try {
         const out = await runDiaryDirect({
-          baseUrl: g.baseUrl ?? 'https://open.bigmodel.cn/api/paas/v4',
-          apiKey: g.apiKey, model: g.model ?? 'GLM-5.3-Flash', effort: g.reasoningEffort ?? 'low',
+          baseUrl: directBaseUrlOf({ glmDirect: g }),
+          apiKey: g.apiKey, model: g.model ?? '', effort: g.reasoningEffort || P.effortDefault || '',
+          profile: P,
           botName, persona: readIf(join(FISHPOND, 'persona.md')) ?? '', todayLines, yestLines, date,
         });
         const diaryPath = join(FISHPOND, 'diary', `${date}.md`);

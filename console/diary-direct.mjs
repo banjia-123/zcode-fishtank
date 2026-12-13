@@ -1,7 +1,9 @@
-// 日记直连执行（2026-12-13，任务直连化阶段 1）：不走 ZCode 会话——控制台读素材、调智谱（JSON 模式）、
+// 日记直连执行（2026-12-13，任务直连化阶段 1）：不走 ZCode 会话——控制台读素材、调供应商接口（JSON 模式）、
 // 解析出日记正文，落盘由调用方（server.mjs）做。分三块：
-//   纯逻辑（buildDiaryPrompt / extractChatLines / parseDiaryReply / diaryDirectDecision）——Node 可单测；
-//   调用（callChat，与任务直连实测脚本同款的最小 SSE 客户端）；
+//   纯逻辑（buildDiaryPrompt / extractChatLines / parseDiaryReply / diaryDirectDecision / redactKey）——Node 可单测；
+//   调用（callChat，与任务直连实测脚本同款的最小 SSE 客户端。请求体按调用方给的供应商档案拼——思考开关 /
+//         档位 / 流式用量选项"档案里有才带"，与唤醒客户端同一套规则；JSON 输出模式只对预置两家发，自定义端点
+//         没验证过、不发，靠 parseDiaryReply 剥包裹与 fail-closed 兜底）；
 //   编排（runDiaryDirect：素材 → prompt → 调用（重试 1 次）→ 正文。文件系统依赖全注入，测试真跑）。
 // 密钥与模型来自 config 的 glmDirect 段（与唤醒同源）；风格规则与 fishpond/.diary-prompt.md 保持同步——
 // 两份任务书并存（ZCode 版教工具步骤、直连版教一次 JSON 输出），改人格语气时两边都要动。
@@ -82,17 +84,25 @@ export function redactKey(text, apiKey) {
 }
 
 // 调用（SSE 最小客户端，与任务直连实测脚本同款——那三条实测就是这条路验出来的）。fetchImpl：测试注入。
-// 抛出去的一律是抹过密钥的 Error（带 redacted 标记，runDiaryDirect 重抛时不再二次包装）
-async function callChat({ baseUrl, apiKey, model, effort, prompt, fetchImpl }) {
+// profile：供应商档案（fish-adapter/wake/providers.mjs 的形状），调用方按 config 取好传入；不传保持智谱写法
+// （兼容直接调用，测试锁定这条兼容路径）。抛出去的一律是抹过密钥的 Error（带 redacted 标记，runDiaryDirect 重抛时不再二次包装）
+async function callChat({ baseUrl, apiKey, model, effort, prompt, profile, fetchImpl }) {
   const doFetch = fetchImpl ?? fetch;
   const fail = (msg) => Object.assign(new Error(msg), { redacted: true });
   try {
-    const body = {
-      model, stream: true,
-      messages: [{ role: 'user', content: prompt }],
-      thinking: { type: 'enabled' }, reasoning_effort: effort ?? 'low',
-      response_format: { type: 'json_object' },
-    };
+    // 请求体按供应商档案拼（与唤醒客户端 wake/direct.mjs 同一套规则）：思考开关、档位、流式用量选项都是
+    // "档案里有才带"。JSON 输出模式只对预置两家发——自定义端点没验证过，不发，靠解析层兜底。
+    // 不传档案（兼容直接调用）保持智谱写法，与改造前逐字段相同
+    const body = { model, stream: true, messages: [{ role: 'user', content: prompt }] };
+    if (!profile) {
+      body.thinking = { type: 'enabled' };
+      body.reasoning_effort = effort ?? 'low';
+    } else {
+      if (profile.thinking) body.thinking = profile.thinking;
+      if (profile.effortParam && effort) body[profile.effortParam] = effort;
+      if (profile.streamOptions) body.stream_options = profile.streamOptions;
+    }
+    if (profile?.id !== 'custom') body.response_format = { type: 'json_object' };
     const res = await doFetch(`${String(baseUrl).replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
@@ -132,14 +142,14 @@ async function callChat({ baseUrl, apiKey, model, effort, prompt, fetchImpl }) {
 }
 
 // 编排：素材 → prompt → 调用（失败重试 1 次）→ 正文。素材与人格卡由调用方读好传入（本模块不碰
-// 文件系统）；写日记文件、防重入与路径都在 server.mjs 手里
-export async function runDiaryDirect({ baseUrl, apiKey, model, effort, botName, persona, todayLines, yestLines, date, fetchImpl }) {
+// 文件系统）；profile（供应商档案）原样透传给 callChat；写日记文件、防重入与路径都在 server.mjs 手里
+export async function runDiaryDirect({ baseUrl, apiKey, model, effort, profile, botName, persona, todayLines, yestLines, date, fetchImpl }) {
   const prompt = buildDiaryPrompt({ botName, persona, todayLog: todayLines.join('\n'), yestLog: (yestLines ?? []).join('\n'), date });
   let usage = null;
   let lastErr = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const r = await callChat({ baseUrl, apiKey, model, effort, prompt, fetchImpl });
+      const r = await callChat({ baseUrl, apiKey, model, effort, prompt, profile, fetchImpl });
       usage = r.usage ?? usage;
       const body = parseDiaryReply(r.reply, date);
       return { diary: body, usage };

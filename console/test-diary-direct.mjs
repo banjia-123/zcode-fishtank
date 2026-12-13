@@ -91,5 +91,27 @@ const sse = (frames) => {
   ok(!redactKey(`Bearer ${FAKE_KEY} ok`, FAKE_KEY).includes(FAKE_KEY), 'DD4h redactKey 纯函数：命中即替换');
 }
 
+// ── DD5 请求体按供应商档案拼（与唤醒客户端 wake/direct.mjs 同一套规则；档案用内联假形状，锁定的是消费方式）──
+{
+  const cap = () => {
+    let seen = null;
+    const f = async (_url, init) => { seen = JSON.parse(init.body); return sse([{ choices: [{ delta: { content: '{"diary": "# 2026-12-13\\n档案请求体的正文足够长了长长长长"}' } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }]); };
+    return { f, get: () => seen };
+  };
+  const bodyOf = async (profile) => {
+    const c = cap();
+    await runDiaryDirect({ baseUrl: 'http://x', apiKey: 'k', model: 'm', effort: 'high', profile, botName: '鱼', persona: 'p', todayLines: ['x'], yestLines: [], date: '2026-12-13', fetchImpl: c.f });
+    return c.get();
+  };
+  const zp = await bodyOf({ id: 'zhipu', thinking: { type: 'enabled' }, effortParam: 'reasoning_effort' });
+  ok(zp.thinking?.type === 'enabled' && zp.reasoning_effort === 'high' && zp.response_format?.type === 'json_object' && !('stream_options' in zp), 'DD5a 智谱形档案：思考 + 档位 + JSON 模式，无流式用量');
+  const ds = await bodyOf({ id: 'deepseek', thinking: { type: 'enabled' }, effortParam: 'reasoning_effort', streamOptions: { include_usage: true } });
+  ok(ds.stream_options?.include_usage === true && ds.reasoning_effort === 'high', 'DD5b DeepSeek 形档案：带流式用量参数（不带的话 usage 记 0）');
+  const cu = await bodyOf({ id: 'custom' });
+  ok(!('thinking' in cu) && !('reasoning_effort' in cu) && !('response_format' in cu) && !('stream_options' in cu) && cu.model === 'm' && cu.stream === true, 'DD5c 自定义形档案：只发最稳的基本字段，JSON 输出交给解析层兜底');
+  const legacy = await bodyOf(undefined);
+  ok(legacy.thinking?.type === 'enabled' && legacy.reasoning_effort === 'high' && legacy.response_format?.type === 'json_object', 'DD5d 不传档案（兼容路径）：保持智谱写法');
+}
+
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);
