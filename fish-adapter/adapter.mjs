@@ -15,7 +15,7 @@ import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
 import { createPeers } from './lib/peer.mjs';
-import { deliverWithRecovery, scheduleDeferRetry } from './lib/deliver.mjs';
+import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
 
 // 常量时间 token 比较（2026-11-29 审计低危⑩）：timingSafeEqual 要求等长 Buffer，长度先比——
@@ -124,6 +124,7 @@ if (PATROL) {
   // 路径挂 ROOT_DIR 而不是按本文件位置推（2026-12-12）：生产两者等价，但测试把 ROOT_DIR 指到一次性
   // 临时目录——此前假探针的 usage 会写进真实部署区的 task-usage.jsonl，混进"含任务 Tokens"的统计
   const TASK_USAGE_PATH = join(ROOT_DIR, 'state', 'task-usage.jsonl');
+  const UNDELIVERED_PATH = join(ROOT_DIR, 'state', 'undelivered.json'); // 延迟重试耗尽的留痕（控制台按 batchId 标"未送达"）
   const logProbeUsage = (usage) => {
     try {
       if (!usage) return;
@@ -320,7 +321,15 @@ if (PATROL) {
         text: finalText,
         log: (m) => log('patrol', m),
         tag: ` batch=${info.batchId}`,
-        onDone: (res) => { if (res.action === 'sent') noteSent(); },
+        onDone: (res) => {
+          if (res.action === 'sent') { noteSent(); return; }
+          // 延迟重试耗尽（诚实丢弃）：batchId 记进控制台可读的旁路文件——唤醒记录按 batchId 合并标
+          // "未送达"，否则控制台看着像已回、群里其实没有这条（2026-12-13 主人报告的现象）
+          if (res.action === 'dropped') {
+            try { recordUndelivered(UNDELIVERED_PATH, { batchId: info.batchId, chat: chatKey }); } catch { /* 留痕失败不影响主流程 */ }
+            log('patrol', `batch=${info.batchId} 这条回复最终没有送达（已记入控制台「未送达」）`);
+          }
+        },
       });
     }
   });

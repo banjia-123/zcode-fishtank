@@ -7,6 +7,24 @@
 //     现按延迟表重试，窗口滑走即发出；耗尽则诚实丢弃并留痕。
 //   intercepted（缀冷却/缀-only/OS 首段拦截）：原先一律机械降级（剥缀保正文/剥光丢弃/剥段保留），
 //     现让模型拿"草稿+原因"重写一版；拿不到重写正文才降级（deliverWithRecovery）。
+//   耗尽丢弃的留痕（2026-12-13）：batchId 记进 state/undelivered.json（旁路文件，控制台按 batchId
+//     合并到唤醒记录标"未送达"——否则控制台看着像已回、群里其实没有这条，主人报告过这个现象）。
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+// 把一条"最终没有送达"的记录追加进旁路文件。读-改-写整份 JSON：条目个位数、频次极低（密集聊天
+// 也就个位数/天），不值得上锁；文件坏了就重开（丢的是旧标注，不是消息本身）
+export function recordUndelivered(file, entry) {
+  let list = [];
+  try {
+    list = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Array.isArray(list)) list = [];
+  } catch { list = []; }
+  list.push({ ...entry, at: Date.now() });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(list), 'utf8');
+  return list.length;
+}
 
 // 重试延迟表：5 分钟滚动窗口，最早一条出窗平均要 2~3 分钟——两档覆盖大半；总等待 4 分钟封顶
 // （再晚就接不上话了，宁可不回）

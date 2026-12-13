@@ -221,6 +221,12 @@ function renderOverview() {
         na: notEnabled, degraded,
       }),
       kpiCard({
+        label: '未送达', value: notEnabled ? '—' : (c.undelivered ?? 0), unit: notEnabled ? '' : '条',
+        foot: notEnabled ? '尚未启用' : (c.undelivered ?? 0) > 0 ? '限额耗尽被丢弃——群里没有这条' : '没有（限额耗尽时不会静默）',
+        meterCls: (c.undelivered ?? 0) > 0 ? 'warn' : undefined,
+        na: notEnabled, degraded,
+      }),
+      kpiCard({
         label: '今日 Tokens', value: notEnabled ? '—' : fmtNum(w.tokens.input + w.tokens.output + (w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0)),
         unit: notEnabled || degraded ? '' : ((w.taskTokens?.runs ?? 0) > 0 ? `含任务${fmtNum((w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0))}` : ''),
         foot: notEnabled ? '尚未启用' : `唤醒 ${fmtNum(w.tokens.input + w.tokens.output)} · 任务 ${fmtNum((w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0))}（学习${w.taskTokens?.detail?.learn ?? 0}+日记${w.taskTokens?.detail?.diary ?? 0}+自检${w.taskTokens?.detail?.selfcheck ?? 0}次）`,
@@ -300,12 +306,13 @@ function renderOverview() {
       const RES = { sent: ['sent', '已回'], silent: ['silent', '沉默'], timeout: ['timeout', '超时'], error: ['error', '错误'], skipped: ['skip', '拦截'] };
       $('#recent-body').innerHTML = (w.recent || []).map((r) => {
         const [cls, label] = RES[r.result] || ['skip', r.result];
+        const undel = r.undelivered ? '<span class="bdg undelivered" title="限额窗口持续满，重试耗尽——这条没有发到群里">未送达</span>' : '';
         return `<tr>
           <td class="num">${fmtTime(r.ts)}</td>
           <td title="${esc(r.chat.full)}">${esc(r.chat.display)}</td>
           <td class="num">${r.msgs}</td>
           <td class="num">${fmtMs(r.modelMs)}</td>
-          <td><span class="bdg ${cls}">${label}</span></td>
+          <td><span class="bdg ${cls}">${label}</span>${undel}</td>
           <td class="num">${r.lines ?? '—'}</td>
           <td class="dim" title="${esc(r.reason ?? '')}">${esc(r.reason ?? '')}</td>
         </tr>`;
@@ -381,14 +388,14 @@ function renderWkList(w) {
         <span title="${esc(r.chat.full)}">${esc(r.chat.display)}</span>
         <span class="wcell-dim">${r.msgs}</span>
         <span class="ms-cell"><span class="ms"><i class="${msCls}" style="width:${pct}%"></i></span><span class="lbl">${r.modelMs != null ? fmtMs(r.modelMs) : '—'}</span></span>
-        <span><span class="bdg ${r.result === 'skipped' ? 'skip' : r.result}">${RES_LABEL[r.result] ?? r.result}</span></span>
+        <span><span class="bdg ${r.result === 'skipped' ? 'skip' : r.result}">${RES_LABEL[r.result] ?? r.result}</span>${r.undelivered ? '<span class="bdg undelivered" title="限额窗口持续满，重试耗尽——这条没有发到群里">未送达</span>' : ''}</span>
         <span class="wcell-dim">${r.lines ?? '—'}</span>
         <span class="wcell-dim">${r.usage ? fmtNum(uTotal) : '—'}</span>
         <span class="chev">▶</span>
       </div>
       <div class="wdetail"><div class="wdetail-inner">
         <div>
-          <div class="detail-note">wake.jsonl 只落元数据（审计红线本体）；本批 ${r.msgs} 条消息的完整报文/思考/回复在 trace 旁路文件，展开即加载。${r.dropped ? ' · 本批已丢弃不重放' : ''}</div>
+          <div class="detail-note">wake.jsonl 只落元数据（审计红线本体）；本批 ${r.msgs} 条消息的完整报文/思考/回复在 trace 旁路文件，展开即加载。${r.dropped ? ' · 本批已丢弃不重放' : ''}${r.undelivered ? ' · <b style="color:#e07b7b">这条回复因限额窗口持续满被丢弃，群里没有收到</b>' : ''}</div>
           ${dl || '<div class="detail-note">（无附加字段）</div>'}
         </div>
         <div class="gate"><div class="gline"><span class="k">usage</span><b>${r.usage ? '' : '（无）'}</b></div>${r.usage ? gate : ''}</div>

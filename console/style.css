@@ -234,6 +234,7 @@ td.dim{color:var(--dim)}
 .bdg.silent{background:rgba(166,189,214,.13);color:#a2b8cf}
 .bdg.timeout,.bdg.error{background:rgba(232,118,110,.15);color:#ec8f89}
 .bdg.skip{background:rgba(127,176,230,.13);color:#8db8ea}
+.bdg.undelivered{background:rgba(215,172,92,.16);color:#d7ac5c;border:1px solid rgba(215,172,92,.4)}
 
 /* ── 侧栏卡 ── */
 .side-card .row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;font-size:11.5px;border-bottom:1px solid rgba(168,214,255,.08)}

@@ -4,7 +4,10 @@
 // Part B 覆盖打回重写矩阵：直接发出 / 拦截→重写成功 / 重写拿不到正文→兜底机械降级 /
 //       缀-only 兜底丢弃 / 开关关闭 / 重写版被拦或延后时透传
 // 跑法：node test-deliver.mjs，退出码 0 = 全过
-import { scheduleDeferRetry, deliverWithRecovery, DEFER_RETRY_DELAYS_MS } from './lib/deliver.mjs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scheduleDeferRetry, deliverWithRecovery, DEFER_RETRY_DELAYS_MS, recordUndelivered } from './lib/deliver.mjs';
 
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => {
@@ -249,6 +252,20 @@ for (const [name, rwResult, expectLog] of [
   let gotDraft = null;
   const r = await deliverWithRecovery({ process: p, rewrite: async (draft) => { gotDraft = draft; return { content: '重写版' }; }, text: '首调原文' });
   ok(gotDraft === '首调原文' && r.out === SENT, 'DR9 hint 缺失时 rewrite 收到首调原文，不炸', JSON.stringify({ gotDraft }));
+}
+
+// ── DR10 耗尽留痕 recordUndelivered（2026-12-13）：控制台按 batchId 标"未送达"的旁路文件 ──
+{
+  const dir = mkdtempSync(join(tmpdir(), 'deliver-undel-'));
+  const file = join(dir, 'nested', 'undelivered.json');
+  ok(recordUndelivered(file, { batchId: 'b-1', chat: 'g_1' }) === 1 && recordUndelivered(file, { batchId: 'b-2', chat: 'g_1' }) === 2, 'DR10a 追加两条并返回条数（目录不存在会自建）');
+  const list = JSON.parse(readFileSync(file, 'utf8'));
+  ok(list.length === 2 && list[0].batchId === 'b-1' && list[1].batchId === 'b-2' && typeof list[0].at === 'number' && list[0].chat === 'g_1', 'DR10b 条目带 batchId/chat/时间戳原样落盘', JSON.stringify(list));
+  writeFileSync(file, 'not-json{{', 'utf8'); // 文件坏了（半截/编码错）：丢旧标注重开，不能为它炸主流程
+  ok(recordUndelivered(file, { batchId: 'b-3' }) === 1, 'DR10c 文件损坏时重开并继续记录', readFileSync(file, 'utf8').slice(0, 60));
+  const after = JSON.parse(readFileSync(file, 'utf8'));
+  ok(after.length === 1 && after[0].batchId === 'b-3', 'DR10c 损坏的旧内容被一份新清单替代');
+  rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);

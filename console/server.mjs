@@ -28,6 +28,7 @@ const PKG_ROOT = dirname(HERE);
 const PORT = 3201;
 const ADAPTER_BASE = 'http://127.0.0.1:3200';
 const WAKE_LOG = join(PKG_ROOT, 'fish-adapter', 'logs', 'wake.jsonl');
+const UNDELIVERED_FILE = join(PKG_ROOT, 'fish-adapter', 'state', 'undelivered.json'); // 延迟重试耗尽的 batchId 留痕（适配器写，这里读——唤醒记录按它标"未送达"）
 const WAKE_TRACE = join(PKG_ROOT, 'fish-adapter', 'logs', 'wake-trace.jsonl'); // 思维链 trace（wake/safe.mjs 落盘）
 const ADAPTER_CFG = join(PKG_ROOT, 'fish-adapter', 'config.json');
 const ADAPTER_DIR = join(PKG_ROOT, 'fish-adapter');
@@ -150,6 +151,15 @@ function readAdapterCfgSafe() {
   try { return JSON.parse(readFileSync(ADAPTER_CFG, 'utf8')); } catch { return {}; }
 }
 
+// 未送达的 batchId 集合（延迟重试耗尽的留痕；文件不存在/坏 = 没有未送达）。读到的是历史事实——
+// batchId 对上号的唤醒行在页面上标"未送达"，统计里从"已回"里拆出来单列
+function readUndeliveredIds() {
+  try {
+    const list = JSON.parse(readFileSync(UNDELIVERED_FILE, 'utf8'));
+    return new Set(Array.isArray(list) ? list.map((x) => x.batchId).filter(Boolean) : []);
+  } catch { return new Set(); }
+}
+
 // ── GET /api/health：自身 + 适配器判活（代理 /stats，失败回落 /health）──
 async function apiHealth() {
   const t0 = Date.now();
@@ -178,6 +188,7 @@ async function apiOverview() {
   } else {
     const today = localDay(new Date());
     const rows = wake.rows.filter((r) => localDay(r.ts) === today);
+    const undel = readUndeliveredIds();
     const by = (res) => rows.filter((r) => r.result === res);
     const sent = by('sent'), silent = by('silent');
     const timeouts = by('timeout'), errors = by('error'), skipped = by('skipped');
@@ -200,6 +211,7 @@ async function apiOverview() {
       counts: {
         wakes: rows.length - skipped.length, skipped: skipped.length,
         sent: sent.length, silent: silent.length,
+        undelivered: rows.filter((r) => r.result === 'sent' && undel.has(r.batchId)).length,
         timeout: timeouts.length, error: errors.length,
         speakRate: sent.length + silent.length > 0 ? Math.round((sent.length / (sent.length + silent.length)) * 100) : null,
         lines: sent.reduce((a, r) => a + (r.lines ?? 0), 0),
@@ -211,6 +223,7 @@ async function apiOverview() {
       recent: wake.rows.slice(-10).reverse().map((r) => ({
         ts: r.ts, chat: maskChat(r.chatKey), msgs: r.msgs ?? 0, result: r.result,
         reason: r.reason ?? null, modelMs: r.modelMs ?? null, lines: r.lines ?? null,
+        undelivered: r.result === 'sent' && undel.has(r.batchId),
       })),
     };
   }
@@ -234,13 +247,14 @@ function normDate(s) {
   if (!m) return localDay(new Date());
   return `${m[1]}-${String(Number(m[2])).padStart(2, '0')}-${String(Number(m[3])).padStart(2, '0')}`; // 与 localDay 同款补零格式（两套策略并存曾让单数字月日比较失配）
 }
-function maskWakeRow(r) {
+function maskWakeRow(r, undel) {
   return {
     ts: r.ts, batchId: r.batchId ?? null, chat: maskChat(r.chatKey),
     msgs: r.msgs ?? 0, result: r.result, reason: r.reason ?? null,
     waitMs: r.waitMs ?? null, modelMs: r.modelMs ?? null,
     lines: r.lines ?? null, usage: r.usage ?? null, error: r.error ?? null,
     dropped: r.dropped === true,
+    undelivered: r.result === 'sent' && undel != null && undel.has(r.batchId), // 延迟重试耗尽：控制台显示像已回、群里其实没有
   };
 }
 function apiWakes(q) {
@@ -250,6 +264,7 @@ function apiWakes(q) {
   const chat = q.get('chat') || '';
   const result = q.get('result') || '';
   const dayRows = wake.rows.filter((r) => localDay(r.ts) === date);
+  const undel = readUndeliveredIds();
   const chats = [...new Set(dayRows.map((r) => String(r.chatKey)))].sort();
   let rows = dayRows;
   if (chat) rows = rows.filter((r) => String(r.chatKey) === chat);
@@ -259,7 +274,7 @@ function apiWakes(q) {
     wake: {
       state: 'ready', date, chats: chats.map(maskChat), total: rows.length,
       partial: wake.partial, // 尾读截断标志：数据量大时早期历史可能不全（诚实标注）
-      rows: rows.map(maskWakeRow),
+      rows: rows.map((r) => maskWakeRow(r, undel)),
     },
   };
 }
