@@ -48,6 +48,10 @@ option{background:#0b2c5a;color:var(--text)}
    负延迟让气泡一开始就散布在整根水柱里。鱼 78 秒一个来回，前 44% 在游，其余时间藏在屏幕外。
    层序自下而上：灯 → 光斑 → 常驻气泡 → 注水泡 → 巡游的鱼 → 离线压暗 → 涌泉 */
 .tank{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+/* 可见性感知（fx.js，2026-12-13）：面板收起/最小化时 Chromium 停 rAF 却不停 CSS 动画，fx.js 用 rAF 心跳
+   超时判定"看不见了"并挂上这个 class——里面所有动画定格在当前帧（鱼停在原地），合成器不再出帧，GPU 归零；
+   恢复可见时摘掉 class，一切从定格处继续 */
+.tank.fx-suspended *{animation-play-state:paused!important}
 /* 右上那盏粉色水族灯（亮核小、衰减快——粉叠在深蓝上天然偏紫，铺大了就成一片紫灰，所以只留一小团"灯"，
    边缘迅速融回蓝）。明暗跟着她在不在线，由 fx.js 维护的 body 鱼状态 class 驱动：
      离线（fish-off）只剩余光 / 拿不准（fish-unknown：控制台失联）半暗 / 上线进行中（fish-filling）半亮、呼吸变快；

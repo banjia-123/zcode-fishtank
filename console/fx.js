@@ -33,9 +33,23 @@
     },
     bed: { up: [500, 1400], down: [1100, 260], gain: 0.5, dur: 2.6, q: 0.8 }, // 水流底噪：带通噪声扫频
     master: 0.4,         // 离线渲染实测：0.22 时峰值只有 0.23（太轻），0.4 时约 0.42，离削顶还远
+    // 可见性感知（2026-12-13）：面板收起 / 最小化时 Chromium 会停 rAF 却不停 CSS 动画——鱼与灯继续全速
+    // 合成，GPU 进程白烧（实测 48~57%，峰值 92%）；visibilitychange 也不派发 hidden（实测页面全程自以为
+    // visible）。所以拿 rAF 当信号：帧回调停超过 gapMs 判定"合成器已不渲染本页"→ 挂起（动画定格，归零）；
+    // 帧回来且距上一帧回到 gapMs/3 以内 → 恢复。每 checkMs 查一次。看得见的时候一帧不降；
+    // 挂起期间涌泉只出声不铺画面（听得见、看不见），恢复不补放
+    suspend: { gapMs: 3000, checkMs: 1000 },
   };
 
   // ── 纯逻辑（以下到 renderAudio 结束都不碰 DOM / AudioContext 实例）──
+  // 挂起判定（可见性感知）：距上一帧超过 gapMs → suspend（合成器已经不渲染本页，看不见了）；
+  // 已挂起且距上一帧回到 gapMs/3 以内 → resume（等它稳定，避免刚恢复的第一帧就来回抖）；
+  // 其余 → hold。判定只依赖"帧回调的间隔"这一个信号——visibilitychange 在内嵌面板上不可靠（实测）
+  function suspendDecision(msSinceFrame, suspended, { gapMs } = TUNING.suspend) {
+    if (msSinceFrame > gapMs) return suspended ? 'hold' : 'suspend';
+    if (suspended && msSinceFrame <= gapMs / 3) return 'resume';
+    return 'hold';
+  }
   function mulberry32(seed) {
     let a = seed >>> 0;
     return function () {
@@ -235,6 +249,7 @@
   let burstTimer = null;
   let lampCls = '';
   let leaving = null; // 正在往左游走的那段动画（她下班；没在游就是 null）
+  let suspended = false; // 可见性感知：合成器已不渲染本页，动画全部定格（上面 suspendDecision 的判定结果落到这里）
 
   function readMuted() {
     try { return globalThis.localStorage?.getItem(MUTE_KEY) === '1'; } catch { return false; }
@@ -255,8 +270,9 @@
     if (cls) b.add(...cls.split(' '));
   }
 
-  // 往常驻的空容器里铺一次性的气泡；放完自动清空
+  // 往常驻的空容器里铺一次性的气泡；放完自动清空。挂起时不铺（看不见就不铺，涌泉只出声——听 play）
   function burst(dir) {
+    if (suspended) return [];
     const host = inBrowser && document.querySelector('.tank .surge');
     if (!host) return [];
     const evs = planSurge(dir, (Math.random() * 0xffffffff) >>> 0, { reduced: reduceMotion() });
@@ -327,10 +343,13 @@
     try { renderAudio(ctx, ctx.destination, dir, events)(); } catch { /* 出不了声不该影响画面 */ }
   }
 
-  // 一次涌泉：气泡 + 鱼 + 声（预览不碰鱼，且不管静音）
+  // 一次涌泉：气泡 + 鱼 + 声（预览不碰鱼，且不管静音）。挂起时只出声：看不见就不铺画面、不动鱼，
+  // 音符映射照走（声音不缺席——面板收起时她上下线仍听得见）
   function play(dir, { fish = true, preview = false } = {}) {
-    const evs = burst(dir);
-    if (fish && inBrowser) { if (dir === 'up') relaunchFish(); else leaveFish(); }
+    const evs = suspended
+      ? planSurge(dir, (Math.random() * 0xffffffff) >>> 0, { reduced: reduceMotion() })
+      : burst(dir);
+    if (!suspended && fish && inBrowser) { if (dir === 'up') relaunchFish(); else leaveFish(); }
     if (inBrowser) playSound(dir, evs, preview);
   }
 
@@ -342,6 +361,35 @@
   function surge(dir, opts) {
     if (dir !== 'up' && dir !== 'down') throw new Error('未知方向：' + dir);
     play(dir, opts);
+  }
+
+  // ── 可见性感知的挂起与恢复（判定逻辑见 suspendDecision；为什么用 rAF 当信号，见 TUNING.suspend 注释）──
+  // 挂起 = 给 .tank 挂 fx-suspended，样式把里面所有动画 play-state 定格：鱼停在原地、灯的呼吸停在那一下、
+  // 注水小气泡定格——合成器不再出帧，GPU 归零；恢复 = 摘掉 class，一切从定格处继续，无跳变。
+  // 涌泉是即时演出，挂起期间只出声不铺画面（见 play）；下班游走若恰在半道，WAAPI 动画显式暂停、恢复接着走
+  function suspendFx() {
+    if (suspended || !inBrowser) return;
+    suspended = true;
+    leaving?.pause();
+    document.querySelector('.tank')?.classList.add('fx-suspended');
+  }
+  function resumeFx() {
+    if (!suspended || !inBrowser) return;
+    suspended = false;
+    document.querySelector('.tank')?.classList.remove('fx-suspended');
+    leaving?.play();
+    applyLamp(machine.state); // 定格期间灯的状态可能变过——重打一次（class 没变就不碰 DOM）
+  }
+  let lastFrame = null;
+  function frameHeartbeat(now) { lastFrame = now; requestAnimationFrame(frameHeartbeat); }
+  if (inBrowser) {
+    requestAnimationFrame(frameHeartbeat); // 不可见时浏览器自动停它——停多久，挂起就持续多久，恢复即解
+    setInterval(() => {
+      if (lastFrame == null) return;
+      const d = suspendDecision(performance.now() - lastFrame, suspended);
+      if (d === 'suspend') suspendFx();
+      else if (d === 'resume') resumeFx();
+    }, TUNING.suspend.checkMs);
   }
 
   // 顶栏静音按钮 + 顺手解锁音频（页面里任何一次点击 / 按键都算手势）
@@ -380,8 +428,8 @@
   if (inBrowser) initUi(); // 脚本在 body 末尾加载，按钮已经在了
 
   return {
-    TUNING, planSurge, notesFor, createFishState, renderAudio, // 纯逻辑：Node 单测 + 离线渲染检查
+    TUNING, planSurge, notesFor, createFishState, renderAudio, suspendDecision, // 纯逻辑：Node 单测 + 离线渲染检查
     poll, fill, confirm, surge,                                 // app.js 与排障用
-    state: () => ({ ...machine.state, muted, reduced: inBrowser ? reduceMotion() : false, audio: actx ? actx.state : 'none' }),
+    state: () => ({ ...machine.state, muted, reduced: inBrowser ? reduceMotion() : false, audio: actx ? actx.state : 'none', suspended }),
   };
 });

@@ -4,7 +4,7 @@
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { TUNING, planSurge, notesFor, createFishState, renderAudio } = require('./fx.js');
+const { TUNING, planSurge, notesFor, createFishState, renderAudio, suspendDecision } = require('./fx.js');
 
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => {
@@ -37,6 +37,19 @@ for (const dir of ['up', 'down']) {
   ok(avg(up.map((e) => e.size)) < (TUNING.up.size[0] + TUNING.up.size[1]) / 2, 'FX1k 小泡居多（大泡是点缀）');
 }
 { let threw = false; try { planSurge('sideways', 1); } catch { threw = true; } ok(threw, 'FX1l 未知方向抛错'); }
+
+// ── FX1m 可见性感知的挂起判定（suspendDecision：2026-12-13，信号与动机见 TUNING.suspend 注释）──
+{
+  const G = TUNING.suspend.gapMs;
+  ok(suspendDecision(G / 2, false) === 'hold' && suspendDecision(G / 2, true) === 'hold', `FX1m 帧间隔正常（${G / 2}ms）时无论挂没挂起都保持现状`);
+  ok(suspendDecision(G + 1, false) === 'suspend', `FX1m 帧停超过 ${G}ms 且未挂起 → suspend（合成器已不渲染本页）`);
+  ok(suspendDecision(G * 10, false) === 'suspend', 'FX1m 帧停很久也是 suspend（幂等入口，不会翻转成别的）');
+  ok(suspendDecision(G + 1, true) === 'hold', 'FX1m 已挂起且帧仍停 → hold（不重复挂、也不恢复）');
+  ok(suspendDecision(G / 3, true) === 'resume', `FX1m 已挂起且帧回到 ${G / 3}ms 以内 → resume（等它稳定再恢复，防抖）`);
+  ok(suspendDecision(G / 3 + 1, true) === 'hold', 'FX1m 已挂起、帧刚回来但还没稳过恢复线 → hold（恢复最多延迟一两个检查周期）');
+  ok(suspendDecision(0, true) === 'resume' && suspendDecision(0, false) === 'hold', 'FX1m 帧零间隔（正常心跳）→ 未挂起保持、挂起的恢复');
+  ok(TUNING.suspend.checkMs === 1000 && TUNING.suspend.gapMs === 3000, 'FX1n 检查周期 1 秒、挂起阈值 3 秒（参数表锁定）');
+}
 
 // ── FX2 音符映射 ──
 {
