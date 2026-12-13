@@ -1080,6 +1080,9 @@ async function loadConfig(reload) {
   cfgState.baseVersion = d.baseVersion;
   cfgState.original = d.config;
   cfgState.pending = null;
+  // 配置页每次加载都刷新任务按钮的 ZCode 前提缓存（cliPath 不在白名单里，页面改不了它，
+  // 只会因手改 config + 重启/重载而变化——这里跟着刷新即可）
+  taskZcodeOk = Boolean(d.config.patrol?.cliPath);
   cfgState.defs = fieldDefs(direct);
   modelDraft.zcode = modelDraft.selfcheck = null;
   for (const k of Object.keys(modelDraft)) if (k.startsWith('direct:')) delete modelDraft[k];
@@ -1939,6 +1942,17 @@ function amStatusBadge(run) {
   return `<span class="bdg error">上次出错</span>`;
 }
 
+// 任务按钮的 ZCode 前提：学习/日记目前跑在 ZCode 会话里，config 的 patrol.cliPath 没配就置灰并说明
+// （服务端在缺它时也会拒绝——这里拦在点击之前，把原因说清楚）。没装 ZCode 的纯直连鱼缸差的就是这一块，
+// 任务直连化在计划中
+let taskZcodeOk = null;
+async function zcodeAvailable() {
+  if (taskZcodeOk != null) return taskZcodeOk;
+  try { taskZcodeOk = Boolean((await api('/api/config')).data?.config?.patrol?.cliPath); }
+  catch { taskZcodeOk = false; }
+  return taskZcodeOk;
+}
+
 async function loadAutomations() {
   const r = await api('/api/tasks/status');
   const d = r.data.tasks;
@@ -1970,10 +1984,20 @@ async function loadAutomations() {
   const learn = d.runs.learn, diary = d.runs.diary;
   $('#am-learn-badge').innerHTML = amStatusBadge(learn);
   $('#am-diary-badge').innerHTML = amStatusBadge(diary);
-  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn');
-  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary');
-  $('#am-learn-go').disabled = learn?.status === 'running';
-  $('#am-diary-go').disabled = diary?.status === 'running';
+  // 任务按钮的 ZCode 前提：学习/日记目前跑在 ZCode 会话里，config 的 patrol.cliPath 没配就置灰并说明
+  // （服务端在缺它时也会拒绝——这里拦在点击之前，把原因说清楚）。没装 ZCode 的纯直连鱼缸差的就是这一块，
+  // 任务直连化在计划中
+  const noZcode = !(await zcodeAvailable());
+  const noZcodeNote = noZcode ? '<div style="font-size:11px;color:var(--err);margin-top:6px;line-height:1.6">这两个任务目前跑在 ZCode 会话里，而 config 没配 patrol.cliPath——装好 ZCode 并填好路径后可用；纯直连的鱼缸暂时没有它们（任务直连化在计划中）。</div>' : '';
+  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn') + noZcodeNote;
+  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary') + noZcodeNote;
+  $('#am-learn-go').disabled = learn?.status === 'running' || noZcode;
+  $('#am-diary-go').disabled = diary?.status === 'running' || noZcode;
+  for (const id of ['am-learn-go', 'am-diary-go']) {
+    const btn = document.getElementById(id);
+    if (noZcode) btn.title = '需要 ZCode：config 的 patrol.cliPath 没配置';
+    else btn.removeAttribute('title');
+  }
 
   // 卡片小字：当前生效模型（config ?? 默认；配置页「脑子（模型）」组可改）
   const fmtModel = (m) => m ? `${m.modelId} · ${m.options?.reasoningLevel ?? '默认档'}` : '（未配置，走全局默认）';
@@ -2111,7 +2135,7 @@ $('#diary-list').addEventListener('click', async (e) => {
 $('#diary-reader-close').addEventListener('click', () => $('#diary-reader').classList.add('hidden'));
 
 // ── 启动 ──
-window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText }; // 调试钩子（排障用，无敏感）
+window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, getTaskZcodeOk: () => taskZcodeOk, setTaskZcodeOk: (v) => { taskZcodeOk = v; } }; // 调试钩子（get/setTaskZcodeOk：浏览器里切任务按钮的置灰前提，验证两态用）（排障用，无敏感）
 $('#btn-refresh').addEventListener('click', () => { renderHealth(); renderOverview(); toast('已手动刷新'); });
 setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 route();
