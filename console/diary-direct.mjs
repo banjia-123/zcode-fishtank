@@ -73,50 +73,62 @@ export function parseDiaryReply(raw, date) {
 // 纯逻辑：挂起判定同款的两段式重试决策（直连版重试 1 次：第一次失败后原样再调一次）
 export function diaryDirectDecision(attempt, ok) { return ok || attempt >= 1 ? 'stop' : 'retry'; }
 
-// 调用（SSE 最小客户端，与任务直连实测脚本同款——那三条实测就是这条路验出来的）。fetchImpl：测试注入
+// 纯逻辑：对外错误文本——抹掉密钥再截断（与唤醒客户端 wake/direct.mjs 同一做法）。错误消息会原样进任务状态、
+// 显示在控制台页面上；上游的错误体万一带了认证头，不能跟着漏出去
+export function redactKey(text, apiKey) {
+  let t = String(text ?? '');
+  if (apiKey && t.includes(apiKey)) t = t.split(apiKey).join('<redacted>');
+  return t.slice(0, 160);
+}
+
+// 调用（SSE 最小客户端，与任务直连实测脚本同款——那三条实测就是这条路验出来的）。fetchImpl：测试注入。
+// 抛出去的一律是抹过密钥的 Error（带 redacted 标记，runDiaryDirect 重抛时不再二次包装）
 async function callChat({ baseUrl, apiKey, model, effort, prompt, fetchImpl }) {
   const doFetch = fetchImpl ?? fetch;
-  const body = {
-    model, stream: true,
-    messages: [{ role: 'user', content: prompt }],
-    thinking: { type: 'enabled' }, reasoning_effort: effort ?? 'low',
-    response_format: { type: 'json_object' },
-  };
-  const res = await doFetch(`${String(baseUrl).replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    const txt = await res.text();
-    throw new Error(`HTTP ${res.status}：${txt.slice(0, 160)}`);
-  }
-  let reply = '';
-  let usage = null;
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    let idx;
-    while ((idx = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, idx).trim();
-      buf = buf.slice(idx + 1);
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (data === '[DONE]') { buf = ''; continue; }
-      try {
-        const j = JSON.parse(data);
-        const d = j.choices?.[0]?.delta ?? {};
-        if (d.content) reply += d.content;
-        if (j.usage) usage = j.usage;
-      } catch { /* 半行 */ }
+  const fail = (msg) => Object.assign(new Error(msg), { redacted: true });
+  try {
+    const body = {
+      model, stream: true,
+      messages: [{ role: 'user', content: prompt }],
+      thinking: { type: 'enabled' }, reasoning_effort: effort ?? 'low',
+      response_format: { type: 'json_object' },
+    };
+    const res = await doFetch(`${String(baseUrl).replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!res.ok) throw fail(`HTTP ${res.status}：${redactKey(await res.text(), apiKey)}`);
+    let reply = '';
+    let usage = null;
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') { buf = ''; continue; }
+        try {
+          const j = JSON.parse(data);
+          const d = j.choices?.[0]?.delta ?? {};
+          if (d.content) reply += d.content;
+          if (j.usage) usage = j.usage;
+        } catch { /* 半行 */ }
+      }
     }
+    return { reply, usage };
+  } catch (e) {
+    // 网络 / 超时 / 解析异常对象里也可能夹带请求细节：没抹过的一律抹一遍再抛
+    throw e?.redacted ? e : fail(redactKey(e?.message ?? e, apiKey));
   }
-  return { reply, usage };
 }
 
 // 编排：素材 → prompt → 调用（失败重试 1 次）→ 正文。素材与人格卡由调用方读好传入（本模块不碰

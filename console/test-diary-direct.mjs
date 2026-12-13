@@ -1,10 +1,10 @@
 // 日记直连执行测试（2026-12-13，任务直连化阶段 1）：console/diary-direct.mjs 的纯逻辑与编排——
-// prompt 组装 / 切片解析 / 回复解析容错 / 编排的重试与 usage 透传（fetch 注入，真不联网）。
+// prompt 组装 / 切片解析 / 回复解析容错 / 编排的重试与 usage 透传 / 错误文本抹密钥（fetch 注入，真不联网）。
 // 跑法：node test-diary-direct.mjs，退出码 0 = 全过
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runDiaryDirect, buildDiaryPrompt, extractChatLines, parseDiaryReply } from './diary-direct.mjs';
+import { runDiaryDirect, buildDiaryPrompt, extractChatLines, parseDiaryReply, redactKey } from './diary-direct.mjs';
 
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => {
@@ -74,6 +74,21 @@ const sse = (frames) => {
   let httpFail = 0, threw500 = null;
   const r3 = await runDiaryDirect({ baseUrl: 'http://x', apiKey: 'k', model: 'm', botName: '鱼', persona: 'p', todayLines: ['x'], yestLines: [], date: '2026-12-13', fetchImpl: async () => { httpFail++; return { ok: false, status: 500, text: async () => 'boom' }; } }).catch((e) => e);
   ok(httpFail === 2 && !r3.diary, 'DD4d HTTP 500 也走重试后抛错');
+
+  // 错误消息原样进任务状态、显示在控制台页面上：上游错误体 / fetch 异常里万一带了密钥，不能跟着出去（假密钥）
+  const FAKE_KEY = 'FAKE-KEY-0123456789-abcdefghijklmnop';
+  const runWith = async (fetchImpl) => {
+    try {
+      await runDiaryDirect({ baseUrl: 'http://x', apiKey: FAKE_KEY, model: 'm', botName: '鱼', persona: 'p', todayLines: ['x'], yestLines: [], date: '2026-12-13', fetchImpl });
+      return null;
+    } catch (e) { return e; }
+  };
+  const e401 = await runWith(async () => ({ ok: false, status: 401, text: async () => `{"error":{"message":"Incorrect API key: Bearer ${FAKE_KEY}"}}` }));
+  ok(e401 && !String(e401.message).includes(FAKE_KEY) && String(e401.message).includes('<redacted>'), 'DD4e 上游错误体回显密钥 → 错误消息里抹掉', String(e401?.message));
+  const eNet = await runWith(async () => { throw new Error(`connect failed (${FAKE_KEY})`); });
+  ok(eNet && !String(eNet.message).includes(FAKE_KEY), 'DD4f fetch 自身异常里夹带密钥 → 同样抹掉', String(eNet?.message));
+  ok(redactKey('x'.repeat(300), '').length === 160 && !redactKey('plain text', '').includes('<redacted>'), 'DD4g 空密钥不做替换，文本仍截断到 160');
+  ok(!redactKey(`Bearer ${FAKE_KEY} ok`, FAKE_KEY).includes(FAKE_KEY), 'DD4h redactKey 纯函数：命中即替换');
 }
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);
