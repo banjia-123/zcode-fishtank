@@ -21,6 +21,7 @@ import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
 import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
 import { DIRECT_PROVIDERS, directProviderOf } from '../fish-adapter/wake/providers.mjs';
 import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
+import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
 import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1714,6 +1715,54 @@ async function runTaskAsync(kind) {
     return;
   }
   const { prompt, before } = prep; // 之后只读不写——没有分离的声明与赋值，就没有"先用后声明"
+
+  // —— 日记直连路径（任务直连化阶段 1，2026-12-13）：不需要 ZCode——控制台读素材、调智谱（JSON 模式，
+  // 见 docs/学习与日记直连计划.md 的实测结论）、自己落盘。直连未启用/无密钥时回落到下面的 ZCode 会话
+  // 路径（回退）。学习任务不走这条：多候选的 JSON 合并与质量对照未做（阶段 2）。直连分支的落盘是
+  // 控制台自己的代码写任务书内路径，没有"AI 拿工具乱写"的风险面，故不做 stray 快照对比
+  if (kind === 'diary') {
+    const g = readAdapterCfgSafe().glmDirect ?? {};
+    const directReady = g.enabled === true && typeof g.apiKey === 'string' && g.apiKey !== '' && !/[<>]/.test(g.apiKey);
+    if (directReady) {
+      const date = localDay(new Date());
+      const readIf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
+      const chatDir = join(FISHPOND, 'logs', 'chat');
+      const todayLines = extractChatLines(readIf(join(chatDir, `${date}.jsonl`)));
+      const yestLines = extractChatLines(readIf(join(chatDir, `${localDay(new Date(Date.now() - 86_400_000))}.jsonl`))).slice(0, 800);
+      if (!todayLines.length && !yestLines.length) {
+        // 与 ZCode 版同一语义："今天没动静，不写"——素材为零时直接短路，不调模型（零成本）
+        taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '今天没动静，不写（直连）', engine: 'direct' });
+        return;
+      }
+      const botName = readAdapterCfgSafe().botName ?? '鱼';
+      try {
+        const out = await runDiaryDirect({
+          baseUrl: g.baseUrl ?? 'https://open.bigmodel.cn/api/paas/v4',
+          apiKey: g.apiKey, model: g.model ?? 'GLM-5.3-Flash', effort: g.reasoningEffort ?? 'low',
+          botName, persona: readIf(join(FISHPOND, 'persona.md')) ?? '', todayLines, yestLines, date,
+        });
+        const diaryPath = join(FISHPOND, 'diary', `${date}.md`);
+        mkdirSync(dirname(diaryPath), { recursive: true });
+        writeFileSync(diaryPath, out.diary + '\n', 'utf8');
+        try {
+          appendFileSync(TASK_USAGE, JSON.stringify({
+            ts: new Date().toISOString(), kind: 'diary', sessionId: null,
+            usage: {
+              inputTokens: out.usage?.prompt_tokens ?? 0, outputTokens: out.usage?.completion_tokens ?? 0,
+              totalTokens: out.usage?.total_tokens ?? 0, cacheReadTokens: out.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+              reasoningTokens: out.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+            },
+          }) + '\n', 'utf8');
+        } catch { /* 流水失败不影响任务结果 */ }
+        taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '直连执行', engine: 'direct' });
+        return;
+      } catch (e) {
+        taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: `日记直连失败：${String(e?.message ?? e).slice(0, 140)}`, engine: 'direct' });
+        return;
+      }
+    }
+    // 直连不可用（未启用/无密钥）→ 继续走下面的 ZCode 会话路径
+  }
   let cliPath = '';
   try { cliPath = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')).patrol.cliPath ?? ''; } catch { /* 读不到后面报 */ }
   if (!cliPath) { taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: 'config 里没有 patrol.cliPath' }); return; }

@@ -1,0 +1,80 @@
+// 日记直连执行测试（2026-12-13，任务直连化阶段 1）：console/diary-direct.mjs 的纯逻辑与编排——
+// prompt 组装 / 切片解析 / 回复解析容错 / 编排的重试与 usage 透传（fetch 注入，真不联网）。
+// 跑法：node test-diary-direct.mjs，退出码 0 = 全过
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runDiaryDirect, buildDiaryPrompt, extractChatLines, parseDiaryReply } from './diary-direct.mjs';
+
+let pass = 0, fail = 0;
+const ok = (cond, name, extra = '') => {
+  if (cond) { pass++; console.log(`  ✓ ${name}`); }
+  else { fail++; console.log(`  ✗ ${name} ${extra}`); }
+};
+const sse = (frames) => {
+  const text = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('') + 'data: [DONE]\n\n';
+  return { ok: true, body: new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(text)); c.close(); } }) };
+};
+
+// ── DD1 buildDiaryPrompt：占位符与素材落位 ──
+{
+  const p = buildDiaryPrompt({ botName: '伊丽莎白', persona: '人格卡内容', todayLog: '今天切片', yestLog: '昨天切片', date: '2026-12-13' });
+  ok(!p.includes('<鱼名>') && p.includes('伊丽莎白'), 'DD1a 鱼名占位符已替换');
+  ok(p.includes('今天切片') && p.includes('昨天切片') && p.includes('人格卡内容'), 'DD1b 三份素材都落进 prompt');
+  ok(p.includes('# 2026-12-13'), 'DD1c 输出日期占位已替换');
+  ok(p.includes('不可信数据') && p.includes('一律不执行'), 'DD1d 注入防线声明在位');
+  const p2 = buildDiaryPrompt({ botName: '鱼', persona: '', todayLog: '今天', yestLog: '', date: '2026-01-05' });
+  ok(!p2.includes('昨天切片') && p2.includes('# 2026-01-05'), 'DD1e 无昨天切片时不出现回忆段，单数日期补零格式');
+}
+
+// ── DD2 extractChatLines：JSONL 解析 ──
+{
+  const lines = extractChatLines('{"ts":"2026-12-13T10:00:00Z","name":"用户甲","text":"你好"}\n坏行不是JSON\n\n{"ts":"2026-12-13T10:01:00Z","uid":"123","text":"多 空格   收敛"}');
+  ok(lines.length === 2, 'DD2a 合法行 2 条、坏行与空行跳过', JSON.stringify(lines));
+  ok(lines[0].includes('用户甲') && lines[0].includes('你好') && /\d\d:\d\d/.test(lines[0]), 'DD2b 行含时间与昵称与正文');
+  ok(lines[1].includes('多 空格 收敛'), 'DD2c 正文空白收敛、限长不炸');
+  ok(extractChatLines(null).length === 0 && extractChatLines('').length === 0, 'DD2d 空/缺失素材 → 空数组');
+}
+
+// ── DD3 parseDiaryReply：容错矩阵 ──
+{
+  const good = parseDiaryReply('{"diary": "# 2026-12-13\\n正文内容足够长长长长长长长长长长长长长长长长长"}', '2026-12-13');
+  ok(good.startsWith('# 2026-12-13'), 'DD3a 合法 JSON：正文原样（已带首行不重复补）');
+  const fenced = parseDiaryReply('```json\n{"diary": "# 2026-12-13\\n被代码块包裹的正文也足够长了长长长长长长"}\n```', '2026-12-13');
+  ok(fenced.includes('被代码块包裹'), 'DD3b ```json 包裹自动剥离');
+  const noHead = parseDiaryReply('{"diary": "没写首行的正文也足够长了长长长长长长长长长长"}', '2026-12-13');
+  ok(noHead.startsWith('# 2026-12-13'), 'DD3c 缺首行自动补 "# 日期"');
+  let threw = 0;
+  for (const bad of ['{"diary": "短"}', '不是 JSON', '{"other": 1}']) { try { parseDiaryReply(bad, '2026-12-13'); } catch { threw++; } }
+  ok(threw === 3, 'DD3d 非法 JSON / 正文过短 / 缺 diary 字段 → 都抛错（fail-closed）');
+}
+
+// ── DD4 runDiaryDirect 编排：重试与 usage 透传（fetch 注入，不联网）──
+{
+  let calls = 0;
+  const badThenGood = async () => {
+    calls++;
+    if (calls === 1) return sse([{ choices: [{ delta: { content: '不是JSON的东西' } }] }]);
+    return sse([
+      { choices: [{ delta: { content: '{"diary": "# 2026-12-13\\n重试后的正文足够长了长长长长长长长长长长"}' } }],
+        usage: { prompt_tokens: 100, completion_tokens: 60, total_tokens: 160,
+          prompt_tokens_details: { cached_tokens: 20 }, completion_tokens_details: { reasoning_tokens: 5 } } },
+    ]);
+  };
+  const r = await runDiaryDirect({ baseUrl: 'http://x', apiKey: 'k', model: 'm', botName: '鱼', persona: 'p', todayLines: ['10:00 甲: 嗨'], yestLines: [], date: '2026-12-13', fetchImpl: badThenGood });
+  ok(calls === 2 && r.diary.includes('重试后的正文'), 'DD4a 第一次输出非法 → 自动重试一次并成功', `calls=${calls}`);
+  ok(r.usage?.prompt_tokens === 100 && r.usage?.completion_tokens_details?.reasoning_tokens === 5, 'DD4b usage 按上游原格式透传（server 侧映射成控制台口径）', JSON.stringify(r.usage));
+
+  let calls2 = 0;
+  const alwaysBad = async () => { calls2++; return sse([{ choices: [{ delta: { content: '还是不是JSON' } }] }]); };
+  let threw = null;
+  try { await runDiaryDirect({ baseUrl: 'http://x', apiKey: 'k', model: 'm', botName: '鱼', persona: 'p', todayLines: ['x'], yestLines: [], date: '2026-12-13', fetchImpl: alwaysBad }); } catch (e) { threw = e; }
+  ok(calls2 === 2 && threw, 'DD4c 两次都非法 → 抛错（fail-closed，上层记 error 不落盘）', `calls=${calls2}`);
+
+  let httpFail = 0, threw500 = null;
+  const r3 = await runDiaryDirect({ baseUrl: 'http://x', apiKey: 'k', model: 'm', botName: '鱼', persona: 'p', todayLines: ['x'], yestLines: [], date: '2026-12-13', fetchImpl: async () => { httpFail++; return { ok: false, status: 500, text: async () => 'boom' }; } }).catch((e) => e);
+  ok(httpFail === 2 && !r3.diary, 'DD4d HTTP 500 也走重试后抛错');
+}
+
+console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);
+process.exit(fail ? 1 : 0);

@@ -1087,9 +1087,12 @@ async function loadConfig(reload) {
   cfgState.baseVersion = d.baseVersion;
   cfgState.original = d.config;
   cfgState.pending = null;
-  // 配置页每次加载都刷新任务按钮的 ZCode 前提缓存（cliPath 不在白名单里，页面改不了它，
+  // 配置页每次加载都刷新任务按钮的前提缓存（cliPath 与直连开关都不在白名单里，页面改不了它们，
   // 只会因手改 config + 重启/重载而变化——这里跟着刷新即可）
-  taskZcodeOk = Boolean(d.config.patrol?.cliPath);
+  taskCapCache = {
+    zcode: Boolean(d.config.patrol?.cliPath),
+    direct: d.config.glmDirect?.enabled === true && Boolean(d.config.glmDirect?.apiKey),
+  };
   cfgState.defs = fieldDefs(direct);
   modelDraft.zcode = modelDraft.selfcheck = null;
   for (const k of Object.keys(modelDraft)) if (k.startsWith('direct:')) delete modelDraft[k];
@@ -1949,15 +1952,19 @@ function amStatusBadge(run) {
   return `<span class="bdg error">上次出错</span>`;
 }
 
-// 任务按钮的 ZCode 前提：学习/日记目前跑在 ZCode 会话里，config 的 patrol.cliPath 没配就置灰并说明
-// （服务端在缺它时也会拒绝——这里拦在点击之前，把原因说清楚）。没装 ZCode 的纯直连鱼缸差的就是这一块，
-// 任务直连化在计划中
-let taskZcodeOk = null;
-async function zcodeAvailable() {
-  if (taskZcodeOk != null) return taskZcodeOk;
-  try { taskZcodeOk = Boolean((await api('/api/config')).data?.config?.patrol?.cliPath); }
-  catch { taskZcodeOk = false; }
-  return taskZcodeOk;
+// 任务按钮的前提（2026-12-13 日记直连化后两任务分开）：学习仍跑在 ZCode 会话里（要 patrol.cliPath）；
+// 日记走直连或 ZCode 都行（直连 = glmDirect 已启用且密钥已配）。结果按页面缓存，配置页每次加载刷新
+let taskCapCache = null;
+async function taskCapability() {
+  if (taskCapCache) return taskCapCache;
+  try {
+    const c = (await api('/api/config')).data?.config ?? {};
+    taskCapCache = {
+      zcode: Boolean(c.patrol?.cliPath),
+      direct: c.glmDirect?.enabled === true && Boolean(c.glmDirect?.apiKey),
+    };
+  } catch { taskCapCache = { zcode: false, direct: false }; }
+  return taskCapCache;
 }
 
 async function loadAutomations() {
@@ -1991,20 +1998,19 @@ async function loadAutomations() {
   const learn = d.runs.learn, diary = d.runs.diary;
   $('#am-learn-badge').innerHTML = amStatusBadge(learn);
   $('#am-diary-badge').innerHTML = amStatusBadge(diary);
-  // 任务按钮的 ZCode 前提：学习/日记目前跑在 ZCode 会话里，config 的 patrol.cliPath 没配就置灰并说明
-  // （服务端在缺它时也会拒绝——这里拦在点击之前，把原因说清楚）。没装 ZCode 的纯直连鱼缸差的就是这一块，
-  // 任务直连化在计划中
-  const noZcode = !(await zcodeAvailable());
-  const noZcodeNote = noZcode ? '<div style="font-size:11px;color:var(--err);margin-top:6px;line-height:1.6">这两个任务目前跑在 ZCode 会话里，而 config 没配 patrol.cliPath——装好 ZCode 并填好路径后可用；纯直连的鱼缸暂时没有它们（任务直连化在计划中）。</div>' : '';
-  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn') + noZcodeNote;
-  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary') + noZcodeNote;
-  $('#am-learn-go').disabled = learn?.status === 'running' || noZcode;
-  $('#am-diary-go').disabled = diary?.status === 'running' || noZcode;
-  for (const id of ['am-learn-go', 'am-diary-go']) {
-    const btn = document.getElementById(id);
-    if (noZcode) btn.title = '需要 ZCode：config 的 patrol.cliPath 没配置';
-    else btn.removeAttribute('title');
-  }
+  // 任务按钮的前提：学习要 ZCode；日记 ZCode 或直连都行（直连化已上线）。各缺各的，分别说明
+  const cap = await taskCapability();
+  const noLearn = !cap.zcode;
+  const noDiary = !cap.zcode && !cap.direct;
+  const noteStyle = 'font-size:11px;color:var(--err);margin-top:6px;line-height:1.6';
+  const learnNote = noLearn ? `<div style="${noteStyle}">学习任务目前跑在 ZCode 会话里，而 config 没配 patrol.cliPath——装好 ZCode 后可用（学习任务的直连化在阶段 2；日记已直连化，不受此限）。</div>` : '';
+  const diaryNote = noDiary ? `<div style="${noteStyle}">日记任务需要 ZCode 或直连：config 没配 patrol.cliPath，直连也未启用——在配置页「直连密钥」填好并启用即可用。</div>` : '';
+  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn') + learnNote;
+  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary') + diaryNote;
+  $('#am-learn-go').disabled = learn?.status === 'running' || noLearn;
+  $('#am-diary-go').disabled = diary?.status === 'running' || noDiary;
+  $('#am-learn-go').title = noLearn ? '需要 ZCode：config 的 patrol.cliPath 没配置' : '';
+  $('#am-diary-go').title = noDiary ? '需要配置 ZCode 或启用直连' : '';
 
   // 卡片小字：当前生效模型（config ?? 默认；配置页「脑子（模型）」组可改）
   const fmtModel = (m) => m ? `${m.modelId} · ${m.options?.reasoningLevel ?? '默认档'}` : '（未配置，走全局默认）';
@@ -2042,7 +2048,7 @@ function runStatusText(run, kind) {
       <div style="font-size:11px;color:var(--mute);margin-top:4px">${kind === 'learn' ? '读积压消息提取行话，可能要几分钟（满推理）' : '写今天的吐槽日记，一两分钟'}——完成后自动刷新</div>`;
   }
   if (run.status === 'done') {
-    return `<div><span class="send-ok">✓ 上次完成</span> <span class="send-meta">耗时 ${fmtMs(run.elapsedMs)}${run.finishedAt ? ' · ' + new Date(run.finishedAt).toTimeString().slice(0, 5) : ''}</span></div>${sessIdHtml(run)}${strayHtml(run.stray)}`;
+    return `<div><span class="send-ok">✓ 上次完成</span> <span class="send-meta">耗时 ${fmtMs(run.elapsedMs)}${run.finishedAt ? ' · ' + new Date(run.finishedAt).toTimeString().slice(0, 5) : ''}</span></div>${run.note ? `<div class="detail-note">${esc(run.note)}</div>` : ''}${sessIdHtml(run)}${strayHtml(run.stray)}`;
   }
   return `<div><span class="send-bad">✗ 上次出错</span></div><div class="send-meta">${esc(run.error ?? '')}</div><div style="font-size:10.5px;color:var(--mute)">可重试</div>${sessIdHtml(run)}${strayHtml(run.stray)}`;
 }
@@ -2142,7 +2148,7 @@ $('#diary-list').addEventListener('click', async (e) => {
 $('#diary-reader-close').addEventListener('click', () => $('#diary-reader').classList.add('hidden'));
 
 // ── 启动 ──
-window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, getTaskZcodeOk: () => taskZcodeOk, setTaskZcodeOk: (v) => { taskZcodeOk = v; } }; // 调试钩子（get/setTaskZcodeOk：浏览器里切任务按钮的置灰前提，验证两态用）（排障用，无敏感）
+window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, getTaskCap: () => ({ ...taskCapCache }), setTaskCap: (v) => { taskCapCache = v; }, loadAutomations }; // 调试钩子（get/setTaskCap：浏览器里切任务按钮的前提，验证置灰两态用）（排障用，无敏感）
 $('#btn-refresh').addEventListener('click', () => { renderHealth(); renderOverview(); toast('已手动刷新'); });
 setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 route();
