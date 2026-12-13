@@ -315,7 +315,9 @@ export function createInbound(cfg, onebot, patrol = null) {
     ].join('\n');
 
     const payload = {
-      botId: cfg.zcode.botId,
+      // 留档字段（下游只写不读）：原先读 webhook 时代遗留的 cfg.zcode.botId——示例配置里早就没有
+      // zcode 段了，按示例新装的鱼缸收到第一条消息就会在这里 TypeError。selfId 是启动必填键，恒有值
+      botId: cfg.onebot.selfId,
       userId: String(event.user_id),
       chatType: isGroup ? 'group' : 'private',
       ...(isGroup ? { chatId: String(event.group_id) } : {}),

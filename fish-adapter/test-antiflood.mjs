@@ -29,7 +29,6 @@ const cfg = {
   allow: { groups: ['100', '200', '310', '450', '500', '610', '620'], private: ['1'], allowAllWhenEmpty: false },
   ownerQQ: '1',
   limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 1, maxDailyTotal: 200, maxRepliesPerGroupPer5Min: 5, maxWindow5MinMs: 300000, maxSegments: 4, busyMaxSegments: 2, maxTotalChars: 150 },
-  zcode: { botId: 't', secret: '', callbackUrl: '' },
   bannedWords: [],
   audit: {},
 };
