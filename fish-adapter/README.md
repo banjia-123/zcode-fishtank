@@ -28,7 +28,7 @@ QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 大模型（零
 inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webhook` 入站 + `/zcode`
 出站回调）已于 2026-11-28 整条切除——**`patrol.enabled: true` 是主开关；`patrol.cliPath`
 （ZCode CLI 的 zcode.cjs 路径）在未启用直连时为必填键，缺了启动即拒绝**（启用直连后唤醒不再
-经过 ZCode，这个键只剩控制台的学习/日记任务在用）。
+经过 ZCode，这个键只剩控制台的学习任务在用——写日记在直连启用时也走直连）。
 
 > **启用回滚链路前必读（2026-11-29 审计：前置条件从代码注释搬进文档，启用前逐条核对）**
 > 1. **启用方式是解注释，不是开关**：`adapter.mjs` 里 `startOutboxPolling(...)` 一行处于注释
@@ -67,7 +67,7 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
 2. **填 config.json**（照 `config.example.json`）：`onebot.accessToken/selfId`、`allow.groups/private`
    （fail-closed，空=全拒）、`ownerQQ`、`botName`、`patrol.enabled: true`；再加 `glmDirect` 段并启用直连
    （见下节）。`patrol.cliPath`（ZCode 安装目录 `resources/glm/zcode.cjs` 的绝对路径）在**未启用直连时必填，
-   缺了拒绝启动**；启用直连后适配器不再需要它，但控制台的学习/日记任务仍要
+   缺了拒绝启动**；启用直连后适配器不再需要它，只有控制台的学习任务还要它（写日记在直连启用时也走直连）
 3. **启动**：上线脚本 `../napcat/fish-online.ps1`（全家桶：NapCat + watchdog + 适配器 + 控制台），
    或单跑 `node adapter.mjs`；重启用 `node restart-adapter.mjs`
 4. **自检**：`curl http://127.0.0.1:3200/health` → `ok`；`/stats` 里 `patrol.transport` 是实际在用的
@@ -80,8 +80,9 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
 可用性：半个月里 ZCode 升级四次让她全群闭嘴或断链（新增工具漏禁→自检熔断、自检把幻觉名当真工具、
 升级后子进程启动即崩）。直连后这条链路上没有工具面、没有子进程、没有协议可漂移。
 
-**范围**：只换唤醒（业务唤醒、打回重写、试聊台共用同一个客户端）。学习/日记任务仍走控制台的
-ZCode 会话（要读写文件，99% 缓存命中）——把它们也改成直连的方案已调查完，是后续调整项目，
+**范围**：只换唤醒（业务唤醒、打回重写、试聊台共用同一个客户端）。学习任务仍走控制台的
+ZCode 会话（要读写文件、合并候选）——改成直连的方案已调查完，是后续调整项目；写日记 2026-12-13 起
+也走直连（控制台的 `console/diary-direct.mjs`，与唤醒共用 glmDirect 段的密钥与模型，目前只在智谱上验证过），
 见 [../docs/学习与日记直连计划.md](../docs/学习与日记直连计划.md)。
 
 **供应商**（2026-12-12 起不止智谱一家）：预置**智谱**、**DeepSeek**，另有一个**自定义（OpenAI 兼容）**入口。

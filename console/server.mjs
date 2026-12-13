@@ -683,21 +683,26 @@ async function apiPatchConfig(body) {
   if (applied('glmDirect.enabled') === true) {
     if (!filled(applied('glmDirect.apiKey'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先在页面「直连密钥」里填入所选供应商的 APIKey（glmDirect.apiKey）');
     if (!filled(applied('glmDirect.baseUrl')) && !P.baseUrl) throw httpErr(400, 'E_BAD_PARAM', `切到直连需要先填接口地址（glmDirect.baseUrl）——「${P.label}」没有默认地址`);
-    if (!filled(applied('glmDirect.model'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先选 glmDirect.model（聊天模型）');
+    if (!filled(applied('glmDirect.model'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先选 glmDirect.model（群聊唤醒和写日记共用的模型）');
   } else if (!filled(applied('patrol.cliPath'))) {
     throw httpErr(400, 'E_BAD_PARAM', '切回经 ZCode 链路需要 config.patrol.cliPath（ZCode CLI 的 zcode.cjs 路径）');
   }
   // 提示性警告（不阻断）
   const warnings = [];
   const after = applied;
-  if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('唤醒链路的开关在适配器启动时定死——应用后要点「现在重启适配器」才真正切换');
+  // 适配器的配置是启动时读一次的；日记任务跑在控制台里、每次运行现读配置（日记直连分支）——不用等重启
+  if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('唤醒链路的开关在适配器启动时定死——应用后要点「现在重启适配器」才真正切换；写日记不用等，下次点按钮就按新链路走');
   if (diff.some((d) => d.path === 'glmDirect.provider') && after('glmDirect.enabled') === true) {
     warnings.push(`直连供应商换成「${P.label}」：重启适配器后生效。她的人设是围着原来的模型调的，换一家语气可能变`);
+    // 日记直连的请求体照智谱的接口写、也只在智谱上实测过（console/diary-direct.mjs）——换到别家时把话说明白
+    if (P.id !== 'zhipu') warnings.push(P.id === 'custom'
+      ? '写日记也走这家，但日记直连还没适配自定义端点——换过来后「写今日日记」可能失败，不会自动退回 ZCode'
+      : `写日记也走这家，但日记直连还没在${P.label}上验证过——换过来后点一次「写今日日记」确认，失败不会自动退回 ZCode`);
   }
   if (after('glmDirect.reasoningEffort') === 'max') warnings.push('直连档位 max：最聪明但最慢最贵，回复可能明显变慢');
   if (diff.some((d) => d.path === 'glmDirect.model') && after('glmDirect.enabled') === true) {
     const picked = P.models.find((m) => m.id === after('glmDirect.model'));
-    if (picked && picked.tier !== 'Flash 档' && P.dearNote) warnings.push(`所选模型是${picked.tier}：${P.dearNote}，唤醒费用会跟着涨`);
+    if (picked && picked.tier !== 'Flash 档' && P.dearNote) warnings.push(`所选模型是${picked.tier}：${P.dearNote}，群聊唤醒和写日记的费用会跟着涨`);
   }
   // 直连实测：改了直连的供应商 / 地址 / 密钥 / 模型 / 档位 / 开关，就拿应用后的配置真调一次——填错的密钥、
   // 选了不可用的模型，在落盘之前就拦住，而不是等重启适配器后才发现她不说话。应用后走直连的，不过就拒绝；
