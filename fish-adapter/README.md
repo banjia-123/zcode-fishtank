@@ -27,8 +27,8 @@ QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 大模型（零
 老链路（信箱轮询 `.inbox/.outbox ⇄ ZCode 会话`）已退役：outbox 轮询代码保留作回滚路径，
 inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webhook` 入站 + `/zcode`
 出站回调）已于 2026-11-28 整条切除——**`patrol.enabled: true` 是主开关；`patrol.cliPath`
-（ZCode CLI 的 zcode.cjs 路径）在未启用直连时为必填键，缺了启动即拒绝**（启用直连后唤醒不再
-经过 ZCode，这个键只剩控制台的学习任务在用——写日记在直连启用时也走直连）。
+（ZCode CLI 的 zcode.cjs 路径）在未启用直连时为必填键，缺了启动即拒绝**（启用直连后唤醒不再经过
+ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode 回退链路在用）。
 
 > **启用回滚链路前必读（2026-11-29 审计：前置条件从代码注释搬进文档，启用前逐条核对）**
 > 1. **启用方式是解注释，不是开关**：`adapter.mjs` 里 `startOutboxPolling(...)` 一行处于注释
@@ -67,7 +67,7 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
 2. **填 config.json**（照 `config.example.json`）：`onebot.accessToken/selfId`、`allow.groups/private`
    （fail-closed，空=全拒）、`ownerQQ`、`botName`、`patrol.enabled: true`；再加 `glmDirect` 段并启用直连
    （见下节）。`patrol.cliPath`（ZCode 安装目录 `resources/glm/zcode.cjs` 的绝对路径）在**未启用直连时必填，
-   缺了拒绝启动**；启用直连后适配器不再需要它，只有控制台的学习任务还要它（写日记在直连启用时也走直连）
+   缺了拒绝启动**；启用直连后适配器与控制台的任务都不再需要它——这个键只剩经 ZCode 回退链路在用
 3. **启动**：上线脚本 `../napcat/fish-online.ps1`（全家桶：NapCat + watchdog + 适配器 + 控制台），
    或单跑 `node adapter.mjs`；重启用 `node restart-adapter.mjs`
 4. **自检**：`curl http://127.0.0.1:3200/health` → `ok`；`/stats` 里 `patrol.transport` 是实际在用的
@@ -80,12 +80,11 @@ inbox 仅做留档与滚动清理。webhook 链路（POST ZCode `/api/bots/webho
 可用性：半个月里 ZCode 升级四次让她全群闭嘴或断链（新增工具漏禁→自检熔断、自检把幻觉名当真工具、
 升级后子进程启动即崩）。直连后这条链路上没有工具面、没有子进程、没有协议可漂移。
 
-**范围**：只换唤醒（业务唤醒、打回重写、试聊台共用同一个客户端）。学习任务仍走控制台的
-ZCode 会话（要读写文件、合并候选）——改成直连的方案已调查完，是后续调整项目；写日记 2026-12-13 起
-也走直连（控制台的 `console/diary-direct.mjs`，与唤醒共用 glmDirect 段的密钥与模型，请求体按同一份
-供应商档案拼：DeepSeek 带流式用量参数，自定义端点只发最稳的基本字段、JSON 输出靠解析层兜底）。
-真实验证范围：智谱全通过；DeepSeek 与自定义没实测过（无密钥），
-见 [../docs/学习与日记直连计划.md](../docs/学习与日记直连计划.md)。
+**范围**：唤醒直连之后，学习与日记 2026-12-13 起也改直连（`console/learn-direct.mjs` / `console/diary-direct.mjs`，
+与唤醒共用 glmDirect 段的密钥与模型，请求体按同一份供应商档案拼：DeepSeek 带流式用量参数，自定义端点只发
+最稳的基本字段、JSON 输出靠解析层兜底）——控制台读好素材、一次请求（不带任何工具）、校验合并后自己落盘，
+游标由代码推进；直连没启用时任务仍走 ZCode 会话的旧路径当回退。真实验证范围：智谱全通过；DeepSeek 与
+自定义没实测过（无密钥），见 [../docs/学习与日记直连计划.md](../docs/学习与日记直连计划.md)。
 
 **供应商**（2026-12-12 起不止智谱一家）：预置**智谱**、**DeepSeek**，另有一个**自定义（OpenAI 兼容）**入口。
 每家长什么样——接口地址、思考参数怎么传、认哪些档位、模型清单、收哪些图片格式——写在

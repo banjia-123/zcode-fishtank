@@ -407,15 +407,12 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .frow .provrow select{flex:1;width:0;min-width:0}
 .frow .btn.sm{height:26px;padding:0 10px;font-size:11px;white-space:nowrap}
 /* 模型卡的两个小节（2026-12-13）：「直连」/「经 ZCode」——对应最上面「唤醒链路」的两个选项，哪一组模型走哪条链路
-   一眼分得清。左边链路名，右边一条线，线尾一句"这条链路管哪些事"；页面上选中的那条亮一点 */
+   一眼分得清。左边链路名，右边一条线，线尾一句"这条链路管哪些事"；页面上选中的那条亮一点。
+   直连画面下「经 ZCode」小节整个不出现（直连时 ZCode 侧没有还生效的组），所以 .subhead 只在小节存在时渲染 */
 .cfg-body .subhead{display:flex;align-items:center;gap:8px;margin:12px 0 4px;font-size:10.5px;font-weight:600;color:var(--mute);letter-spacing:.06em}
 .cfg-body .subhead.on{color:#cfe6ff}
 .cfg-body .subhead::after{content:'';order:1;flex:1;height:1px;background:var(--line)}
 .cfg-body .subhead .use{order:2;font-weight:400;letter-spacing:0;color:var(--mute)}
-/* 小节下面的一句说明（直连画面里，ZCode 订阅条目的短说明） */
-.cfg-body .subnote{padding:2px 0 4px;font-size:10px;line-height:1.5;color:#7c96b2}
-/* 没装 ZCode 时学习行的说明（代替三件套） */
-.frow .na-note{font-size:11px;line-height:1.6;color:var(--mute);padding:6px 10px;border:1px dashed var(--line-2);border-radius:6px}
 /* 预览弹窗"直连实测通过"后面的补充（测的是哪一路） */
 .warn-list .w .sub{color:var(--mute)}
 

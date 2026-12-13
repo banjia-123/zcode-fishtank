@@ -84,9 +84,10 @@ export function redactKey(text, apiKey) {
 }
 
 // 调用（SSE 最小客户端，与任务直连实测脚本同款——那三条实测就是这条路验出来的）。fetchImpl：测试注入。
+// 被 learn-direct.mjs 共用（prompt 传数组 = 图片块在前文字在后的 multipart 形态，content 原样放行）。
 // profile：供应商档案（fish-adapter/wake/providers.mjs 的形状），调用方按 config 取好传入；不传保持智谱写法
-// （兼容直接调用，测试锁定这条兼容路径）。抛出去的一律是抹过密钥的 Error（带 redacted 标记，runDiaryDirect 重抛时不再二次包装）
-async function callChat({ baseUrl, apiKey, model, effort, prompt, profile, fetchImpl }) {
+// （兼容直接调用，测试锁定这条兼容路径）。抛出去的一律是抹过密钥的 Error（带 redacted 标记，重抛时不再二次包装）
+export async function callChat({ baseUrl, apiKey, model, effort, prompt, profile, fetchImpl }) {
   const doFetch = fetchImpl ?? fetch;
   const fail = (msg) => Object.assign(new Error(msg), { redacted: true });
   try {

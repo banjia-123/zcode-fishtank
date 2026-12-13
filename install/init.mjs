@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 轻方案安装器 · 第二步：初始化鱼缸（2026-11-29；2026-12-13 直连优先）
-// 问答生成 config（直连密钥是第 6 问；ZCode CLI 是可选项——只影响回退链路与学习任务）→
+// 问答生成 config（直连密钥是第 6 问；ZCode CLI 是可选项——只影响回退链路）→
 // 复制 fishpond 模板 → 写 guard 的 hook 注册配置（fishpond/.zcode/config.json）→
 // 生成守卫白名单文件 → 冒烟自检（占位符残留/人格卡/大脑按模式检查/端口占用）→ 打印接下来。
 // 幂等：config.json/fishpond/ 任何一样已存在就跳过那步，不覆盖人工成果。
@@ -101,7 +101,7 @@ if (directOn) {
 }
 if (cliPath && !existsSync(cliPath)) {
   warn++;
-  console.log(`  ⚠ patrol.cliPath 指的文件不存在：${cliPath}——ZCode 回退链路与学习任务用不了它（纯直连不受影响）。装好 ZCode 后改 config，或把这个值清空`);
+  console.log(`  ⚠ patrol.cliPath 指的文件不存在：${cliPath}——ZCode 回退链路用不了它（纯直连不受影响）。装好 ZCode 后改 config，或把这个值清空`);
 }
 
 if (existsSync(join(PKG, 'napcat', 'unpacked', 'napcat.bat'))) console.log('  ✓ NapCat 在位：napcat/unpacked/napcat.bat');

@@ -39,7 +39,7 @@ export const DOWNLOAD_URLS = () =>
   (process.env.FISH_INSTALL_MIRRORS ?? '|https://gh-proxy.com/|https://ghfast.top/')
     .split('|').map((p) => p + NAPCAT_URL);
 
-// ZCode CLI 探测顺序（可选键：只影响 ZCode 回退链路与学习任务；纯直连不需要，
+// ZCode CLI 探测顺序（可选键：只影响 ZCode 回退链路；纯直连不需要，
 // 直连已启用时适配器根本不查它）：FISH_INSTALL_ZCODE_PROBE 测试注入优先；真实机器按常见安装位置逐个 existsSync
 export const ZCODE_PROBE_PATHS = () => [
   process.env.FISH_INSTALL_ZCODE_PROBE,
@@ -125,14 +125,14 @@ export async function ensureConfig() {
     if (/\s/.test(apiKey) || /[<>]/.test(apiKey)) { console.log('  ✗ APIKey 是一长串不含空白的字符（可能是没复制完整），再来一次'); continue; }
     break;
   }
-  // ZCode CLI：可选项——只影响 ZCode 回退链路与学习任务（写日记在直连下就能用），纯直连不需要它
+  // ZCode CLI：可选项——只影响 ZCode 回退链路（聊天 / 学习 / 日记 2026-12-13 起都走直连），纯直连不需要它
   let cliPath = findZcodeCli();
   if (cliPath) {
     cliPath = cliPath.replace(/\\/g, '/');
-    const a = await ask(`探测到 ZCode CLI：${cliPath}\n   要 ZCode 回退链路与学习任务就回车启用；纯直连（不碰 ZCode）输入 n 跳过：`);
+    const a = await ask(`探测到 ZCode CLI：${cliPath}\n   要 ZCode 回退链路就回车启用；纯直连（不碰 ZCode）输入 n 跳过：`);
     if (/^n/i.test(a.trim())) cliPath = '';
   } else {
-    const a = await ask('ZCode CLI 没找到（可选：只影响 ZCode 回退链路与学习任务，纯直连不需要）。\n   要用就粘贴 zcode.cjs 的完整路径，回车跳过：');
+    const a = await ask('ZCode CLI 没找到（可选：只影响 ZCode 回退链路，纯直连不需要）。\n   要用就粘贴 zcode.cjs 的完整路径，回车跳过：');
     cliPath = a.trim() ? a.trim().replace(/\\/g, '/') : '';
   }
   const token = genToken();

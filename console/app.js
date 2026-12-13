@@ -745,15 +745,16 @@ const BASE_DEFS = [
 // 模型组（第 4 张卡）按唤醒链路模式生成（2026-12-12 直连）。「聊天模型」在直连时写 glmDirect 段——直接调所选
 // 供应商的接口（供应商长什么样见 fish-adapter/wake/providers.mjs，由 /api/config 下发），没有供应商可选，
 // 档位认哪些值由档案定；在经 ZCode 时写 patrol.model 段。自检模型属于工具面自检，只在经 ZCode 时存在。
-// 哪条链路跑什么（2026-12-13 日记直连化后）——直连：群聊唤醒 + 写日记，共用同一组供应商 / 密钥 / 模型；经 ZCode：
-// 学习任务（两种链路下都只在它上面跑），外加回到经 ZCode 时的群聊 / 日记 / 自检。卡片里按这两个小节排
+// 哪条链路跑什么（2026-12-13 两任务都直连化后）——直连：群聊唤醒 + 学习 + 写日记，共用同一组供应商 / 密钥 / 模型；
+// 经 ZCode：回退链路——切回它时才有聊天 / 学习 / 日记 / 自检四组（任务的 tasks.*Model 那时才生效）。卡片里按这两个小节排，
+// 直连画面下「经 ZCode」小节整个不出现（里面没有还生效的组）
 const TRANSPORT_DEF = {
   path: 'glmDirect.enabled', label: '唤醒链路', type: 'transport', group: 3,
 };
-// 这一行两边各是什么，跟着当前选的链路说（直连比经 ZCode 多一句"写日记也走它"）
+// 这一行两边各是什么，跟着当前选的链路说
 const transportHint = (direct) => (direct
-  ? '直连：不经 ZCode，直接调所选供应商的接口——群聊唤醒和写日记都走它。经 ZCode：回退链路，学习任务只在它上面跑。切换后要点「现在重启适配器」'
-  : '直连：不经 ZCode，直接调所选供应商的接口，群聊唤醒和写日记都走它；经 ZCode：回退链路。切换后要点「现在重启适配器」');
+  ? '直连：不经 ZCode，直接调所选供应商的接口——群聊唤醒、学习和写日记都走它。经 ZCode：回退链路，学习与日记的 ZCode 模型组只在它上面生效。切换后要点「现在重启适配器」'
+  : '直连：不经 ZCode，直接调所选供应商的接口，群聊唤醒、学习和写日记都走它；经 ZCode：回退链路。切换后要点「现在重启适配器」');
 // 直连供应商与接口地址：只在直连模式下显示。地址预填所选供应商的默认地址，走中转 / 换端点时才改。
 // 老配置没写 provider = 智谱，所以这一项的"原值"缺省按智谱比
 const PROVIDER_DEF = {
@@ -767,16 +768,17 @@ const BASEURL_DEF = {
 // 直连密钥：两种链路模式下都显示——还没填密钥时「直连」是灰的，这行藏起来就成了死局
 const KEY_DEF = {
   path: 'glmDirect.apiKey', label: '直连密钥', type: 'secret', veil: true, group: 3,
-  hint: '所选直连供应商的 APIKey，群聊唤醒和写日记共用。只存在本机 config.json，页面不回显；预览时会用它实测一次，通过才能应用',
+  hint: '所选直连供应商的 APIKey，群聊唤醒、学习和写日记共用。只存在本机 config.json，页面不回显；预览时会用它实测一次，通过才能应用',
 };
 const CHAT_TRIO_ZCODE = [
   { path: 'patrol.model.providerId', label: '聊天·供应商', type: 'provider', trio: 'chat', trioLabel: '聊天模型', group: 3, hint: '经 ZCode 链路在用的模型，改它请保持「唤醒链路」选着经 ZCode' },
   { path: 'patrol.model.modelId', label: '聊天·模型', type: 'model', provPath: 'patrol.model.providerId', trio: 'chat', group: 3 },
   { path: 'patrol.model.reasoningLevel', label: '聊天·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'chat', group: 3 },
 ];
-// 学习任务：两种链路下都跑在 ZCode 会话里（学习的直连化是阶段 2，还没做）——没装 ZCode 的机器上这一行降级成一句说明
+// 学习的 ZCode 模型组：只在经 ZCode 时生效（2026-12-13 学习直连化——直连启用后「立即学习」用上面直连那一组，
+// 这一组改了没有作用，直连画面里不显示，省得改了半天不生效）
 const LEARN_TRIO = [
-  { path: 'tasks.learnModel.providerId', label: '学习·供应商', type: 'provider', trio: 'learn', trioLabel: '学习任务模型', group: 3, hint: '「立即学习」按钮用——跑在 ZCode 会话里，两种链路下都是；不配走默认 GLM-5.3-Flash/low' },
+  { path: 'tasks.learnModel.providerId', label: '学习·供应商', type: 'provider', trio: 'learn', trioLabel: '学习任务模型', group: 3, hint: '「立即学习」按钮用，只在经 ZCode 时生效——直连后学习改用直连那一组；不配走默认 GLM-5.3-Flash/low' },
   { path: 'tasks.learnModel.modelId', label: '学习·模型', type: 'model', provPath: 'tasks.learnModel.providerId', trio: 'learn', group: 3 },
   { path: 'tasks.learnModel.reasoningLevel', label: '学习·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'learn', group: 3 },
 ];
@@ -794,18 +796,18 @@ const SELFCHECK_TRIO = [
 ];
 // 直连的聊天组：[供应商名（静态）| 模型 | 档位]，随当前供应商的档案生成。智谱 / DeepSeek 按档案认 low / high / max；
 // 自定义端点各家写法不同、传错有的直接拒绝，所以不传档位——档位格是静态的，模型名手填。
-// 这一组建连日记一起供（2026-12-13 日记直连化）。日记的请求体已按供应商档案拼（diary-direct.mjs，与唤醒同一份档案：
+// 这一组建连学习、日记一起供（2026-12-13 两任务直连化）。学习 / 日记的请求体已按供应商档案拼（与唤醒同一份档案：
 // DeepSeek 带流式用量，自定义只发最稳的基本字段、JSON 输出靠解析层兜底）——但真实验证过的仍只有智谱，照实说
 function chatTrioDirect(P = currentProvider()) {
   const custom = P.id === 'custom';
   const diaryNote = P.id === 'zhipu' ? ''
-    : custom ? '。日记对这家只发最稳的基本参数、还没验证过'
-      : '。日记直连还没在这家验证过，换过来后点一次「写今日日记」确认';
+    : custom ? '。学习与日记对这家只发最稳的基本参数、还没验证过'
+      : '。学习与日记直连还没在这家验证过，换过来后各点一次按钮确认';
   return [
     {
-      path: 'glmDirect.model', label: '直连·模型', type: 'model-direct', trio: 'chat', trioLabel: '聊天 · 日记', group: 3,
+      path: 'glmDirect.model', label: '直连·模型', type: 'model-direct', trio: 'chat', trioLabel: '聊天 · 学习 · 日记', group: 3,
       lead: custom ? '自定义直连' : `${directName(P.id)}直连`,
-      hint: `群聊唤醒和「写今日日记」共用这一组：聊天改完要重启适配器，日记不用、下次点按钮就按新配置走${diaryNote}`,
+      hint: `群聊唤醒、「立即学习」、「写今日日记」共用这一组：聊天改完要重启适配器，学习与日记不用、下次点按钮就按新配置走${diaryNote}`,
       // 模型格的悬停说明（原来写在这行标签下，那块位置让给上面这句"谁在用"）
       note: custom
         ? '填对方文档里的模型名（「拉取模型列表」问得到的会变成可选的建议）'
@@ -817,9 +819,9 @@ function chatTrioDirect(P = currentProvider()) {
   ];
 }
 const chatTrio = (direct) => (direct ? chatTrioDirect() : CHAT_TRIO_ZCODE);
-// 当前唤醒链路模式下生效的字段表：直连多出供应商 / 地址两行，聊天组随模式换，自检组和日记的 ZCode 组只在经 ZCode 时有
+// 当前唤醒链路模式下生效的字段表：直连多出供应商 / 地址两行，聊天组随模式换；学习 / 日记 / 自检的 ZCode 组只在经 ZCode 时有
 const fieldDefs = (direct) => (direct
-  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...LEARN_TRIO]
+  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect()]
   : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO]);
 
 const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态
@@ -1045,38 +1047,27 @@ function renderCard(gi) {
     <div class="cfg-body">${groupRows(gi).map((r) => renderRow(r)).join('')}</div>
   </div>`;
 }
-// 模型卡片：唤醒链路切换在最上面，底下按链路分两个小节——「直连」（供应商 / 地址 / 密钥 / 聊天·日记）和「经 ZCode」
-// （学习 / 日记 / 自检），哪一组走哪条链路一眼分得清。随链路变的几个槽位见 switchTransport（只换槽位，密钥行、学习行
-// 不动）。供应商 / 地址两行只在直连时有，放在单独的槽位里——换供应商时整段重画（switchProvider：地址跟着换、提示跟着换）
+// 模型卡片：唤醒链路切换在最上面，底下按链路分两个小节——「直连」（供应商 / 地址 / 密钥 / 聊天 · 学习 · 日记）和
+// 「经 ZCode」（聊天 / 学习 / 日记 / 自检），哪一组走哪条链路一眼分得清。随链路变的几个槽位见 switchTransport
+// （只换槽位，密钥行不动）。供应商 / 地址两行只在直连时有，放在单独的槽位里——换供应商时整段重画
+// （switchProvider：地址跟着换、提示跟着换）。直连画面下「经 ZCode」小节整个不出现（直连时 ZCode 侧没有还生效的组）
 const MODEL_NOTE = '下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。直连的模型下拉不受此限——它不经 ZCode。';
-// 直连模式下只剩学习一组用 ZCode 的模型下拉：上面那段长说明只跟它有关，换成一句短的贴在「经 ZCode」小节下面
-const MODEL_NOTE_SHORT = '带「订阅🎫」的条目在 ZCode 无头会话里不可用——请从按量条目里选。';
 // 一个小节标题：链路名 + 一条线 + 线尾一句"这条链路管哪些事"
 const subhead = (text, use, on) => `<div class="subhead${on ? ' on' : ''}">${esc(text)}<span class="use">${esc(use)}</span></div>`;
 // 卡片顶部的 ZCode 订阅条目长说明：只在经 ZCode 的画面——四组都是 ZCode 的模型下拉，才用得上这一段
 const topNote = (direct) => (direct ? '' : `<div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">${MODEL_NOTE}</div>`);
-// 没装 ZCode（config 里没有 patrol.cliPath）时学习行的样子：三件套摆着也用不了，不如说清楚为什么
-function learnUnavailable() {
-  return `<div class="frow" data-row="tasks.learnModel"><div class="flabel">学习任务模型</div><div class="na-note">这台机器上用不了：学习还只在 ZCode 会话里跑，而 config 里没有 patrol.cliPath（没装 ZCode）。装好 ZCode 后可用；学习的直连化是阶段 2，还没做。写日记不受影响——走上面的直连。</div></div>`;
-}
 const hasZcode = () => Boolean(cfgState.original?.patrol?.cliPath);
-// 两个小节标题：左边链路名，右边一条线，线的末尾写这条链路管哪些事。on = 当前页面上选的就是这条链路
 function subheads(direct) {
-  const cliOk = hasZcode();
   return {
-    direct: subhead('直连', direct ? '群聊唤醒 · 写日记' : '未启用——备好密钥，切过去就能用', direct),
-    zcode: subhead('经 ZCode', direct ? (cliOk ? '学习任务' : '学习任务——这台机器没装 ZCode') : '群聊唤醒 · 学习 · 写日记 · 自检', !direct),
+    direct: subhead('直连', direct ? '群聊唤醒 · 学习 · 写日记' : '未启用——备好密钥，切过去就能用', direct),
+    zcode: direct ? '' : subhead('经 ZCode', '群聊唤醒 · 学习 · 写日记 · 自检', true),
   };
 }
-// 没装 ZCode（config 里没有 patrol.cliPath）时学习行降级成一句说明——三件套摆着也用不了，不如说清楚为什么。
-// 只在直连的画面下降级：回到经 ZCode 的画面仍给三件套（那种配置是手改出来的，不改它原有的样子）
-const learnRow = (direct) => (hasZcode() || !direct ? renderRow(LEARN_TRIO, modelDraft.learn) : learnUnavailable());
 // 唤醒链路那一行：说明跟着页面上选的链路走，选中态也按页面上的来（切过还没应用时不弹回配置里的值）
 const transportRow = () => renderRow([{ ...TRANSPORT_DEF, hint: transportHint(radioDirect()) }], { [TRANSPORT_DEF.path]: radioDirect() });
 // 页面上选的是不是直连（单选还没画出来时按 false 算）
 const radioDirect = () => document.querySelector(`input[name="${CSS.escape(TRANSPORT_DEF.path)}"]:checked`)?.value === 'direct';
 function renderModelCard(direct) {
-  const cliOk = hasZcode();
   const sh = subheads(direct);
   return `<div class="cfg-card" id="cfg-card-models">
     <div class="card-head"><h2>${GROUPS[3]}</h2></div>
@@ -1089,9 +1080,8 @@ function renderModelCard(direct) {
       ${renderRow([KEY_DEF])}
       <div id="cfg-direct-chat-slot">${direct ? renderRow(chatTrioDirect(), modelDraft[draftKey(true)]) : ''}</div>
       <div id="cfg-sub-zcode">${sh.zcode}</div>
-      <div id="cfg-modelnote-slot">${direct && cliOk ? `<div class="subnote">${MODEL_NOTE_SHORT}</div>` : ''}</div>
       <div id="cfg-chat-slot">${direct ? '' : renderRow(CHAT_TRIO_ZCODE, modelDraft.zcode)}</div>
-      <div id="cfg-learn-slot">${learnRow(direct)}</div>
+      <div id="cfg-learn-slot">${direct ? '' : renderRow(LEARN_TRIO, modelDraft.learn)}</div>
       <div id="cfg-diary-slot">${direct ? '' : renderRow(DIARY_TRIO, modelDraft.diary)}</div>
       <div id="cfg-selfcheck-slot">${direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck)}</div>
     </div>
@@ -1150,15 +1140,15 @@ async function loadConfig(reload) {
   if (reload) toast('已重载（未应用的修改已丢弃）');
 }
 
-// 切换唤醒链路（页面上，还没应用）：按链路走的行各自换到另一套——直连这边（供应商 / 地址、聊天 · 日记）和
-// 经 ZCode 那边（聊天、日记、自检）互斥出现，唤醒链路行的说明和小节标题跟着换。只换槽位——密钥行、装了 ZCode 时
-// 的学习行 DOM 不动，已改的值自然留住；被换掉那几组的修改存进草稿，切回来还在
+// 切换唤醒链路（页面上，还没应用）：按链路走的行各自换到另一套——直连这边（供应商 / 地址、聊天 · 学习 · 日记）
+// 和经 ZCode 那边（聊天、学习、日记、自检）互斥出现，「经 ZCode」小节标题在直连画面下不出现，唤醒链路行的说明
+// 跟着换。只换槽位——密钥行 DOM 不动，已改的值自然留住；被换掉那几组的修改存进草稿，切回来还在
 function switchTransport(direct) {
   modelDraft[draftKey(!direct)] = readDraft(chatTrio(!direct));
   if (direct) {
     modelDraft.selfcheck = readDraft(SELFCHECK_TRIO);
     modelDraft.diary = readDraft(DIARY_TRIO);
-    if (!hasZcode()) modelDraft.learn = readDraft(LEARN_TRIO); // 没装 ZCode：切到直连后学习行换成说明，修改先收着
+    modelDraft.learn = readDraft(LEARN_TRIO); // 切到直连后学习组换成隐藏，修改先收着
   }
   cfgState.defs = fieldDefs(direct);
   $('#cfg-topnote-slot').innerHTML = topNote(direct);
@@ -1166,12 +1156,11 @@ function switchTransport(direct) {
   const sh = subheads(direct);
   $('#cfg-sub-direct').innerHTML = sh.direct;
   $('#cfg-sub-zcode').innerHTML = sh.zcode;
-  $('#cfg-modelnote-slot').innerHTML = direct && hasZcode() ? `<div class="subnote">${MODEL_NOTE_SHORT}</div>` : '';
   $('#cfg-provider-slot').innerHTML = direct ? providerRows() : '';
   if (direct) refreshKeyStat();
   $('#cfg-direct-chat-slot').innerHTML = direct ? renderRow(chatTrioDirect(), modelDraft[draftKey(true)]) : '';
   $('#cfg-chat-slot').innerHTML = direct ? '' : renderRow(CHAT_TRIO_ZCODE, modelDraft.zcode);
-  $('#cfg-learn-slot').innerHTML = learnRow(direct);
+  $('#cfg-learn-slot').innerHTML = direct ? '' : renderRow(LEARN_TRIO, modelDraft.learn);
   $('#cfg-diary-slot').innerHTML = direct ? '' : renderRow(DIARY_TRIO, modelDraft.diary);
   $('#cfg-selfcheck-slot').innerHTML = direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck);
   collectPatch();
@@ -2025,8 +2014,8 @@ function amStatusBadge(run) {
   return `<span class="bdg error">上次出错</span>`;
 }
 
-// 任务按钮的前提（2026-12-13 日记直连化后两任务分开）：学习仍跑在 ZCode 会话里（要 patrol.cliPath）；
-// 日记走直连或 ZCode 都行（直连 = glmDirect 已启用且密钥已配）。结果按页面缓存，配置页每次加载刷新
+// 任务按钮的前提（2026-12-13 两任务直连化后同一口径）：学习 / 日记都是直连或 ZCode 任一可用即可
+// （直连 = glmDirect 已启用且密钥已配；ZCode = patrol.cliPath）。结果按页面缓存，配置页每次加载刷新
 let taskCapCache = null;
 async function taskCapability() {
   if (taskCapCache) return taskCapCache;
@@ -2071,22 +2060,23 @@ async function loadAutomations() {
   const learn = d.runs.learn, diary = d.runs.diary;
   $('#am-learn-badge').innerHTML = amStatusBadge(learn);
   $('#am-diary-badge').innerHTML = amStatusBadge(diary);
-  // 任务按钮的前提：学习要 ZCode；日记 ZCode 或直连都行（直连化已上线）。各缺各的，分别说明
+  // 任务按钮的前提：两个任务都是直连或 ZCode 任一可用即可（学习 2026-12-13 也直连化了）。各缺各的，分别说明
   const cap = await taskCapability();
-  const noLearn = !cap.zcode;
+  const noLearn = !cap.zcode && !cap.direct;
   const noDiary = !cap.zcode && !cap.direct;
   const noteStyle = 'font-size:11px;color:var(--err);margin-top:6px;line-height:1.6';
-  const learnNote = noLearn ? `<div style="${noteStyle}">学习任务目前跑在 ZCode 会话里，而 config 没配 patrol.cliPath——装好 ZCode 后可用（学习任务的直连化在阶段 2；日记已直连化，不受此限）。</div>` : '';
-  const diaryNote = noDiary ? `<div style="${noteStyle}">日记任务需要 ZCode 或直连：config 没配 patrol.cliPath，直连也未启用——在配置页「直连密钥」填好并启用即可用。</div>` : '';
-  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn') + learnNote;
-  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary') + diaryNote;
+  const bothNote = 'config 没配 patrol.cliPath，直连也未启用——在配置页「直连密钥」填好并启用即可用';
+  const learnNote = noLearn ? `<div style="${noteStyle}">学习任务需要 ZCode 或直连：${bothNote}。</div>` : '';
+  const diaryNote = noDiary ? `<div style="${noteStyle}">日记任务需要 ZCode 或直连：${bothNote}。</div>` : '';
+  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn', cap) + learnNote;
+  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary', cap) + diaryNote;
   $('#am-learn-go').disabled = learn?.status === 'running' || noLearn;
   $('#am-diary-go').disabled = diary?.status === 'running' || noDiary;
-  $('#am-learn-go').title = noLearn ? '需要 ZCode：config 的 patrol.cliPath 没配置' : '';
+  $('#am-learn-go').title = noLearn ? '需要配置 ZCode 或启用直连' : '';
   $('#am-diary-go').title = noDiary ? '需要配置 ZCode 或启用直连' : '';
 
-  // 卡片小字：当前生效模型（config ?? 默认；配置页「脑子（模型）」组可改）
-  const fmtModel = (m) => m ? `${m.modelId} · ${m.options?.reasoningLevel ?? '默认档'}` : '（未配置，走全局默认）';
+  // 卡片小字：当前生效模型（直连可用时学习/日记走 glmDirect 组，providerId 带 direct: 前缀；配置页「脑子（模型）」可改）
+  const fmtModel = (m) => m ? `${m.modelId} · ${m.options?.reasoningLevel ?? '默认档'}${String(m.providerId ?? '').startsWith('direct:') ? '（直连）' : ''}` : '（未配置，走全局默认）';
   const lm = $('#am-learn-model'); if (lm) lm.textContent = `生效模型：${fmtModel(d.models?.learn)} · 配置页「脑子（模型）」可改 · 产出进候选区待审阅转正`;
   const dm = $('#am-diary-model'); if (dm) dm.textContent = `生效模型：${fmtModel(d.models?.diary)} · 配置页「脑子（模型）」可改 · 产物落在下方日记列表`;
 }
@@ -2114,11 +2104,12 @@ function sessIdHtml(run) {
   return run?.sessionId ? `<div style="font-size:10.5px;color:var(--mute);margin-top:2px">会话 <span style="user-select:all">${esc(String(run.sessionId))}</span></div>` : '';
 }
 
-function runStatusText(run, kind) {
+function runStatusText(run, kind, cap = null) {
   if (!run || run.status === 'error' && !run.error && !run.finishedAt) return '<span style="color:var(--mute)">还没跑过——点下面按钮开始第一次</span>';
   if (run.status === 'running') {
+    const how = cap?.direct ? '直连执行：读积压、一次出结果，通常一两分钟内' : '经 ZCode 会话：读积压提取行话，可能要几分钟';
     return `<div><span class="bdg warnb">运行中 ${Math.round(run.elapsedMs / 1000)}s</span></div>
-      <div style="font-size:11px;color:var(--mute);margin-top:4px">${kind === 'learn' ? '读积压消息提取行话，可能要几分钟（满推理）' : '写今天的吐槽日记，一两分钟'}——完成后自动刷新</div>`;
+      <div style="font-size:11px;color:var(--mute);margin-top:4px">${kind === 'learn' ? how : '写今天的吐槽日记，一两分钟'}——完成后自动刷新</div>`;
   }
   if (run.status === 'done') {
     return `<div><span class="send-ok">✓ 上次完成</span> <span class="send-meta">耗时 ${fmtMs(run.elapsedMs)}${run.finishedAt ? ' · ' + new Date(run.finishedAt).toTimeString().slice(0, 5) : ''}</span></div>${run.note ? `<div class="detail-note">${esc(run.note)}</div>` : ''}${sessIdHtml(run)}${strayHtml(run.stray)}`;
@@ -2221,7 +2212,7 @@ $('#diary-list').addEventListener('click', async (e) => {
 $('#diary-reader-close').addEventListener('click', () => $('#diary-reader').classList.add('hidden'));
 
 // ── 启动 ──
-window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, subheads, learnRow, topNote, transportHint, patchWillDirect, renderDiffModal, getTaskCap: () => ({ ...taskCapCache }), setTaskCap: (v) => { taskCapCache = v; }, loadAutomations }; // 调试钩子（get/setTaskCap：浏览器里切任务按钮的前提，验证置灰两态用）（排障用，无敏感）
+window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, subheads, topNote, transportHint, patchWillDirect, renderDiffModal, getTaskCap: () => ({ ...taskCapCache }), setTaskCap: (v) => { taskCapCache = v; }, loadAutomations }; // 调试钩子（get/setTaskCap：浏览器里切任务按钮的前提，验证置灰两态用）（排障用，无敏感）
 $('#btn-refresh').addEventListener('click', () => { renderHealth(); renderOverview(); toast('已手动刷新'); });
 setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 route();

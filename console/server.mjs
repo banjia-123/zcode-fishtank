@@ -22,6 +22,7 @@ import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
 import { DIRECT_PROVIDERS, directBaseUrlOf, directProviderOf } from '../fish-adapter/wake/providers.mjs';
 import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
+import { collectLearnMaterial, mergeLearnResult, runLearnDirect, serializeEntriesFile } from './learn-direct.mjs';
 import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1701,6 +1702,9 @@ function apiTaskRemove(body) {
 // 短命 spawn app-server → session/create → subscribe → send(prompt + modelSelection + TASK_DENY) → 收终止事件 → close → kill。
 // 独立子进程，与适配器常驻的巡逻 app-server 互不干扰。模型来自 config.tasks.learnModel/diaryModel（配置页可改）。
 // （G8e 曾改走 CLI -p 是因当时试的会话形态卡 MCP 认证循环；G9 用 wake 同款参数实测 6s 跑通，非协议问题。）
+// 任务直连的前提（glmDirect 已启用 + 密钥形态可用）：唤醒与两个任务的直连分支共用同一口径。直连可用时
+// 学习/日记不再需要 ZCode；没启用时走下面的 ZCode 会话路径（回退，老链路原样保留）
+const glmDirectReady = (g) => g?.enabled === true && typeof g?.apiKey === 'string' && g.apiKey !== '' && !/[<>]/.test(g.apiKey);
 async function runTaskAsync(kind) {
   const st = taskRuns.get(kind);
   // 启动准备（读任务书 → 渲染占位符 → 任务前快照）在 task-guard.mjs 的 prepareTaskRun：全是本地读取，
@@ -1726,7 +1730,7 @@ async function runTaskAsync(kind) {
   // 控制台自己的代码写任务书内路径，没有"AI 拿工具乱写"的风险面，故不做 stray 快照对比
   if (kind === 'diary') {
     const g = readAdapterCfgSafe().glmDirect ?? {};
-    const directReady = g.enabled === true && typeof g.apiKey === 'string' && g.apiKey !== '' && !/[<>]/.test(g.apiKey);
+    const directReady = glmDirectReady(g);
     if (directReady) {
       const date = localDay(new Date());
       const readIf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
@@ -1767,6 +1771,104 @@ async function runTaskAsync(kind) {
         return;
       } catch (e) {
         taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: `日记直连失败：${String(e?.message ?? e).slice(0, 140)}`, engine: 'direct' });
+        return;
+      }
+    }
+    // 直连不可用（未启用/无密钥）→ 继续走下面的 ZCode 会话路径
+  }
+
+  // —— 学习直连路径（任务直连化阶段 2，2026-12-13）：控制台读好素材（游标后的待学切片 + 数据文件现状 +
+  // 未登记表情图），一次请求、不带任何工具；校验、合并、落盘、游标推进全是控制台代码（铁律由代码执行：
+  // 新条目强制 candidate、confirmed 逐字节不动、主人与鱼不进名册、发言门槛 ≥5、candidates.md 只追加）。
+  // 直连未启用时回落到下面的 ZCode 会话路径（回退）。落盘全是任务白名单内的文件、由控制台自己的代码写，
+  // 没有"AI 拿工具乱写"的风险面，不做 stray 快照对比；解析/合并不过就不落盘、游标不动（重跑安全）
+  if (kind === 'learn') {
+    const cfgAll = readAdapterCfgSafe();
+    const g = cfgAll.glmDirect ?? {};
+    if (glmDirectReady(g)) {
+      try {
+        const P = directProviderOf({ glmDirect: g });
+        const mat = collectLearnMaterial(FISHPOND, { imageMimes: P.imageMimes ?? ['image/jpeg', 'image/png'] });
+        if (!mat.lastFed && !mat.emojiImages.length) {
+          // 与 ZCode 版同一语义："清单为空、无新增"——游标不动、不调模型（零成本）
+          taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '无新增（直连）', engine: 'direct' });
+          return;
+        }
+        const out = await runLearnDirect({
+          baseUrl: directBaseUrlOf({ glmDirect: g }),
+          apiKey: g.apiKey, model: g.model ?? '', effort: g.reasoningEffort || P.effortDefault || '',
+          profile: P,
+          material: {
+            ...mat,
+            botName: cfgAll.botName ?? '鱼', botShort: cfgAll.identity?.shortName ?? '',
+            fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
+          },
+        });
+        // 合并（只算不写）：现状数组在 collectLearnMaterial 里已读好
+        const merged = mergeLearnResult({
+          parsed: out.result,
+          vocabEntries: mat.vocabEntries, rosterEntries: mat.rosterEntries,
+          nickToUid: mat.nickToUid, fishQQ: cfgAll.ownerQQ ?? '', botQQ: cfgAll.onebot?.selfId ?? '',
+          groupId: mat.group, fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
+          unregisteredFiles: mat.unregisteredFiles,
+        });
+        // 落盘（每个文件先读后写、只在末尾/数组追加；全部成功才推游标——失败重跑安全）
+        const wrote = [];
+        if (merged.addVocab.length) {
+          const p = join(FISHPOND, 'memory', 'vocab.json');
+          const v = JSON.parse(readFileSync(p, 'utf8'));
+          v.entries.push(...merged.addVocab);
+          writeFileSync(p, serializeEntriesFile(v), 'utf8');
+          wrote.push({ file: 'memory/vocab.json', added: merged.addVocab.length });
+        }
+        if (merged.addRoster.length || merged.nickUpdates.length) {
+          const p = join(FISHPOND, 'memory', 'roster.json');
+          const r = JSON.parse(readFileSync(p, 'utf8'));
+          r.entries.push(...merged.addRoster);
+          for (const u of merged.nickUpdates) u.entry.nick = u.nick;
+          writeFileSync(p, serializeEntriesFile(r), 'utf8');
+          wrote.push({ file: 'memory/roster.json', added: merged.addRoster.length, renamed: merged.nickUpdates.length });
+        }
+        if (merged.memoryLines.length) {
+          const p = join(FISHPOND, 'memory', 'candidates.md');
+          const t = readFileSync(p, 'utf8');
+          writeFileSync(p, (t.endsWith('\n') ? t : t + '\n') + merged.memoryLines.join('\n') + '\n', 'utf8');
+          wrote.push({ file: 'memory/candidates.md', added: merged.memoryLines.length });
+        }
+        if (Object.keys(merged.emojiAdds).length) {
+          const p = join(FISHPOND, 'emojis', 'index.json');
+          const idx = JSON.parse(readFileSync(p, 'utf8'));
+          Object.assign(idx, merged.emojiAdds);
+          writeFileSync(p, JSON.stringify(idx, null, 1) + '\n', 'utf8');
+          wrote.push({ file: 'emojis/index.json', added: Object.keys(merged.emojiAdds).length });
+        }
+        if (mat.lastFed) {
+          writeLearnerCursor(FISHPOND, mat.lastFed);
+          wrote.push({ file: 'memory/.learner-cursor', to: `${mat.lastFed.date}:${mat.lastFed.line}` });
+        }
+        // 原始输出留底（直连没有 ZCode 会话记录，这里是"模型当时说了什么"的回查入口）；流水行记喂了哪些片
+        try { writeFileSync(join(ADAPTER_DIR, 'state', 'learn-last-reply.json'), JSON.stringify({ ts: new Date().toISOString(), engine: 'direct', reply: out.reply }) + '\n', 'utf8'); } catch { /* 留底失败不影响结果 */ }
+        taskRuns.set(kind, {
+          status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), engine: 'direct',
+          note: `直连执行：行话+${merged.addVocab.length}、记忆+${merged.memoryLines.length}、名册+${merged.addRoster.length}/改名${merged.nickUpdates.length}${Object.keys(merged.emojiAdds).length ? `、表情+${Object.keys(merged.emojiAdds).length}` : ''}${merged.skipped.length ? `（跳过 ${merged.skipped.length}）` : ''}`,
+        });
+        try {
+          appendFileSync(TASK_USAGE, JSON.stringify({
+            ts: new Date().toISOString(), kind, sessionId: null,
+            usage: {
+              inputTokens: out.usage?.prompt_tokens ?? 0, outputTokens: out.usage?.completion_tokens ?? 0,
+              totalTokens: out.usage?.total_tokens ?? 0, cacheReadTokens: out.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+              reasoningTokens: out.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+            },
+            direct: {
+              fed: mat.slices.map((s) => ({ date: s.date, from: s.from, to: s.to })),
+              wrote, skipped: merged.skipped, replyChars: out.reply.length,
+            },
+          }) + '\n', 'utf8');
+        } catch { /* 流水失败不影响任务结果 */ }
+        return;
+      } catch (e) {
+        taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: `学习直连失败：${String(e?.message ?? e).slice(0, 140)}`, engine: 'direct' });
         return;
       }
     }
@@ -2000,7 +2102,14 @@ function apiTaskStatus() {
       todayMsgs, streak, missing,
     };
   } catch { /* 无 diary 目录不显示 */ }
-  const models = { learn: effectiveTaskModel('learn'), diary: effectiveTaskModel('diary'), selfcheck: effectiveTaskModel('selfcheck') }; // 当前生效模型（config ?? 默认快照；selfcheck 无默认，缺配置 = null = 跟随巡逻）
+  // 当前生效模型（config ?? 默认快照；selfcheck 无默认，缺配置 = null = 跟随巡逻）。
+  // 2026-12-13 两任务直连化：直连可用时学习/日记的生效模型是 glmDirect 段（任务分支按它跑），
+  // 不是 tasks.*Model（那组只在经 ZCode 的回退路径上生效）。providerId 带 direct: 前缀给前端标注用
+  const gStat = readAdapterCfgSafe().glmDirect ?? {};
+  const directModel = glmDirectReady(gStat)
+    ? { providerId: `direct:${gStat.provider ?? 'zhipu'}`, modelId: String(gStat.model ?? ''), options: { reasoningLevel: String(gStat.reasoningEffort || '默认') } }
+    : null;
+  const models = { learn: directModel ?? effectiveTaskModel('learn'), diary: directModel ?? effectiveTaskModel('diary'), selfcheck: effectiveTaskModel('selfcheck') };
   return { tasks: { runs: withDiag, backlog, diaryBacklog, vocabMtime, models } };
 }
 
