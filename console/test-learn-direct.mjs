@@ -2,10 +2,10 @@
 // prompt 组装 / 解析容错 / 合并铁律（candidate 强制、confirmed 不动、主人与鱼不进名册、门槛、追加式账本）/
 // 序列化保真（roundtrip）/ 临时鱼缸真读 / 编排重试与带图请求体（fetch 注入，不联网）。
 // 跑法：node test-learn-direct.mjs，退出码 0 = 全过
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildLearnPrompt, parseLearnReply, mergeLearnResult, serializeEntriesFile, collectLearnMaterial, runLearnDirect } from './learn-direct.mjs';
+import { applyLearnResult, atomicWrite, buildLearnPrompt, memoryFactsOf, mergeLearnResult, parseLearnReply, collectLearnMaterial, runLearnDirect, serializeEntriesFile } from './learn-direct.mjs';
 
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => {
@@ -186,6 +186,137 @@ const sse = (frames) => {
   const alwaysBad = async () => { calls3++; return sse([{ choices: [{ delta: { content: '还是不是JSON' } }] }]); };
   try { await runLearnDirect({ baseUrl: 'http://x', apiKey: 'k', model: 'm', effort: 'low', profile: null, material: mat, fetchImpl: alwaysBad }); } catch (e) { threw = e; }
   ok(calls3 === 2 && threw, 'L6f 两次都非法 → 抛错（fail-closed，上层记 error 不落盘）', `calls=${calls3}`);
+}
+
+// ── L7 落盘加固（2026-12-19）：记忆候选与文件里已有的去重；模型输出的条数上限 ──
+{
+  const parsed = parseLearnReply(JSON.stringify({
+    vocab: Array.from({ length: 34 }, (_, i) => ({ word: `词${i}`, meaning: '含义' })),
+    memories: [
+      { date: '2026-01-02', fact: '主人生日是周六', source: '又提了一遍' }, // 已有候选里有一条只差句号的
+      { date: '2026-01-02', fact: '群里下周有比赛', source: '已转正的' },   // core.md 里已有
+      { date: '2026-01-02', fact: '全新的 一条 记忆', source: 'x' },        // 新的
+    ],
+    rosterNew: Array.from({ length: 23 }, (_, i) => ({ nick: `昵称${i}`, note: 'x' })),
+    nickChange: [], emoji: {},
+  }));
+  const memoryFacts = [
+    ...memoryFactsOf('- [2026-01-01] 主人生日是周六。（来源：主人甲说的）\n- [2026-01-01] 别的候选（来源：群）\n不是列表项的一行\n- 没有日期的列表项'),
+    ...memoryFactsOf('## 长期记忆\n- [2025-12-01] 群里下周有比赛（来源：聊天记录）\n'),
+  ];
+  const m = mergeLearnResult({ parsed, vocabEntries: [], rosterEntries: [], nickToUid: new Map(), memoryFacts });
+  ok(m.addVocab.length === 30 && m.skipped.some((s) => s === 'vocab:（共 34 条）（超出单次上限 30 条，多出的 4 条没有处理）'), 'L7a 条数上限：行话 34 条只收 30 条，skipped 记一笔总账', JSON.stringify(m.skipped.filter((s) => s.startsWith('vocab:（'))));
+  ok(m.memoryLines.length === 1 && m.memoryLines[0].includes('全新的 一条 记忆'), 'L7b 记忆去重：与已有候选（只差一个句号）、与已转正的重复的都不再生成行', JSON.stringify(m.memoryLines));
+  ok(m.skipped.filter((s) => s.endsWith('（已有同样的条目）')).length === 2, 'L7c 被去重的记忆各有 skip 留痕', JSON.stringify(m.skipped.filter((s) => s.includes('已有同样'))));
+  ok(m.addRoster.length === 0 && m.skipped.some((s) => s === 'rosterNew:（共 23 条）（超出单次上限 20 条，多出的 3 条没有处理）'), 'L7d 条数上限：名册 23 条截到 20 条（多出的 3 条不处理）', JSON.stringify(m.skipped.filter((s) => s.startsWith('rosterNew:（'))));
+  const files = Array.from({ length: 13 }, (_, i) => `e${i}.png`);
+  const me = mergeLearnResult({
+    parsed: parseLearnReply(JSON.stringify({ vocab: [], memories: [], rosterNew: [], nickChange: [], emoji: Object.fromEntries([['ghost.png', 'x'], ...files.map((f) => [f, '描述'])]) })),
+    unregisteredFiles: files,
+  });
+  ok(Object.keys(me.emojiAdds).length === 10 && me.skipped.some((s) => s === 'emoji:（白名单内共 13 项）（超出单次上限 10 项，多出的 3 项没有处理）') && me.skipped.some((s) => s === 'emoji:ghost.png（不在本次带图清单）'), 'L7e 表情条数上限：白名单内的 13 项只收 10 项；白名单外的不占名额', JSON.stringify(me.skipped));
+  ok(mergeLearnResult({ parsed: parseLearnReply('{"vocab":[],"memories":[],"rosterNew":[],"nickChange":[],"emoji":{}}'), vocabEntries: [], rosterEntries: [] }).skipped.length === 0, 'L7f 没超限、没重复时不出任何上限类 skip（平时的输出不受影响）');
+  const md = mergeLearnResult({
+    parsed: parseLearnReply(JSON.stringify({ vocab: [], memories: [{ fact: '水深 3.5 米' }, { fact: '水深 35 米' }, { fact: '花了 1,000 元' }, { fact: '花了 1000 元' }], rosterNew: [], nickChange: [], emoji: {} })),
+    vocabEntries: [], rosterEntries: [],
+  });
+  ok(md.memoryLines.length === 4, 'L7g 夹在数字之间的点与逗号不算标点：3.5 与 35、1,000 与 1000 各算各的', JSON.stringify(md.skipped));
+}
+
+// ── L8 memoryFactsOf：从候选 / 转正文件里抽出事实原文 ──
+{
+  const t = '# 候选\n\n- [2026-01-01] 主人生日是周六（来源：主人甲说的）\n- [2026-01-02] 群里办了比赛（来源： 聊天记录 ）\n- 普通列表项，没有日期\n  * [2026-01-03] 缩进过的（来源：x）\n- [2026-01-04] 没有来源后缀的事实\r\n';
+  const f = memoryFactsOf(t);
+  ok(JSON.stringify(f) === JSON.stringify(['主人生日是周六', '群里办了比赛', '缩进过的', '没有来源后缀的事实']), 'L8a 去掉日期与"（来源：…）"，只取带日期的列表项，兼容换行符与缩进', JSON.stringify(f));
+  ok(memoryFactsOf('').length === 0 && memoryFactsOf(null).length === 0 && memoryFactsOf('随便一段话\n- 没有日期').length === 0, 'L8b 文件读不到 / 没有条目 → 空');
+}
+
+// ── L9 applyLearnResult：落盘（临时鱼缸里真写）——原子写、格式保真、改名真的进文件、中途失败与重跑 ──
+{
+  const mkPond = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'learn-apply-test-'));
+    mkdirSync(join(dir, 'memory'), { recursive: true });
+    mkdirSync(join(dir, 'emojis'), { recursive: true });
+    const mem = (n) => join(dir, 'memory', n);
+    writeFileSync(mem('vocab.json'), serializeEntriesFile({ version: 1, entries: [{ word: '哈气', meaning: '整活', status: 'confirmed' }] }));
+    // 小李、小王都是候选：改名允许；测试中间会把小王"转正"，验证期间转正的条目不动
+    writeFileSync(mem('roster.json'), serializeEntriesFile({ entries: [
+      { uid: '20001', nick: '老张', status: 'confirmed', note: 'x', firstSeen: '2026-01-01' },
+      { uid: '20002', nick: '小李', status: 'candidate', note: 'y', firstSeen: '2026-01-01' },
+      { uid: '20003', nick: '小王', status: 'candidate', note: 'z', firstSeen: '2026-01-01' },
+    ] }));
+    writeFileSync(mem('candidates.md'), '# 记忆候选\n\n- [2026-01-01] 旧候选（来源：x）\n');
+    writeFileSync(join(dir, 'emojis', 'index.json'), JSON.stringify({ 'old.png': '旧的' }, null, 1) + '\n');
+    writeFileSync(mem('.learner-cursor'), JSON.stringify({ date: '2026-01-01', line: 3 }));
+    return { dir, mem, idx: join(dir, 'emojis', 'index.json'), cursor: mem('.learner-cursor') };
+  };
+  const parsed = parseLearnReply(JSON.stringify({
+    vocab: [{ word: '上桌', meaning: '新词' }],
+    memories: [{ date: '2026-01-02', fact: '新的一条记忆', source: 'x' }],
+    rosterNew: [{ nick: '阿甲', activity: 'high', note: '新人' }],
+    nickChange: [{ from: '小李', to: '小李子' }, { from: '小王', to: '小王子' }],
+    emoji: { 'a.png': '描述' },
+  }));
+  const nickToUid = new Map([['阿甲', { uid: '10001', count: 6 }]]);
+  const tmpLeft = (dir) => [...readdirSync(join(dir, 'memory')), ...readdirSync(join(dir, 'emojis'))].filter((f) => f.endsWith('.tmp'));
+  // 与 server.mjs 同款：现状与已有记忆都从文件里读
+  const mergeOf = (P) => mergeLearnResult({
+    parsed, nickToUid, unregisteredFiles: ['a.png'], fallbackDate: '2026-01-02',
+    vocabEntries: JSON.parse(readFileSync(P.mem('vocab.json'), 'utf8')).entries,
+    rosterEntries: JSON.parse(readFileSync(P.mem('roster.json'), 'utf8')).entries,
+    memoryFacts: memoryFactsOf(readFileSync(P.mem('candidates.md'), 'utf8')),
+  });
+
+  const P1 = mkPond();
+  const merged = mergeOf(P1);
+  ok(merged.nickUpdates.length === 2, 'L9a 前提：两条改名都进了合并结果（都是候选）', JSON.stringify(merged.nickUpdates.map((u) => u.nick)));
+  // 合并之后、落盘之前，小王在审阅页被转正
+  const rNow = JSON.parse(readFileSync(P1.mem('roster.json'), 'utf8'));
+  rNow.entries.find((e) => e.uid === '20003').status = 'confirmed';
+  writeFileSync(P1.mem('roster.json'), serializeEntriesFile(rNow));
+  const wrote = applyLearnResult({ fishpond: P1.dir, merged, cursor: { date: '2026-01-02', line: 7 } });
+  ok(wrote.length === 5 && wrote.map((w) => w.file).join(',') === 'memory/vocab.json,memory/roster.json,memory/candidates.md,emojis/index.json,memory/.learner-cursor', 'L9b 五个文件按顺序都写了，返回写了几条（进流水）', JSON.stringify(wrote));
+  const v1 = readFileSync(P1.mem('vocab.json'), 'utf8');
+  ok(JSON.parse(v1).entries.map((e) => e.word).join(',') === '哈气,上桌' && JSON.parse(v1).entries[1].status === 'candidate' && v1 === serializeEntriesFile(JSON.parse(v1)), 'L9c 行话库：旧条目在前、新条目追加，文件格式保真');
+  const r1 = JSON.parse(readFileSync(P1.mem('roster.json'), 'utf8'));
+  ok(r1.entries.length === 4 && r1.entries[3].uid === '10001' && r1.entries.find((e) => e.uid === '20002')?.nick === '小李子', 'L9d 名册：新人追加；候选条目的改名真的写进了文件', JSON.stringify(r1.entries.map((e) => [e.nick, e.status])));
+  ok(r1.entries.find((e) => e.uid === '20003')?.nick === '小王' && r1.entries.find((e) => e.uid === '20003')?.status === 'confirmed' && wrote[1].renamed === 1 && merged.skipped.some((s) => s === 'nickChange:小王→小王子（期间已转正，条目不动）'), 'L9e 合并之后被转正的条目不动：改名跳过、skipped 留痕，流水里的改名数是实际改的条数', JSON.stringify([wrote[1], merged.skipped]));
+  ok(readFileSync(P1.mem('candidates.md'), 'utf8') === '# 记忆候选\n\n- [2026-01-01] 旧候选（来源：x）\n- [2026-01-02] 新的一条记忆（来源：x）\n', 'L9f 记忆候选：只在末尾追加一行，原有内容逐字不变', JSON.stringify(readFileSync(P1.mem('candidates.md'), 'utf8')));
+  ok(JSON.parse(readFileSync(P1.idx, 'utf8'))?.['a.png'] === '描述' && JSON.parse(readFileSync(P1.idx, 'utf8'))?.['old.png'] === '旧的', 'L9g 表情索引：新旧都在');
+  ok(JSON.parse(readFileSync(P1.cursor, 'utf8')).line === 7 && tmpLeft(P1.dir).length === 0, 'L9h 游标推进到喂过的最后一行；没有留下临时文件', JSON.stringify(tmpLeft(P1.dir)));
+  rmSync(P1.dir, { recursive: true, force: true });
+
+  // 中途失败：写到表情索引时"磁盘满"——前三个已写，表情索引与游标没动；重跑不重复
+  const P2 = mkPond();
+  let err = '';
+  try {
+    applyLearnResult({ fishpond: P2.dir, merged: mergeOf(P2), cursor: { date: '2026-01-02', line: 7 }, writeFile: (p, d) => { if (p.endsWith('index.json')) throw new Error('模拟磁盘满'); atomicWrite(p, d); } });
+  } catch (e) { err = e.message; }
+  const idx2 = readFileSync(P2.idx, 'utf8');
+  ok(err === '模拟磁盘满' && idx2 === JSON.stringify({ 'old.png': '旧的' }, null, 1) + '\n' && JSON.parse(readFileSync(P2.cursor, 'utf8')).line === 3, 'L9i 中途写失败：错误原样抛出（上层记 error）；没写到的文件与游标原样', JSON.stringify([err, idx2.length]));
+  ok(JSON.parse(readFileSync(P2.mem('vocab.json'), 'utf8')).entries.length === 2 && readFileSync(P2.mem('candidates.md'), 'utf8').includes('新的一条记忆') && tmpLeft(P2.dir).length === 0, 'L9i2 失败之前写成功的那几个是完整的新版，没有半截文件、没有临时文件');
+  const merged2 = mergeOf(P2);
+  const wrote2 = applyLearnResult({ fishpond: P2.dir, merged: merged2, cursor: { date: '2026-01-02', line: 7 } });
+  ok(merged2.addVocab.length === 0 && merged2.addRoster.length === 0 && merged2.memoryLines.length === 0 && merged2.nickUpdates.length === 0, 'L9j 重跑：已经写进去的行话 / 名册 / 记忆 / 改名都不会再来一遍', JSON.stringify(merged2.skipped));
+  ok(wrote2.length === 2 && wrote2.map((w) => w.file).join(',') === 'emojis/index.json,memory/.learner-cursor' && JSON.parse(readFileSync(P2.idx, 'utf8'))?.['a.png'] === '描述' && JSON.parse(readFileSync(P2.cursor, 'utf8')).line === 7, 'L9k 重跑只补上没写完的表情索引与游标', JSON.stringify(wrote2));
+  ok(JSON.parse(readFileSync(P2.mem('vocab.json'), 'utf8')).entries.length === 2 && readFileSync(P2.mem('candidates.md'), 'utf8').split('新的一条记忆').length - 1 === 1 && JSON.parse(readFileSync(P2.mem('roster.json'), 'utf8')).entries.length === 4, 'L9l 重跑后文件里每样只有一份');
+  rmSync(P2.dir, { recursive: true, force: true });
+
+  // atomicWrite 本身
+  const P3 = mkPond();
+  const f = join(P3.dir, 'memory', 'aw.txt');
+  atomicWrite(f, '甲\n');
+  atomicWrite(f, '乙\n');
+  let code = '';
+  try { atomicWrite(join(P3.dir, 'no-such-dir', 'x.txt'), 'x'); } catch (e) { code = e.code; }
+  ok(readFileSync(f, 'utf8') === '乙\n' && !existsSync(f + '.tmp') && code === 'ENOENT', 'L9m 原子写：覆盖后内容是新版、没有临时文件；写不出来就抛错');
+  // 改名这步失败（目标是改不了的目录）：同样抛错、临时文件清掉
+  const d = join(P3.dir, 'memory', 'dir-target');
+  mkdirSync(join(d, 'inner'), { recursive: true });
+  let err3 = '';
+  try { atomicWrite(d, 'x'); } catch (e) { err3 = e.code || e.message; }
+  ok(err3 !== '' && !existsSync(d + '.tmp') && existsSync(join(d, 'inner')), 'L9n 改名失败：抛错、临时文件清掉、目标原样', err3);
+  rmSync(P3.dir, { recursive: true, force: true });
 }
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);

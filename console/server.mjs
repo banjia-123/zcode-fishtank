@@ -23,7 +23,7 @@ import { DIRECT_PROVIDERS, SEARCH_PROVIDERS, SEARCH_PROVIDER_IDS, directBaseUrlO
 import { createSearchClient } from '../fish-adapter/wake/search.mjs';
 import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
-import { collectLearnMaterial, mergeLearnResult, runLearnDirect, serializeEntriesFile } from './learn-direct.mjs';
+import { applyLearnResult, collectLearnMaterial, memoryFactsOf, mergeLearnResult, runLearnDirect } from './learn-direct.mjs';
 import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1902,48 +1902,19 @@ async function runTaskAsync(kind) {
             fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
           },
         });
-        // 合并（只算不写）：现状数组在 collectLearnMaterial 里已读好
+        // 合并（只算不写）：现状数组在 collectLearnMaterial 里已读好。已有的记忆（未处理的候选 + 已转正进 core.md 的）
+        // 从文件里读——同一个事实不再追加第二条（文件读不到按没有处理）
+        const readTextSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
         const merged = mergeLearnResult({
           parsed: out.result,
           vocabEntries: mat.vocabEntries, rosterEntries: mat.rosterEntries,
           nickToUid: mat.nickToUid, fishQQ: cfgAll.ownerQQ ?? '', botQQ: cfgAll.onebot?.selfId ?? '',
           groupId: mat.group, fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
           unregisteredFiles: mat.unregisteredFiles,
+          memoryFacts: [...memoryFactsOf(readTextSafe(join(FISHPOND, 'memory', 'candidates.md'))), ...memoryFactsOf(readTextSafe(CORE_MD))],
         });
-        // 落盘（每个文件先读后写、只在末尾/数组追加；全部成功才推游标——失败重跑安全）
-        const wrote = [];
-        if (merged.addVocab.length) {
-          const p = join(FISHPOND, 'memory', 'vocab.json');
-          const v = JSON.parse(readFileSync(p, 'utf8'));
-          v.entries.push(...merged.addVocab);
-          writeFileSync(p, serializeEntriesFile(v), 'utf8');
-          wrote.push({ file: 'memory/vocab.json', added: merged.addVocab.length });
-        }
-        if (merged.addRoster.length || merged.nickUpdates.length) {
-          const p = join(FISHPOND, 'memory', 'roster.json');
-          const r = JSON.parse(readFileSync(p, 'utf8'));
-          r.entries.push(...merged.addRoster);
-          for (const u of merged.nickUpdates) u.entry.nick = u.nick;
-          writeFileSync(p, serializeEntriesFile(r), 'utf8');
-          wrote.push({ file: 'memory/roster.json', added: merged.addRoster.length, renamed: merged.nickUpdates.length });
-        }
-        if (merged.memoryLines.length) {
-          const p = join(FISHPOND, 'memory', 'candidates.md');
-          const t = readFileSync(p, 'utf8');
-          writeFileSync(p, (t.endsWith('\n') ? t : t + '\n') + merged.memoryLines.join('\n') + '\n', 'utf8');
-          wrote.push({ file: 'memory/candidates.md', added: merged.memoryLines.length });
-        }
-        if (Object.keys(merged.emojiAdds).length) {
-          const p = join(FISHPOND, 'emojis', 'index.json');
-          const idx = JSON.parse(readFileSync(p, 'utf8'));
-          Object.assign(idx, merged.emojiAdds);
-          writeFileSync(p, JSON.stringify(idx, null, 1) + '\n', 'utf8');
-          wrote.push({ file: 'emojis/index.json', added: Object.keys(merged.emojiAdds).length });
-        }
-        if (mat.lastFed) {
-          writeLearnerCursor(FISHPOND, mat.lastFed);
-          wrote.push({ file: 'memory/.learner-cursor', to: `${mat.lastFed.date}:${mat.lastFed.line}` });
-        }
+        // 落盘：vocab → 名册 → 记忆候选 → 表情索引 → 游标，全部原子写；全部成功才推游标（中途失败重跑安全，见 applyLearnResult）
+        const wrote = applyLearnResult({ fishpond: FISHPOND, merged, cursor: mat.lastFed });
         // 原始输出留底（直连没有 ZCode 会话记录，这里是"模型当时说了什么"的回查入口）；流水行记喂了哪些片
         try { writeFileSync(join(ADAPTER_DIR, 'state', 'learn-last-reply.json'), JSON.stringify({ ts: new Date().toISOString(), engine: 'direct', reply: out.reply }) + '\n', 'utf8'); } catch { /* 留底失败不影响结果 */ }
         taskRuns.set(kind, {

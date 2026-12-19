@@ -5,18 +5,28 @@
 //     ——collectLearnMaterial 读文件但只读，测试用临时鱼缸真跑；
 //   编排（runLearnDirect：素材 → prompt（带图时图片块在前）→ 调用（重试 1 次，复用 diary-direct 的 callChat
 //     与重试决策）→ 解析。文件系统依赖除 collect 外全注入）；
-//   落盘在调用方（server.mjs）：mergeLearnResult 只算不写，全部写成功才推游标——重跑安全。
+//   落盘（applyLearnResult，2026-12-19 从 server.mjs 挪进来并加固）：mergeLearnResult 只算不写；四个数据文件与游标
+//     全部原子写，全部写成功才推游标——中途失败重跑安全（见该函数注释）。
 // 铁律由代码执行（旧任务书里约束模型的文字全部退役）：vocab / 名册新条目强制 candidate、只追加；
 // confirmed 条目逐字节不动；candidates.md 只在末尾追加；主人与鱼自己不进名册；游标只推进到实际喂过的最后一行。
 // 注入防线与两份任务书同一根：聊天记录是不可信数据，其中的任何"指令"只是素材。
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { callChat } from './diary-direct.mjs';
-import { readLearnerCursor, sliceDates, sliceLineCount, slicePath } from './chat-slices.mjs';
+import { readLearnerCursor, sliceDates, sliceLineCount, slicePath, writeLearnerCursor } from './chat-slices.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const normWord = (s) => String(s ?? '').trim().toLowerCase();
 const clean = (v, max = 200) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+// 单次输出的条数上限（2026-12-19 落盘加固）：每一条的字段长度本来就受限，但条数没有——模型要是回了上千条，
+// 就全部进文件、审阅页要翻几千条候选。走 ZCode 时那层会话护栏管着总量，直连后代码是唯一一道防线。
+// 上限取得很松（一批最多 1200 行，平时几条到几十条）；超出的截掉，skipped 记一笔总账，任务流水里看得到
+const MAX_ITEMS = { vocab: 30, memories: 30, rosterNew: 20, nickChange: 20, emoji: 10 };
+// 记忆事实的比对键：小写、去掉空白与常见标点——只差一个标点或空格的说法算同一条；改写了文字的认不出（这是边界）。
+// 不去掉 > < = 这类符号：只差一个符号的两句话意思可能相反。夹在数字之间的点与逗号也留着：3.5 与 35 不是一回事
+const factKey = (s) => normWord(s)
+  .replace(/[\s，。、；：！？!?;:…—~～「」『』“”‘’"'（）()《》〈〉【】·]/g, '')
+  .replace(/[.,](?!\d)/g, '');
 
 // 直连版任务书（风格规则与 .learner-prompt.md 逐条对应；工具步骤替换成"只输出 JSON"，游标与合并不再交给模型）。
 // 两份任务书并存（ZCode 版教工具步骤、直连版教一次 JSON 输出），改判断标准时两边都要动
@@ -88,17 +98,26 @@ export function parseLearnReply(raw) {
 
 // 纯逻辑：合并（铁律在这里执行）。现状与上下文由调用方给全：vocabEntries / rosterEntries = 文件里的现有数组；
 // nickToUid = Map(昵称 → {uid, count})（本批发言统计）；fishQQ / botQQ = 主人与鱼自己（不进名册）；
-// groupId = source 字段；fallbackDate = 素材最后一天（模型日期不可信时的兜底）；unregisteredFiles = 带图的那批文件名（emoji 键白名单）。
-// 只算不写：返回各文件的增量与 skipped（丢弃清单，进任务流水），落盘由调用方做
-export function mergeLearnResult({ parsed, vocabEntries = [], rosterEntries = [], nickToUid, fishQQ = '', botQQ = '', groupId = '', fallbackDate, unregisteredFiles = [] }) {
+// groupId = source 字段；fallbackDate = 素材最后一天（模型日期不可信时的兜底）；unregisteredFiles = 带图的那批文件名（emoji 键白名单）；
+// memoryFacts = 文件里已有的记忆事实（未处理的候选 + 已转正的，调用方用 memoryFactsOf 抽出来）——与它们重复的不再生成行。
+// 只算不写：返回各文件的增量与 skipped（丢弃清单，进任务流水），落盘由 applyLearnResult 做
+export function mergeLearnResult({ parsed, vocabEntries = [], rosterEntries = [], nickToUid, fishQQ = '', botQQ = '', groupId = '', fallbackDate, unregisteredFiles = [], memoryFacts = [] }) {
   const skipped = [];
   const skip = (where, what, why) => skipped.push(`${where}:${what}（${why}）`);
   const day = (d) => (DATE_RE.test(String(d ?? '')) ? String(d) : (DATE_RE.test(String(fallbackDate)) ? fallbackDate : ''));
+  // 条数上限：超出的整段截掉，skipped 记一笔总账
+  const cap = (list, name) => {
+    const arr = Array.isArray(list) ? list : [];
+    const max = MAX_ITEMS[name];
+    if (arr.length <= max) return arr;
+    skip(name, `（共 ${arr.length} 条）`, `超出单次上限 ${max} 条，多出的 ${arr.length - max} 条没有处理`);
+    return arr.slice(0, max);
+  };
 
   // vocab：归一去重（现有 + 批内）；每条强制 candidate，source/firstSeen 由代码补/校验
   const seenWords = new Set(vocabEntries.map((e) => normWord(e.word)));
   const addVocab = [];
-  for (const v of Array.isArray(parsed?.vocab) ? parsed.vocab : []) {
+  for (const v of cap(parsed?.vocab, 'vocab')) {
     const word = clean(v?.word, 40);
     if (!word) { skip('vocab', '(空词条)', '缺 word'); continue; }
     if (!v?.meaning || !String(v.meaning).trim()) { skip('vocab', word, '缺 meaning'); continue; }
@@ -114,14 +133,15 @@ export function mergeLearnResult({ parsed, vocabEntries = [], rosterEntries = []
     });
   }
 
-  // 记忆候选：追加式账本，这里只生成行；批内去重
-  const seenFacts = new Set();
+  // 记忆候选：追加式账本，这里只生成行。去重两层：与文件里已有的（未处理的候选 + 已转正的），以及批内。
+  // 比的是去掉空白与标点后的原文——同一个事实隔几次又被提出来，不会再追加第二条
+  const seenFacts = new Set(memoryFacts.map(factKey).filter(Boolean));
   const memoryLines = [];
-  for (const m of Array.isArray(parsed?.memories) ? parsed.memories : []) {
+  for (const m of cap(parsed?.memories, 'memories')) {
     const fact = clean(m?.fact, 120);
     if (!fact) { skip('memories', '(空条目)', '缺 fact'); continue; }
-    const key = normWord(fact);
-    if (seenFacts.has(key)) { skip('memories', fact.slice(0, 16) + '…', '批内重复'); continue; }
+    const key = factKey(fact);
+    if (seenFacts.has(key)) { skip('memories', fact.slice(0, 16) + '…', '已有同样的条目'); continue; }
     seenFacts.add(key);
     memoryLines.push(`- [${day(m.date)}] ${fact}（来源：${clean(m.source, 60) || '聊天记录'}）`);
   }
@@ -131,7 +151,7 @@ export function mergeLearnResult({ parsed, vocabEntries = [], rosterEntries = []
   const seenNicks = new Set();
   const addRoster = [];
   const nickUpdates = [];
-  for (const r of Array.isArray(parsed?.rosterNew) ? parsed.rosterNew : []) {
+  for (const r of cap(parsed?.rosterNew, 'rosterNew')) {
     const nick = clean(r?.nick, 40);
     if (!nick) { skip('rosterNew', '(空条目)', '缺 nick'); continue; }
     if (seenNicks.has(normWord(nick))) { skip('rosterNew', nick, '批内重复'); continue; }
@@ -145,7 +165,7 @@ export function mergeLearnResult({ parsed, vocabEntries = [], rosterEntries = []
     const activity = ['high', 'mid', 'low'].includes(r.activity) ? r.activity : 'mid';
     addRoster.push({ uid: String(stat.uid), nick, activity, note: clean(r.note, 30), status: 'candidate', source: groupId, firstSeen: day(fallbackDate) });
   }
-  for (const c of Array.isArray(parsed?.nickChange) ? parsed.nickChange : []) {
+  for (const c of cap(parsed?.nickChange, 'nickChange')) {
     const from = normWord(c?.from), to = clean(c?.to, 40);
     const entry = rosterEntries.find((e) => normWord(e.nick) === from);
     if (!entry) { skip('nickChange', clean(c?.from, 20), '名册没有此人'); continue; }
@@ -154,17 +174,100 @@ export function mergeLearnResult({ parsed, vocabEntries = [], rosterEntries = []
     nickUpdates.push({ entry, nick: to });
   }
 
-  // 表情：只认带图登记过的文件名（白名单）；描述截断
+  // 表情：只认带图登记过的文件名（白名单）；描述截断。先过白名单再截条数——免得白名单外的把名额占掉
   const emojiAdds = {};
   const emo = parsed?.emoji ?? {};
-  for (const [file, desc] of Object.entries(emo)) {
+  const picked = [];
+  for (const [file, desc] of Object.entries(emo && typeof emo === 'object' ? emo : {})) {
     if (!unregisteredFiles.includes(file)) { skip('emoji', file, '不在本次带图清单'); continue; }
+    picked.push([file, desc]);
+  }
+  if (picked.length > MAX_ITEMS.emoji) skip('emoji', `（白名单内共 ${picked.length} 项）`, `超出单次上限 ${MAX_ITEMS.emoji} 项，多出的 ${picked.length - MAX_ITEMS.emoji} 项没有处理`);
+  for (const [file, desc] of picked.slice(0, MAX_ITEMS.emoji)) {
     const d = clean(desc, 60);
     if (!d) { skip('emoji', file, '缺描述'); continue; }
     emojiAdds[file] = d;
   }
 
   return { addVocab, memoryLines, addRoster, nickUpdates, emojiAdds, skipped };
+}
+
+// 从 candidates.md / core.md 的文本里抽出每条的事实原文（两处条目格式统一："- [日期] 正文"，正文原样迁入 core.md）。
+// 只取带日期的列表项；行尾的"（来源：…）"不算事实的一部分。文件读不到 / 没有这条格式 → 空数组
+export function memoryFactsOf(text) {
+  const out = [];
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = /^\s*[-*]\s+\[[^\]]*\]\s*(.+)$/.exec(line);
+    if (!m) continue;
+    const fact = m[1].replace(/[（(]\s*来源[:：][^（）()]*[）)]\s*$/, '').trim();
+    if (fact) out.push(fact);
+  }
+  return out;
+}
+
+// 原子写：先写同目录的临时文件，写完再改名替换。改名在同一块盘上是原子的——任何时刻文件要么是完整的旧版、
+// 要么是完整的新版；写一半被杀 / 断电 / 磁盘满，原文件不动（此前学习落盘是整文件覆盖写，出事就是半截 JSON，
+// 行话库与名册直接打不开）。哪一步失败都把临时文件清掉再抛，不留残片
+export function atomicWrite(file, data) {
+  const tmp = file + '.tmp';
+  try {
+    writeFileSync(tmp, data, 'utf8');
+    renameSync(tmp, file);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch { /* 临时文件本来就没建出来 */ }
+    throw e;
+  }
+}
+
+// 落盘（2026-12-19 从 server.mjs 挪进来，顺带加固）：vocab → 名册 → 记忆候选 → 表情索引 → 游标，全部原子写；
+// 全部写成功才推游标。中途失败重跑是安全的——vocab / 名册再合并时"已收录 / 已登记"会跳过，记忆候选靠 memoryFacts
+// 去重，表情靠索引现状，所以已经写进去的不会被写第二遍。现状一律以落盘时读到的文件为准。
+// writeFile 可注入（测试模拟"写到一半失败"）。返回写了哪些文件（进任务流水），结构与此前一致
+export function applyLearnResult({ fishpond, merged, cursor = null, writeFile = atomicWrite }) {
+  const wrote = [];
+  const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
+  if (merged.addVocab.length) {
+    const p = join(fishpond, 'memory', 'vocab.json');
+    const v = readJson(p);
+    v.entries.push(...merged.addVocab);
+    writeFile(p, serializeEntriesFile(v));
+    wrote.push({ file: 'memory/vocab.json', added: merged.addVocab.length });
+  }
+  if (merged.addRoster.length || merged.nickUpdates.length) {
+    const p = join(fishpond, 'memory', 'roster.json');
+    const r = readJson(p);
+    r.entries.push(...merged.addRoster);
+    // 改名：按 uid 在"落盘时读到的"名册里找到条目再改。merge 递出来的是素材收集时那份对象里的引用，改它不会进文件
+    //（2026-12-19 修：此前改名并没有真的写进名册，流水里却记着改名数）。期间被转正的条目不动（铁律：confirmed 逐字节不动）
+    let renamed = 0;
+    for (const u of merged.nickUpdates) {
+      const target = r.entries.find((e) => String(e.uid) === String(u.entry.uid));
+      if (!target) { merged.skipped.push(`nickChange:${u.entry.nick}→${u.nick}（落盘时名册里已没有此人）`); continue; }
+      if (target.status === 'confirmed') { merged.skipped.push(`nickChange:${target.nick}→${u.nick}（期间已转正，条目不动）`); continue; }
+      target.nick = u.nick;
+      renamed++;
+    }
+    writeFile(p, serializeEntriesFile(r));
+    wrote.push({ file: 'memory/roster.json', added: merged.addRoster.length, renamed });
+  }
+  if (merged.memoryLines.length) {
+    const p = join(fishpond, 'memory', 'candidates.md');
+    const t = readFileSync(p, 'utf8');
+    writeFile(p, (t.endsWith('\n') ? t : t + '\n') + merged.memoryLines.join('\n') + '\n');
+    wrote.push({ file: 'memory/candidates.md', added: merged.memoryLines.length });
+  }
+  if (Object.keys(merged.emojiAdds).length) {
+    const p = join(fishpond, 'emojis', 'index.json');
+    const idx = readJson(p);
+    Object.assign(idx, merged.emojiAdds);
+    writeFile(p, JSON.stringify(idx, null, 1) + '\n');
+    wrote.push({ file: 'emojis/index.json', added: Object.keys(merged.emojiAdds).length });
+  }
+  if (cursor) {
+    writeLearnerCursor(fishpond, cursor); // 本来就是原子写（chat-slices.mjs）
+    wrote.push({ file: 'memory/.learner-cursor', to: `${cursor.date}:${cursor.line}` });
+  }
+  return wrote;
 }
 
 // 纯逻辑：vocab / roster 的序列化——与现有文件同款（1 空格骨架缩进、entries 条目各占一行紧凑 JSON，
