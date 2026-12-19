@@ -30,6 +30,7 @@ import { createAppServerClient, DENY_ALL } from './wake/app-server.mjs';
 import { createDirectClient } from './wake/direct.mjs';
 import { directBaseUrlOf, directProviderOf } from './wake/providers.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
+import { SEARCH_TOOL, createSearchClient, isSearchTurn, searchLimits } from './wake/search.mjs';
 import { buildPrompt, buildTestPrompt, fishpondDir, TOOL_AUDIT_PROMPT, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
 import { noteNameOutcome } from './lib/name-tier.mjs';
 import { appendNote } from './lib/sticky.mjs';
@@ -84,6 +85,10 @@ let wakeClient = null;
 let wakeStats = null; // createWakeSafe 的 stats()（/stats 端点用；patrol 未启用时为 null）
 let directState = { ok: null, lastOkAt: null, lastError: null, lastInputTokens: null, fails: 0 }; // 直连探针结果（/stats 暴露给控制台；仅直连模式更新）
 let toolsOk = true;   // 工具面自检状态（false = 发现名单外工具，patrol 已熔断闭嘴——控制台要能看见原因）；直连下恒 true（无工具面）
+// 主人专属联网搜索（2026-12-19，wake/search.mjs）：enabled = 配置里开没开；usable = 这一趟进程里搜索能不能用
+// （环境不满足时警告并禁用——搜索是增量能力，禁用即安全，不该让她整个下线）。两者模块级：/stats 要暴露给控制台
+let searchClient = null; // 可用时非空：{ limits, run, stats }
+const searchState = { enabled: PATROL && cfg.search?.enabled === true, usable: false, reason: null };
 if (PATROL) {
   // 直连必填项 fail-closed：占位符/空值一律拒绝启动。只报字段名不报值——apiKey 不能进日志
   // （requireFilled 会把当前值打出来，所以这里不复用它）
@@ -114,6 +119,44 @@ if (PATROL) {
   } else if (!cfg.patrol?.cliPath) {
     log('boot', 'config.patrol.cliPath 未填写（ZCode CLI 的 zcode.cjs 路径）—— 拒绝启动（fail-closed）');
     process.exit(1);
+  }
+  // —— 联网搜索的可用性（主人专属，wake/search.mjs）——
+  // 能力只随"整批都是主人发的"那一轮的请求发出；授不授予由代码按发送者号判定，不经模型。三个前提缺一个就不启用：
+  // 直连链路（经 ZCode 是黑名单制，给不了按轮次的工具）/ 所选供应商有搜索接口（自定义端点没有）/ 填了主人 QQ。
+  // 取值非法才拒绝启动（与档位校验同款：拼错只会悄悄失效，不如当场挡住）
+  if (searchState.enabled) {
+    const P = directProviderOf(cfg);
+    const { limits, bad } = searchLimits(cfg);
+    if (bad) {
+      log('boot', `${bad} —— 拒绝启动（fail-closed）`);
+      process.exit(1);
+    }
+    const engine = String(cfg.search?.engine ?? P.search?.engineDefault ?? '');
+    if (P.search && engine && !P.search.engines.includes(engine)) {
+      log('boot', `config.search.engine 取值非法（${P.label} 只认 ${P.search.engines.join(' / ')}）—— 拒绝启动（fail-closed）`);
+      process.exit(1);
+    }
+    // 搜索接口地址一般不用填（档案里有官方地址）；填了密钥就会发往这里，所以规则与对话接口地址相同：https，或本机回环的 http
+    if (cfg.search.baseUrl != null && cfg.search.baseUrl !== '') {
+      const u = String(cfg.search.baseUrl);
+      let parsed = null;
+      try { parsed = new URL(u); } catch { /* 下面统一报错 */ }
+      const loopback = parsed && ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname);
+      if (!parsed || parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback))) {
+        log('boot', 'config.search.baseUrl 不合法（必须是 https，本机地址可以是 http；不带账号密码、查询参数或锚点）—— 拒绝启动（fail-closed）');
+        process.exit(1);
+      }
+    }
+    searchState.reason = !DIRECT ? '只在直连链路下可用（经 ZCode 不授予搜索工具）'
+      : !P.search ? `供应商「${P.label}」没有搜索接口`
+        : (!cfg.ownerQQ || /[<>]/.test(String(cfg.ownerQQ))) ? 'ownerQQ 未填写' : null;
+    if (searchState.reason) {
+      log('boot', `警告: config.search.enabled=true 但搜索不可用——${searchState.reason}。这一趟不启用（改好配置后重启）`);
+    } else {
+      searchClient = createSearchClient(cfg);
+      searchState.usable = true;
+      log('boot', `联网搜索已启用：只有主人触发的轮次可用（${P.label}${engine ? `，引擎 ${engine}` : ''}；每日 ${limits.maxPerDay} 次、每轮 ${limits.maxPerWake} 次）`);
+    }
   }
   const P_DIR = fishpondDir(cfg, PKG_ROOT);
   wakeClient = DIRECT ? createDirectClient(cfg) : createAppServerClient(cfg);
@@ -219,7 +262,10 @@ if (PATROL) {
       log('patrol', `batch=${info.batchId} msgs=${batch.length} 工具面自检未过，跳过唤醒（消息已留档）`);
       return;
     }
-    const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey });
+    // 搜索授权（2026-12-19）：整批都是主人发的才授予（wake/search.mjs isSearchTurn，只比发送者号）。授予 = prompt 里
+    // 带搜索规则 + 请求里带工具；不授予 = 两样都没有，与搜索上线前逐字节相同。打回重写那次调用不授予（草稿里的信息够改写）
+    const searchTurn = searchState.usable && isSearchTurn(cfg, batch);
+    const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, ...(searchTurn ? { search: searchClient.limits.maxPerWake } : {}) });
     // 图片随行（2026-11-21：群图此前只进 prompt 字面标记、她看不到——协议 attachments 走本地路径由宿主读取）：
     // inbound 下载的图在 fishpond/attachments/，正则限定该前缀+图片扩展名（"下载失败"占位自动排除）
     const IMG_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
@@ -262,6 +308,7 @@ if (PATROL) {
       hadTier2,
       attachments,
       onTier2Silent: () => noteNameOutcome(chatKey, true), // tier2 批次沉默 → 退避计数 +1
+      ...(searchTurn ? { tools: [SEARCH_TOOL], onToolCall: searchClient.run, maxToolCalls: searchClient.limits.maxPerWake } : {}),
     });
     if (r.skipped) { log('patrol', `batch=${info.batchId} skipped: ${r.reason}`); return; }
     if (r.error) { log('patrol', `batch=${info.batchId} 唤醒失败: ${r.error}`); return; }
@@ -378,6 +425,8 @@ const server = createServer((req, res) => {
             direct: DIRECT ? { ...directState } : null,
             appServerAlive: DIRECT ? null : (wakeClient ? wakeClient.isAlive() : null),
             selfCheckModel: DIRECT ? null : selfCheckModel(), // 自检模型只属于工具面自检，直连下无意义
+            // 联网搜索（2026-12-19）：{ enabled, usable, reason, today, lastError }。usable=false 时 reason 说明差在哪
+            search: { ...searchState, ...(searchClient ? searchClient.stats() : {}) },
           },
           quotas: {
             wakes: wakeStats ? wakeStats() : null, // { active, queued, dailyWakes, maxDailyWakes, privateWakes, privateMaxPerDay }

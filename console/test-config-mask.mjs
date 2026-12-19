@@ -9,13 +9,15 @@
 //   · 改了直连的任何字段（供应商 / 地址 / 密钥 / 模型 / 档位 / 开关），落盘前拿"应用后的"配置真调一次接口：
 //     应用后走直连的，不过就拒绝
 //   · 换预置供应商时地址自动落成它档案里的默认；按所选供应商的档案校验档位；「拉取模型列表」接口不回保密钥
+// 阶段 H（2026-12-19）锁联网搜索配置：开关 / 引擎 / 额度进白名单、接口地址不进；引擎按供应商校验；环境不满足只警告；
+// 改搜索字段不触发直连实测；唤醒记录与统计透传搜索字段
 // 做法：临时包根里放假 config，起一份真的 server.mjs（只听 127.0.0.1:3201），直连地址指向测试进程里起的
 // 假端点（wake/fake-glm-server.mjs）——全程不出本机、不碰真密钥；供应商档案副本里预置的默认地址也换成假端点，
 // 否则"切到 DeepSeek 不带地址"这一步会打到真实供应商。3201 被占用（生产控制台在跑）时起不了隔离实例，
 // 退而对现有实例只做 GET 通用断言，并明确标出隔离用例没跑。
 // 跑法：node test-config-mask.mjs，退出码 0 = 全过
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,11 +118,17 @@ if (!(await portFree())) {
     mkdirSync(join(root, 'console'));
     mkdirSync(join(root, 'fish-adapter', 'lib'), { recursive: true });
     mkdirSync(join(root, 'fish-adapter', 'wake'), { recursive: true });
-    for (const f of ['server.mjs', 'chat-slices.mjs', 'task-guard.mjs']) copyFileSync(join(HERE, f), join(root, 'console', f));
-    // 控制台落盘前的实测复用适配器的直连客户端（与唤醒同一种请求）：隔离实例要带上它和它的依赖
-    copyFileSync(join(HERE, '..', 'fish-adapter', 'lib', 'placeholder.mjs'), join(root, 'fish-adapter', 'lib', 'placeholder.mjs'));
-    copyFileSync(join(HERE, '..', 'fish-adapter', 'lib', 'util.mjs'), join(root, 'fish-adapter', 'lib', 'util.mjs'));
-    copyFileSync(join(HERE, '..', 'fish-adapter', 'wake', 'direct.mjs'), join(root, 'fish-adapter', 'wake', 'direct.mjs'));
+    // server.mjs 的本地依赖按文件名整个带上（同目录 + 适配器的 lib / wake），不手写清单——手写清单漏过一次：
+    // 学习 / 日记直连化后 server.mjs 多了两个本地导入，隔离实例起不来；而 3201 被生产控制台占着时这个分支
+    // 根本不跑，一直没被发现（2026-12-19）。控制台落盘前的实测复用适配器的直连客户端，所以它和它的依赖也要在
+    const copyModules = (srcDir, dstDir) => {
+      for (const f of readdirSync(srcDir)) {
+        if (f.endsWith('.mjs') && !f.startsWith('test-') && !f.startsWith('fake-')) copyFileSync(join(srcDir, f), join(dstDir, f));
+      }
+    };
+    copyModules(HERE, join(root, 'console'));
+    copyModules(join(HERE, '..', 'fish-adapter', 'lib'), join(root, 'fish-adapter', 'lib'));
+    copyModules(join(HERE, '..', 'fish-adapter', 'wake'), join(root, 'fish-adapter', 'wake'));
     // 供应商档案副本：预置的默认地址换成测试进程里的假端点。"切到 DeepSeek 不带地址"时服务端会把地址落成
     // 档案默认——不换的话这一步会拿着密钥打到真实供应商。替换是否生效由 CM16b 把关（没换掉就不往下跑）
     const provSrc = readFileSync(join(HERE, '..', 'fish-adapter', 'wake', 'providers.mjs'), 'utf8')
@@ -333,6 +341,72 @@ if (!(await portFree())) {
     rG = await call('/config/models', 'POST', { provider: 'deepseek', apiKey: DS_KEY });
     ok(rG.status === 200 && rG.json.data?.models?.includes('deepseek-flash') && fakeDS.requests.length === dsN + 1 && fakeDS.requests[dsN]?.method === 'GET' && fakeDS.requests[dsN]?.auth === `Bearer ${DS_KEY}`, 'CM54 换一家拉取：地址用这家的档案默认，密钥用请求里新给的', brief(rG));
     await stop();
+
+    // ── 阶段 H：联网搜索配置（2026-12-19 主人专属）——开关 / 引擎 / 额度进白名单，接口地址不进（它决定密钥发往
+    // 哪里，只能手改 config，适配器启动时校验）；取值非法当场拦；环境不满足（经 ZCode / 供应商没有搜索接口 / 没填主人）
+    // 只警告不拦，与适配器"警告并禁用"同口径；改搜索字段不触发直连实测（没碰直连的任何字段）──
+    const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+    const fakeReqs = () => fake.requests.length + fakeDS.requests.length + fakeStrict.requests.length;
+    const noBlockWarn = (ws) => !ws.some((w) => /经 ZCode|没有搜索接口|ownerQQ/.test(String(w)));
+    {
+      mkdirSync(join(root, 'fish-adapter', 'logs'), { recursive: true });
+      // 预置三行假唤醒记录（假群号）：一行普通、一行授予并搜了 1 次、一行授予但出错没搜成
+      const mkWake = (over) => JSON.stringify({ ts: new Date().toISOString(), batchId: 'b-' + Math.random().toString(36).slice(2, 8), chatKey: 'g:40004', msgs: 1, result: 'sent', waitMs: 1, modelMs: 100, lines: 1, usage: { inputTokens: 12, outputTokens: 7 }, ...over });
+      writeFileSync(join(root, 'fish-adapter', 'logs', 'wake.jsonl'), [
+        mkWake({}),
+        mkWake({ searchGranted: true, search: 1 }),
+        mkWake({ result: 'error', searchGranted: true, dropped: true, error: 'direct-unexpected-toolcall: x', lines: undefined }),
+      ].join('\n') + '\n');
+      const dH = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: false, maxPerDay: 20 } }));
+      const PVH = dH?.directProviders ?? {};
+      ok(Array.isArray(PVH.zhipu?.search?.engines) && PVH.zhipu.search.engines.includes('search_std') && PVH.zhipu.search.engineDefault === 'search_std'
+        && Array.isArray(PVH.deepseek?.search?.engines) && PVH.deepseek.search.engines.length === 0 && PVH.custom?.search === undefined, 'CM60 /api/config 下发搜索子档案：智谱带引擎清单，DeepSeek 没有引擎选项，自定义端点没有搜索接口', JSON.stringify({ z: PVH.zhipu?.search?.engines, d: PVH.deepseek?.search?.engines, c: PVH.custom?.search }));
+      ok(['search.enabled', 'search.engine', 'search.maxPerDay', 'search.maxPerWake', 'search.maxResults'].every((k) => (dH?.schemaKeys ?? []).includes(k)) && !(dH?.schemaKeys ?? []).includes('search.baseUrl'), 'CM61 白名单：搜索的开关 / 引擎 / 额度可改，接口地址不在表里', JSON.stringify((dH?.schemaKeys ?? []).filter((k) => k.startsWith('search.'))));
+      // 唤醒记录与统计透传搜索字段
+      const rowsH = (await (await fetch(`${BASE}/api/wakes?date=${today()}`)).json())?.data?.wake?.rows ?? [];
+      ok(rowsH.length === 3 && rowsH.filter((x) => x.searchGranted === true).length === 2 && rowsH.some((x) => x.searchGranted === false && x.search === 0) && rowsH.some((x) => x.search === 1) && rowsH.every((x) => typeof x.chat?.display === 'string'), 'CM62 唤醒列表透传搜索字段：授予 / 搜了几次；没授予的行是 false 与 0', JSON.stringify(rowsH.map((x) => [x.result, x.searchGranted, x.search])));
+      const sH = (await (await fetch(`${BASE}/api/wakes/stats?date=${today()}`)).json())?.data?.wake?.search;
+      ok(sH?.granted === 2 && sH?.searches === 1, 'CM63 当日统计：授予 2 轮、搜了 1 次', JSON.stringify(sH));
+      const nH = fakeReqs();
+      let rH = await call('/config', 'PATCH', { patch: { 'search.maxPerDay': 0 }, baseVersion: dH.baseVersion });
+      ok(rH.status === 400 && rH.json.code === 'E_BAD_PARAM' && String(rH.json.message).includes('search.maxPerDay'), 'CM64 每日上限越界 → 400，点名 search.maxPerDay', brief(rH));
+      rH = await call('/config', 'PATCH', { patch: { 'search.enabled': true, 'search.engine': 'search_pro_bing' }, baseVersion: dH.baseVersion });
+      ok(rH.status === 400 && rH.json.code === 'E_BAD_PARAM' && String(rH.json.message).includes('search.engine'), 'CM65 打开搜索时引擎不在智谱的清单里 → 400，点名 search.engine（开关关着时不校验引擎，与适配器同口径）', brief(rH));
+      rH = await call('/config', 'PATCH', { patch: { 'search.baseUrl': 'https://x.invalid/web_search' }, baseVersion: dH.baseVersion });
+      ok(rH.status === 403 && rH.json.code === 'E_FORBIDDEN_POLICY', 'CM66 搜索接口地址不在白名单 → 403（只能手改 config）', brief(rH));
+      rH = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: dH.baseVersion });
+      ok(rH.status === 200 && (rH.json.data?.diff ?? []).some((x) => x.path === 'search.enabled' && x.from === false && x.to === true)
+        && (rH.json.data?.warnings ?? []).some((w) => String(w).includes('重启')) && noBlockWarn(rH.json.data?.warnings ?? [])
+        && rH.json.data?.probe === null && fakeReqs() === nH, 'CM67 打开搜索（直连智谱、主人已填）→ 200，提醒重启适配器，不出"不会启用"的警告；不触发直连实测、一个请求都不发', brief(rH));
+      const apH = await call('/config/apply', 'POST', { applyToken: rH.json.data?.applyToken, patchHash: rH.json.data?.patchHash });
+      const diskH = JSON.parse(readFileSync(CFG_FILE, 'utf8'));
+      ok(apH.status === 200 && diskH.search?.enabled === true && diskH.search?.maxPerDay === 20, 'CM68 应用后：文件里的搜索开关已打开，其余搜索字段原样', JSON.stringify(diskH.search));
+      await stop();
+    }
+    {
+      // 环境不满足：三种都放行、都说明为什么不会启用
+      const d1 = await boot(baseCfg({ ownerQQ: '10001', glmDirect: { enabled: false, baseUrl: fake.baseUrl, apiKey: FAKE_KEY, model: 'GLM-5.3-Flash', reasoningEffort: 'low' } }));
+      const n1 = fakeReqs();
+      const r1 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d1.baseVersion });
+      ok(r1.status === 200 && (r1.json.data?.warnings ?? []).some((w) => String(w).includes('经 ZCode') && String(w).includes('不会启用')) && fakeReqs() === n1, 'CM70 经 ZCode 链路下打开搜索 → 放行，但提醒这条链路给不了工具、不会启用；不发实测', brief(r1));
+      await stop();
+      const d2 = await boot(baseCfg({ ownerQQ: '', search: { enabled: false } }));
+      const r2 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d2.baseVersion });
+      ok(r2.status === 200 && (r2.json.data?.warnings ?? []).some((w) => String(w).includes('ownerQQ')), 'CM71 没填主人 QQ 时打开搜索 → 放行，但提醒没有可授权的人', brief(r2));
+      await stop();
+      const d3 = await boot(baseCfg({ ownerQQ: '10001', glmDirect: { enabled: true, provider: 'custom', baseUrl: fakeStrict.baseUrl, apiKey: FAKE_KEY, model: 'whatever-model', reasoningEffort: 'low' }, search: { enabled: false } }));
+      const r3 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d3.baseVersion });
+      ok(r3.status === 200 && (r3.json.data?.warnings ?? []).some((w) => String(w).includes('没有搜索接口')), 'CM72 自定义供应商下打开搜索 → 放行，但提醒这家没有搜索接口', brief(r3));
+      await stop();
+      // DeepSeek：没有引擎选项——配了智谱的引擎名当场拦；只打开开关则放行
+      const d4 = await boot(baseCfg({ ownerQQ: '10001', glmDirect: { enabled: true, provider: 'deepseek', baseUrl: fakeDS.baseUrl, apiKey: DS_KEY, model: 'deepseek-flash', reasoningEffort: 'low' }, search: { enabled: false } }));
+      const n4 = fakeReqs();
+      let r4 = await call('/config', 'PATCH', { patch: { 'search.enabled': true, 'search.engine': 'search_std' }, baseVersion: d4.baseVersion });
+      ok(r4.status === 400 && r4.json.code === 'E_BAD_PARAM' && String(r4.json.message).includes('search.engine'), 'CM73 DeepSeek 没有引擎选项：配了智谱的引擎名 → 400，点名 search.engine', brief(r4));
+      r4 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d4.baseVersion });
+      ok(r4.status === 200 && noBlockWarn(r4.json.data?.warnings ?? []) && fakeReqs() === n4, 'CM73 DeepSeek 下只打开开关 → 200，没有"不会启用"的警告，不发实测', brief(r4));
+      await stop();
+    }
   } finally {
     child?.kill();
     await fake.close().catch(() => {});

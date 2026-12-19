@@ -12,6 +12,16 @@
 //   FAKE:HANG      发一帧后挂住不结束（测超时）
 //   FAKE:HTTP429 / FAKE:HTTP500 / FAKE:BADJSON（错误体不是 JSON）/ FAKE:ECHOKEY（401，错误消息回显
 //                  收到的 Authorization——客户端必须把它抹掉）
+// 工具调用（2026-12-19 主人专属联网搜索）：
+//   FAKE:TOOLCALL   模型申请调用工具：思考 1 帧 + tool_calls 分片（首片带 id/type/name，arguments 分两片）+ 结束帧
+//                  finish_reason=tool_calls。查询词是 "FAKE:OK 今天的新闻"
+//   FAKE:TOOLCALL_BAD   同上，但查询词带 5 位号码（"FAKE:OK 12345 的新闻"）——测查询词审计
+//   FAKE:TOOLCALL2  一次申请两次搜索（两个 index）——测每轮上限
+//   FAKE:TOOLCALL_THEN_HANG   申请调用工具后，工具循环的第二段挂住不结束——测总超时覆盖两段
+// 第二段（请求的 messages 里已有 role=tool 的结果）一律回正文 "搜到了"，除 TOOLCALL_THEN_HANG 外
+// 假搜索接口：POST …/web_search 按智谱形态回（search_result），POST …/tools/search 按 DeepSeek 形态回（results）；
+//   场景由查询词里的 FAKE: 标记控制：OK（默认，两条结果）/ EMPTY（无结果）/ FAIL（HTTP 200 + error 体，智谱的 1703）/
+//   HTTP500 / HANG / ECHOKEY。结果里故意带 link / url / icon 字段——测试断言它们被丢掉
 // 鉴权：Authorization 必须等于 Bearer <FAKE_KEY>，否则 401——顺带锁定"请求头确实带了 key"
 // requests 记录每个请求的 method/path/auth/解析后的 body，测试直接断言请求形态（无 tools、参数、图片块）
 // 可选参数（都默认关闭，老用例不受影响；控制台的 test-config-mask 用它测"换密钥 / 模型不存在"）：
@@ -47,6 +57,25 @@ function sse(res, chunks, usageObj) {
   res.write(usageObj ? chunks.join('').split(JSON.stringify(USAGE)).join(JSON.stringify(usageObj)) : chunks.join(''));
   res.end();
 }
+// 工具调用帧：思考 1 帧 + tool_calls（每个调用：首片带 id/type/name 与 arguments 前半，第二片后半）+ 结束帧
+function toolCallStream(queries) {
+  const calls = queries.map((q, i) => ({ index: i, id: `call_fake_${i + 1}`, args: JSON.stringify({ query: q }) }));
+  const out = [frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: { role: 'assistant', reasoning_content: '要搜一下' } }] })];
+  for (const c of calls) {
+    const half = Math.ceil(c.args.length / 2);
+    out.push(frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: { tool_calls: [{ index: c.index, id: c.id, type: 'function', function: { name: 'web_search', arguments: c.args.slice(0, half) } }] } }] }));
+    out.push(frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: { tool_calls: [{ index: c.index, function: { arguments: c.args.slice(half) } }] } }] }));
+  }
+  out.push(frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }], usage: USAGE }));
+  out.push('data: [DONE]\n\n');
+  return out;
+}
+// 假搜索结果：智谱字段名（link / content / media / icon / publish_date）与 DeepSeek 字段名（url / snippet / summary /
+// site_name / site_icon / date）写在同一个对象里，按路径挑形态输出
+const SEARCH_ITEMS = [
+  { title: '第一条结果', content: '摘要甲', snippet: '短摘要甲', summary: '长摘要甲', media: '示例网', site_name: '示例网', publish_date: '2026-12-19', date: '2026-12-19T00:00:00+00:00', refer: 'ref_1', link: 'https://example.com/a?x=1', url: 'https://example.com/a?x=1', icon: 'https://example.com/i.png', site_icon: 'https://example.com/i.png' },
+  { title: '第二条结果', content: '摘要乙', snippet: '短摘要乙', summary: '长摘要乙', media: '另一网', site_name: '另一网', publish_date: '2026-12-18', date: '2026-12-18T00:00:00+00:00', refer: 'ref_2', link: 'https://example.com/b', url: 'https://example.com/b', icon: 'https://example.com/j.png', site_icon: 'https://example.com/j.png' },
+];
 
 export function startFakeGlm(opts = {}) {
   const acceptKeys = opts.acceptKeys ?? [FAKE_KEY];
@@ -64,6 +93,17 @@ export function startFakeGlm(opts = {}) {
       try { body = JSON.parse(raw || '{}'); } catch { /* 坏体按空处理 */ }
       requests.push({ method: req.method, path: req.url, auth: req.headers.authorization ?? null, body });
       if (!acceptKeys.some((k) => req.headers.authorization === `Bearer ${k}`)) { json(res, 401, { error: { code: '1000', message: '令牌无效' } }); return; }
+      // 假搜索接口（没有 model 字段，所以要排在模型名单检查之前）。路径决定形态，查询词里的标记决定成败
+      if (req.method === 'POST' && /\/(?:web_search|tools\/search)$/.test(String(req.url))) {
+        const zhipu = /\/web_search$/.test(String(req.url));
+        const sceneS = /FAKE:([A-Z0-9_]+)/.exec(String(body?.search_query ?? body?.query ?? ''))?.[1] ?? 'OK';
+        if (sceneS === 'HANG') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.write('{"search_result":['); return; } // 挂住，直到客户端中止
+        if (sceneS === 'HTTP500') return json(res, 500, { error: { code: '500', message: '上游内部错误' } });
+        if (sceneS === 'ECHOKEY') return json(res, 401, { error: { code: '1001', message: `invalid key: ${req.headers.authorization}` } });
+        if (sceneS === 'FAIL') return json(res, 200, { error: { code: '1703', message: '搜索引擎未返回有效数据' } });
+        if (sceneS === 'EMPTY') return json(res, 200, zhipu ? { search_result: [] } : { results: [] });
+        return json(res, 200, zhipu ? { search_result: SEARCH_ITEMS } : { results: SEARCH_ITEMS });
+      }
       // 列出模型（OpenAI 兼容端点大多有；DeepSeek 的响应带每个模型支持的档位）
       if (req.method === 'GET' && /\/models$/.test(String(req.url))) {
         return json(res, 200, { object: 'list', data: (models ?? [FAKE_MODEL]).map((id) => ({ id, object: 'model', owned_by: 'fake', effort: { supported_levels: ['low', 'high', 'max'] } })) });
@@ -71,9 +111,25 @@ export function startFakeGlm(opts = {}) {
       const bad = rejectFields.find((f) => Object.prototype.hasOwnProperty.call(body, f));
       if (bad) return json(res, 400, { error: { code: 'invalid_request_error', message: `Unrecognized request argument supplied: ${bad}` } });
       if (models && !models.includes(String(body?.model ?? ''))) return json(res, 400, { error: { code: '1211', message: '模型不存在，或您没有开通该模型' } });
-      const scene = /FAKE:([A-Z0-9]+)/.exec(pick(body))?.[1] ?? 'OK';
+      // 场景名允许下划线（TOOLCALL_BAD / TOOLCALL2 / TOOLCALL_THEN_HANG）：截在下划线上会让这些场景静默退化成 TOOLCALL。
+      // 取最后一个标记而不是第一个：真实 prompt 的消息段前面还有一段"最近在聊什么"的便签，带着之前消息的原文——
+      // 第一个标记是上一条消息留下的，当前消息的标记在最后（消息段在便签之后）
+      const scene = [...pick(body).matchAll(/FAKE:([A-Z0-9_]+)/g)].at(-1)?.[1] ?? 'OK';
+      // 工具循环的第二段：messages 里已有 tool 结果 → 回正文（除非场景要求第二段挂住）
+      if (Array.isArray(body.messages) && body.messages.some((m) => m?.role === 'tool') && scene !== 'TOOLCALL_THEN_HANG') return send(res, normal('搜到了'));
       switch (scene) {
         case 'OK': return send(res, normal('好的'));
+        case 'TOOLCALL': return send(res, toolCallStream(['FAKE:OK 今天的新闻']));
+        case 'TOOLCALL_BAD': return send(res, toolCallStream(['FAKE:OK 12345 的新闻']));
+        case 'TOOLCALL2': return send(res, toolCallStream(['FAKE:OK 第一件事', 'FAKE:OK 第二件事']));
+        case 'TOOLCALL_THEN_HANG': {
+          if (body.messages.some((m) => m?.role === 'tool')) {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            res.write(frame({ model: FAKE_MODEL, choices: [{ index: 0, delta: { content: '开' } }] }));
+            return; // 第二段挂住
+          }
+          return send(res, toolCallStream(['FAKE:OK 今天的新闻']));
+        }
         case 'SILENT': return send(res, normal('[SILENT]'));
         case 'NOUSAGE': return send(res, normal('好的', { usage: false }));
         case 'FRAG': {

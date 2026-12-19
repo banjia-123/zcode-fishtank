@@ -2,11 +2,13 @@
 // 覆盖：A4 配置形状 fail-fast（坏 config 拒绝启动）/ boot 后 /health /stats 契约 /
 //       /outbound/test 鉴权闸。子进程跑真 adapter，无巡逻的最轻装配（不 spawn app-server），
 //       WS 指向无人端口（重连日志无碍 boot——顺带锁定了这个容错事实）。
-//       AD6 试聊台经 fake app-server；AD7 唤醒直连（glmDirect.enabled + fake 智谱端点，2026-12-12）。
+//       AD6 试聊台经 fake app-server；AD7 唤醒直连（glmDirect.enabled + fake 智谱端点，2026-12-12）；
+//       AD8 主人专属联网搜索（2026-12-19）：真消息走 入口 → 攒批 → 唤醒 全链路（fake-napcat.mjs 当 NapCat），
+//       验证"哪一轮的请求带工具"，另测启动判定与 /stats.patrol.search。
 // 跑法：node test-adapter.mjs，退出码 0 = 全过
 import { STATE_ROOT } from './test-setup.mjs';
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -268,6 +270,154 @@ const spawnAdapter = (cfg) => {
     const { code, err: e2 } = await boot7({ glmDirect: { ...glm7, baseUrl: '', provider: 'custom' } });
     ok(code !== 0 && code !== 'timeout' && /glmDirect\.baseUrl/.test(e2), 'AD7m 自定义档没有默认地址：不填 baseUrl → 拒绝启动并点名', `exit=${code} ${e2.slice(0, 120)}`);
   }
+}
+
+// —— AD8 主人专属联网搜索（2026-12-19）：真消息走 入口 → 攒批 → 唤醒 全链路（fake-napcat.mjs 当 NapCat）——
+// 验证的是"哪一轮的请求带工具"：主人独发的批次带，群友的不带，主人 @ 她但同批夹着群友的话也不带；
+// 没授予的轮次即使供应商回了工具调用，搜索也一次都不会发出。另测启动判定（环境不满足 → 禁用并说明原因；
+// 取值非法 → 拒绝启动）与 /stats.patrol.search。号全是 5 位假号
+{
+  const PORT4 = 3296;
+  const { startFakeGlm, FAKE_KEY } = await import('./wake/fake-glm-server.mjs');
+  const { startFakeNapcat } = await import('./fake-napcat.mjs');
+  const glm = await startFakeGlm();
+  const ncat = await startFakeNapcat();
+  const SELF = '30003', OWNER = '10001', OTHER = '20002', GROUP = '40004';
+  const pond = join(STATE_ROOT, 'pond8');
+  mkdirSync(pond, { recursive: true });
+  // 窗口放宽到 400ms：两条接连推入的消息稳定落进同一批（AD8k 验证的就是同批）
+  const pat8 = { enabled: true, batchWindowMs: 500, mustWindowMs: 400, minWakeIntervalMs: 0, maxDailyWakes: 1000, silentHours: null, wakeTimeoutMs: 30_000 };
+  const glm8 = { enabled: true, baseUrl: glm.baseUrl, apiKey: FAKE_KEY, model: 'GLM-5.3-Flash', reasoningEffort: 'low' };
+  const search8 = { enabled: true, baseUrl: glm.baseUrl.replace(/\/v4$/, '') + '/web_search', maxPerDay: 5, maxPerWake: 1 };
+  const base8 = {
+    ...mkCfg(),
+    listen: { port: PORT4 },
+    onebot: { selfId: SELF, wsUrl: ncat.wsUrl, httpUrl: ncat.baseUrl, accessToken: 't' },
+    allow: { groups: [GROUP], private: [OWNER, OTHER], allowAllWhenEmpty: false },
+    ownerQQ: OWNER,
+    bridge: { mode: 'file', fishpondDir: pond.replace(/\\/g, '/') },
+    patrol: pat8,
+    glmDirect: glm8,
+    search: search8,
+  };
+  writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify(base8, null, 1));
+  // 探针推迟到 60s 后：它不带工具，混进来会让"这一轮的请求体"的断言对不上号
+  const p9 = spawn(process.execPath, [ADAPTER], { env: { ...process.env, FISH_ADAPTER_ROOT: STATE_ROOT, FISH_SELFCHECK_DELAY_MS: '60000' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let out9 = '';
+  p9.stdout.on('data', (d) => { out9 += d.toString(); });
+  p9.stderr.on('data', (d) => { out9 += d.toString(); });
+  let s = null;
+  for (let i = 0; i < 40; i++) {
+    try { s = await (await fetch(`http://127.0.0.1:${PORT4}/stats`, { signal: AbortSignal.timeout(600) })).json(); if (s?.patrol?.napcatConnected) break; } catch { /* 未起 */ }
+    await sleep(250);
+  }
+  ok(s?.patrol?.transport === 'direct' && s?.patrol?.napcatConnected === true, 'AD8a 适配器连上假 NapCat（消息入口就绪）', JSON.stringify(s?.patrol && { t: s.patrol.transport, c: s.patrol.napcatConnected }));
+  ok(s?.patrol?.search?.enabled === true && s?.patrol?.search?.usable === true && s?.patrol?.search?.reason === null && s?.patrol?.search?.today === 0, 'AD8b /stats.patrol.search：已启用、可用、今日 0 次', JSON.stringify(s?.patrol?.search));
+
+  const WAKE = join(STATE_ROOT, 'logs', 'wake.jsonl');
+  const TRACE = join(STATE_ROOT, 'logs', 'wake-trace.jsonl');
+  const jsonl = (p) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const waitWake = async (n, ms = 12000) => { for (let i = 0; i < ms / 200; i++) { if (jsonl(WAKE).length >= n) return jsonl(WAKE); await sleep(200); } return jsonl(WAKE); };
+  const searchReqs = () => glm.requests.filter((q) => q.path.endsWith('/web_search'));
+  const chatReqs = () => glm.requests.filter((q) => q.path.endsWith('/chat/completions'));
+  const noTools = (q) => !('tools' in q.body) && !('tool_choice' in q.body);
+
+  let n0 = jsonl(WAKE).length;
+  let c0 = chatReqs().length;
+  ncat.groupMsg(OTHER, GROUP, 'FAKE:OK 在吗', SELF);
+  let rows = await waitWake(n0 + 1);
+  ok(rows[n0]?.result === 'sent' && !('searchGranted' in rows[n0]) && !('search' in rows[n0]), 'AD8c 群友 @ 她：唤醒记录没有"已授予"与搜索字段', JSON.stringify(rows[n0]));
+  ok(chatReqs().length === c0 + 1 && noTools(chatReqs().at(-1)), 'AD8d 群友的轮次：请求体里没有工具（模型想搜也搜不了）', JSON.stringify(Object.keys(chatReqs().at(-1)?.body ?? {})));
+
+  n0 = jsonl(WAKE).length;
+  let sBefore = searchReqs().length;
+  ncat.groupMsg(OTHER, GROUP, 'FAKE:TOOLCALL 帮我搜一下', SELF);
+  rows = await waitWake(n0 + 1);
+  ok(rows[n0]?.result === 'error' && /unexpected-toolcall/.test(rows[n0]?.error ?? '') && searchReqs().length === sBefore, 'AD8e 群友的轮次即使供应商回了工具调用：搜索一次都不发，这一轮按异常报错', JSON.stringify(rows[n0] && { r: rows[n0].result, e: rows[n0].error }));
+
+  n0 = jsonl(WAKE).length;
+  c0 = chatReqs().length;
+  sBefore = searchReqs().length;
+  ncat.groupMsg(OWNER, GROUP, 'FAKE:TOOLCALL 帮我查', SELF);
+  rows = await waitWake(n0 + 1);
+  const reqs = chatReqs().slice(c0);
+  ok(rows[n0]?.result === 'sent' && rows[n0]?.searchGranted === true && rows[n0]?.search === 1, 'AD8f 主人 @ 她：唤醒记录标"已授予"，搜了 1 次', JSON.stringify(rows[n0] && { r: rows[n0].result, g: rows[n0].searchGranted, s: rows[n0].search }));
+  ok(reqs.length === 2 && reqs[0]?.body?.tools?.[0]?.function?.name === 'web_search' && !('tool_choice' in reqs[0].body) && noTools(reqs[1]), 'AD8g 主人的轮次：第一段请求带 web_search 工具，第二段不带', JSON.stringify(reqs.map((q) => Object.keys(q.body))));
+  const sq = searchReqs().at(-1);
+  ok(searchReqs().length === sBefore + 1 && sq?.auth === `Bearer ${FAKE_KEY}` && sq?.body?.search_query === 'FAKE:OK 今天的新闻', 'AD8h 搜索请求真的发出去了：查询词是模型申请的那一个，带对话的同一把密钥', JSON.stringify(sq?.body));
+  const tr = jsonl(TRACE).at(-1);
+  ok(tr?.searchMeta?.[0]?.query === 'FAKE:OK 今天的新闻' && tr?.searchMeta?.[0]?.n === 2, 'AD8i trace 里留下查了什么、搜到几条（本机留痕，供事后核对）', JSON.stringify(tr?.searchMeta));
+  ok(ncat.sends.some((x) => x.action === 'send_group_msg'), 'AD8j 她的回答照常经出站链路发进群', JSON.stringify(ncat.sends.map((x) => x.action)));
+
+  n0 = jsonl(WAKE).length;
+  c0 = chatReqs().length;
+  sBefore = searchReqs().length;
+  ncat.groupMsg(OTHER, GROUP, 'FAKE:OK 顺便说一句', SELF);
+  ncat.groupMsg(OWNER, GROUP, 'FAKE:OK 帮我查', SELF);
+  rows = await waitWake(n0 + 1);
+  await sleep(600); // 给"万一分成两批"留出时间——分了就会多出一行，下面的断言会抓住
+  rows = jsonl(WAKE);
+  const mixedRows = rows.slice(n0);
+  ok(mixedRows.length === 1 && mixedRows[0]?.msgs === 2 && !('searchGranted' in mixedRows[0]) && chatReqs().slice(c0).length === 1 && noTools(chatReqs().at(-1)) && searchReqs().length === sBefore, 'AD8k 主人 @ 她、但同批夹着群友的话：这轮不授予（严格口径），请求体没有工具', JSON.stringify(mixedRows.map((x) => [x.msgs, x.result, x.searchGranted])));
+
+  n0 = jsonl(WAKE).length;
+  c0 = chatReqs().length;
+  sBefore = searchReqs().length;
+  ncat.privateMsg(OWNER, 'FAKE:TOOLCALL 私聊查', SELF);
+  rows = await waitWake(n0 + 1);
+  ok(rows[n0]?.searchGranted === true && rows[n0]?.search === 1 && searchReqs().length === sBefore + 1 && chatReqs().slice(c0)[0]?.body?.tools?.[0]?.function?.name === 'web_search', 'AD8l 私聊里主人问她：授予，搜了 1 次', JSON.stringify(rows[n0] && [rows[n0].result, rows[n0].search]));
+
+  n0 = jsonl(WAKE).length;
+  c0 = chatReqs().length;
+  sBefore = searchReqs().length;
+  ncat.privateMsg(OTHER, 'FAKE:TOOLCALL 我也要搜', SELF);
+  rows = await waitWake(n0 + 1);
+  ok(rows[n0]?.result === 'error' && !('searchGranted' in rows[n0]) && searchReqs().length === sBefore && chatReqs().slice(c0).every(noTools), 'AD8m 私聊白名单里的别人让她搜：请求里没有工具，搜索一次都不发', JSON.stringify(rows[n0] && [rows[n0].result, rows[n0].error]));
+
+  s = await (await fetch(`http://127.0.0.1:${PORT4}/stats`)).json();
+  ok(s?.patrol?.search?.today === 2 && s?.patrol?.search?.lastError === null, 'AD8n /stats.patrol.search.today 报今日已搜 2 次', JSON.stringify(s?.patrol?.search));
+  ok(!out9.includes(FAKE_KEY), 'AD8o 启动与唤醒日志全文不含 key', `bytes=${out9.length}`);
+  p9.kill();
+  await sleep(300);
+
+  // —— 启动判定：环境不满足 → 不拒绝启动，搜索禁用并在 /stats 说明原因 ——
+  const up8 = async (over) => {
+    writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...base8, ...over }, null, 1));
+    const p = spawnAdapter();
+    let st = null;
+    for (let i = 0; i < 40; i++) {
+      try { st = await (await fetch(`http://127.0.0.1:${PORT4}/stats`, { signal: AbortSignal.timeout(600) })).json(); if (st?.ok) break; } catch { /* 未起 */ }
+      await sleep(250);
+    }
+    p.kill();
+    await sleep(300);
+    return st;
+  };
+  let st = await up8({ glmDirect: { ...glm8, provider: 'custom' } });
+  ok(st?.patrol?.transport === 'direct' && st?.patrol?.search?.enabled === true && st?.patrol?.search?.usable === false && /没有搜索接口/.test(st?.patrol?.search?.reason ?? ''), 'AD8p 自定义供应商没有搜索接口：不拒绝启动，搜索禁用并说明原因', JSON.stringify(st?.patrol?.search));
+  st = await up8({ ownerQQ: '' });
+  ok(st?.patrol?.search?.usable === false && /ownerQQ/.test(st?.patrol?.search?.reason ?? ''), 'AD8q 没填主人 QQ：搜索禁用并说明原因', JSON.stringify(st?.patrol?.search));
+  st = await up8({ search: { enabled: false } });
+  ok(st?.patrol?.search?.enabled === false && st?.patrol?.search?.usable === false, 'AD8r 没开搜索：/stats 如实报未启用', JSON.stringify(st?.patrol?.search));
+  st = await up8({ search: undefined });
+  ok(st?.patrol?.search?.enabled === false && st?.patrol?.search?.usable === false, 'AD8s 配置里没有 search 段：同未启用（老配置不受影响）', JSON.stringify(st?.patrol?.search));
+
+  // —— 取值非法 → 拒绝启动（与档位校验同款）——
+  const boot8 = async (over, re, name) => {
+    writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...base8, ...over }, null, 1));
+    const p = spawnAdapter();
+    let err = '';
+    p.stdout.on('data', (d) => { err += d.toString(); });
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    const code = await new Promise((r) => { p.on('exit', (c) => r(c)); setTimeout(() => r('timeout'), 8000); });
+    p.kill();
+    ok(code !== 0 && code !== 'timeout' && re.test(err) && !err.includes(FAKE_KEY), name, `exit=${code} ${err.slice(0, 120)}`);
+  };
+  await boot8({ search: { ...search8, maxPerDay: 0 } }, /search\.maxPerDay/, 'AD8t 每日上限越界 → 拒绝启动并点名');
+  await boot8({ search: { ...search8, engine: 'search_pro_bing' } }, /search\.engine/, 'AD8u 引擎取值非法 → 拒绝启动并点名');
+  await boot8({ search: { ...search8, baseUrl: 'http://example.com/web_search' } }, /search\.baseUrl/, 'AD8v 搜索地址不是 https 也不是本机 → 拒绝启动（密钥会发往这里）');
+  await ncat.close();
+  await glm.close();
 }
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);

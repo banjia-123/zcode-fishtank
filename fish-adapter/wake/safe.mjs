@@ -156,18 +156,30 @@ export function createWakeSafe(cfg, client) {
     saveCounters(counters);
     const modelStart = Date.now();
     let out;
+    // searchGranted：这一轮请求里带了搜索工具（只在授予时记）。事后核对"群友的轮次没被授予"看它
+    const granted = meta.tools ? { searchGranted: true } : {};
     try {
-      const r = await client.wakeOnce(prompt, { timeoutMs: wakeTimeoutMs, attachments: meta.attachments });
+      // tools / onToolCall / maxToolCalls：主人专属联网搜索（2026-12-19），只在授予了搜索的轮次由 S2-E 传入；
+      // 不传时客户端收到的还是原来那两个选项
+      const r = await client.wakeOnce(prompt, {
+        timeoutMs: wakeTimeoutMs,
+        attachments: meta.attachments,
+        ...(meta.tools ? { tools: meta.tools, onToolCall: meta.onToolCall, maxToolCalls: meta.maxToolCalls } : {}),
+      });
       const modelMs = Date.now() - modelStart;
       const content = String(r.content ?? '').trim();
+      // search：这一轮真的发出去了几次搜索请求（只在搜了时才带这个字段——其余行与搜索上线前逐字节相同）；
+      // searchMeta：查了什么 / 被拦 / 超额，只进 trace（本机留痕），wake.jsonl 不放查询词
+      const searchFields = r.searches ? { search: r.searches } : {};
+      const metaFields = r.searchMeta?.length ? { searchMeta: r.searchMeta } : {};
       if (SILENT_MARK.test(content) || SILENT_BARE.test(content)) {
         out = { silent: true, modelMs, usage: r.usage };
-        logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'silent', usage: r.usage });
-        logTrace({ batchId: meta.batchId, chatKey, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'silent', prompt, thinking: r.thinking ?? null, reply: content, usage: r.usage, attachments: attPaths(meta.attachments) });
+        logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'silent', usage: r.usage, ...granted, ...searchFields });
+        logTrace({ batchId: meta.batchId, chatKey, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'silent', prompt, thinking: r.thinking ?? null, reply: content, usage: r.usage, attachments: attPaths(meta.attachments), ...granted, ...searchFields, ...metaFields });
       } else {
         out = { content, modelMs, usage: r.usage };
-        logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'sent', lines: content.split(/\r?\n/).filter(Boolean).length, usage: r.usage });
-        logTrace({ batchId: meta.batchId, chatKey, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'sent', prompt, thinking: r.thinking ?? null, reply: content, usage: r.usage, attachments: attPaths(meta.attachments) });
+        logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'sent', lines: content.split(/\r?\n/).filter(Boolean).length, usage: r.usage, ...granted, ...searchFields });
+        logTrace({ batchId: meta.batchId, chatKey, waitMs: job.enqueuedAt ? Date.now() - job.enqueuedAt : 0, modelMs, result: 'sent', prompt, thinking: r.thinking ?? null, reply: content, usage: r.usage, attachments: attPaths(meta.attachments), ...granted, ...searchFields, ...metaFields });
       }
       // 成功清零失败计数（无论 silent 还是 sent，协议层跑通了就是成功）
       failStreak.set(chatKey, 0);
@@ -183,7 +195,7 @@ export function createWakeSafe(cfg, client) {
         failStreak.set(chatKey, 0);
         log('wake', `WARN 群 ${chatKey} 连续失败 ${streak} 次，熔断 10 分钟（最后一次: ${e.message}）`);
       }
-      logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, modelMs, result: isTimeout ? 'timeout' : 'error', error: String(e.message ?? e).slice(0, 160), dropped: true });
+      logWake({ batchId: meta.batchId, chatKey, msgs: meta.msgs ?? 0, modelMs, result: isTimeout ? 'timeout' : 'error', error: String(e.message ?? e).slice(0, 160), dropped: true, ...granted });
       logTrace({ batchId: meta.batchId, chatKey, modelMs, result: isTimeout ? 'timeout' : 'error', prompt, error: String(e.message ?? e).slice(0, 160), dropped: true, attachments: attPaths(meta.attachments) });
       out = { error: e.message, modelMs };
     }
@@ -193,6 +205,8 @@ export function createWakeSafe(cfg, client) {
   // wakeSafe(chatKey, prompt, meta)：并发闸内跑一次唤醒
   // meta：{ batchId, msgs, hadTier2, onTier2Silent, rewrite }（hadTier2 + silent → 退避结算，S2-E 传；
   //       rewrite=true → 打回重写调用，豁免最小间隔，见 gate）
+  //       tools / onToolCall / maxToolCalls（2026-12-19）：主人专属联网搜索——只在授予了搜索的轮次传，由调用方
+  //       按发送者号决定；护栏层不判断谁有权限，只负责原样交给客户端
   function wakeSafe(chatKey, prompt, meta = {}) {
     return new Promise((resolve) => {
       // 失败/超时统一 resolve 出 { error, ... } 结果对象（runJob 全分支 job.resolve）——

@@ -73,10 +73,10 @@ ZCode（automation 定时驱动"鱼" + guard 管住"鱼的手"）
 
 两个千行单文件是刻意为之（零依赖、部署即跑），区块注释完整，按图索骥：
 
-- **`fish-adapter/adapter.mjs`**：`启动自检`（fail-closed 占位符校验；直连启用时校验 glmDirect 必填项）→ `组件装配`（inbound/outbound/peers/watch 客户端 + 按 `glmDirect.enabled` 选唤醒的传输层）→ `探针`（直连=健康探针；回退链路=工具面自检，双跑交叉确认）→ `flush 出口`（攒批 → buildPrompt → wakeSafe → 出站，含图片附件提取）→ `patrol 出口`（唤醒结果分流：silent/error/sent）→ `/stats` `/outbound` `/shutdown` 控制端点
-- **`fish-adapter/wake/`**：`direct.mjs`（直连所选供应商接口的客户端，2026-12-12，`glmDirect.enabled=true` 时用；请求不带 tools；预置智谱 / DeepSeek，另有自定义 OpenAI 兼容入口，档案在 `providers.mjs`）+ `app-server.mjs`（回退链路的协议客户端：session/create→send→事件收流，DENY_ALL 名单在此）+ `safe.mjs`（护栏：并发闸/熔断/静默时段/双额度，本地日界；两种传输层共用）+ `prompt.mjs`（prompt 合成：人格内嵌 + 表情索引摘要 + 输出规则）
+- **`fish-adapter/adapter.mjs`**：`启动自检`（fail-closed 占位符校验；直连启用时校验 glmDirect 必填项；联网搜索启用时判定环境是否满足）→ `组件装配`（inbound/outbound/peers/watch 客户端 + 按 `glmDirect.enabled` 选唤醒的传输层）→ `探针`（直连=健康探针；回退链路=工具面自检，双跑交叉确认）→ `flush 出口`（攒批 → 按发送者号决定这一轮授不授予搜索 → buildPrompt → wakeSafe → 出站，含图片附件提取）→ `patrol 出口`（唤醒结果分流：silent/error/sent）→ `/stats` `/outbound` `/shutdown` 控制端点
+- **`fish-adapter/wake/`**：`direct.mjs`（直连所选供应商接口的客户端，2026-12-12，`glmDirect.enabled=true` 时用；缺省请求不带 tools，只有被授予联网搜索的轮次带一个 `web_search`；预置智谱 / DeepSeek，另有自定义 OpenAI 兼容入口，档案在 `providers.mjs`）+ `search.mjs`（主人专属联网搜索，2026-12-19：按发送者号判定授权、查询词审计、额度、调供应商的独立搜索接口、结果去链接——模型只能"申请搜某个词"，发不发由代码决定）+ `app-server.mjs`（回退链路的协议客户端：session/create→send→事件收流，DENY_ALL 名单在此）+ `safe.mjs`（护栏：并发闸/熔断/静默时段/双额度，本地日界；两种传输层共用）+ `prompt.mjs`（prompt 合成：人格内嵌 + 表情索引摘要 + 输出规则；搜索规则只在授予的轮次出现）
 - **`fish-adapter/lib/`**：`inbound`（解析/图片下载/卡片）`outbound`（审计/限额/表情解析/分段）`peer`（攒批缓冲）`bridge`（文件桥+滚动清理）`rotate`（日志轮转）`sticky`（便签）`name-tier`（名字三档）`ops-log`（流水）
-- **`console/server.mjs`**：限流令牌桶 → 各 `/api/*` 端点按页分组（overview/wakes/review/memory/tasks/diary/emoji/config/actions）→ 静态白名单三文件 → 两段式配置应用（备份轮换；字段白名单含唤醒链路开关与直连的模型/档位，应用前校验"改完之后适配器还能启动"）；前端 `app.js` 同页分组
+- **`console/server.mjs`**：限流令牌桶 → 各 `/api/*` 端点按页分组（overview/wakes/review/memory/tasks/diary/emoji/config/actions）→ 静态白名单三文件 → 两段式配置应用（备份轮换；字段白名单含唤醒链路开关、直连的模型/档位、联网搜索的开关/引擎/额度，应用前校验"改完之后适配器还能启动"）；前端 `app.js` 同页分组
 
 ### 2.6 依赖边界（承重墙声明）
 

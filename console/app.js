@@ -293,6 +293,8 @@ function renderOverview() {
         ['缓冲群数', a.patrol?.peers ?? '—'],
         ['缓冲消息', (a.patrol?.buffers || []).reduce((s, b) => s + b.pending, 0)],
         ['模型链路', transportText(a.patrol)],
+        // 联网搜索（2026-12-19）：开关打开时才占一行，一眼看得出"开了但没生效"（多半是没重启适配器）
+        ...(a.patrol?.search?.enabled ? [['联网搜索', queueSearchText(a.patrol.search)]] : []),
       ].map(([k, v]) => `<div class="row"><span class="k">${k}</span><span class="v">${v}</span></div>`).join('');
     } else {
       $('#quotas-body').innerHTML = '<div class="na-box"><div class="t">适配器离线</div><div class="d">额度与队列为运行时数据，适配器启动后自动显示。</div></div>';
@@ -312,7 +314,7 @@ function renderOverview() {
           <td title="${esc(r.chat.full)}">${esc(r.chat.display)}</td>
           <td class="num">${r.msgs}</td>
           <td class="num">${fmtMs(r.modelMs)}</td>
-          <td><span class="bdg ${cls}">${label}</span>${undel}</td>
+          <td><span class="bdg ${cls}">${label}</span>${undel}${searchBadge(r)}</td>
           <td class="num">${r.lines ?? '—'}</td>
           <td class="dim" title="${esc(r.reason ?? '')}">${esc(r.reason ?? '')}</td>
         </tr>`;
@@ -350,6 +352,7 @@ function renderWkStats(sw) {
       <div class="stat"><div class="k">平均响应</div><div class="v">${c.avgModelMs == null ? '—' : fmtMs(c.avgModelMs)}<small>· 排除超时</small></div></div>
       <div class="stat"><div class="k">段数均值</div><div class="v">${c.avgLines ?? '—'}<small>· 仅已回</small></div></div>
       <div class="stat"><div class="k">Tokens</div><div class="v">${fmtNum(t.input + t.output + (sw.taskTokens?.input ?? 0) + (sw.taskTokens?.output ?? 0))}<small>缓存 ${fmtNum(t.cacheRead)}${(sw.taskTokens?.runs ?? 0) > 0 ? ` · 任务 ${fmtNum((sw.taskTokens?.input ?? 0) + (sw.taskTokens?.output ?? 0))}` : ''}</small></div></div>
+      ${sw.search ? `<div class="stat"><div class="k">联网搜索</div><div class="v">${sw.search.granted ?? 0}<small>轮可搜 · 搜了 ${sw.search.searches ?? 0} 次</small></div></div>` : ''}
     </div>
     ${chips ? `<div class="stats-row2">本地拦截 ${c.skipped ?? 0} 次：${chips}</div>` : (c.skipped ? `<div class="stats-row2">本地拦截 ${c.skipped} 次（没花钱）</div>` : '')}`;
 }
@@ -375,6 +378,7 @@ function renderWkList(w) {
       ['batchId', r.batchId], ['排队等待', r.waitMs != null ? fmtMs(r.waitMs) : '—'],
       ['模型耗时', r.modelMs != null ? fmtMs(r.modelMs) : '—'],
       ['回复段数', r.lines ?? '—'],
+      r.searchGranted ? ['联网搜索', r.search ? `这一轮搜了 ${r.search} 次（查了什么见下方思维链）` : '这一轮她可以搜索（主人触发），她没有用'] : null,
       r.reason ? ['拦截原因', r.reason] : null,
       r.error ? ['错误', r.error] : null,
     ].filter(Boolean).map(([k, v]) => `<div class="dl"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
@@ -388,7 +392,7 @@ function renderWkList(w) {
         <span title="${esc(r.chat.full)}">${esc(r.chat.display)}</span>
         <span class="wcell-dim">${r.msgs}</span>
         <span class="ms-cell"><span class="ms"><i class="${msCls}" style="width:${pct}%"></i></span><span class="lbl">${r.modelMs != null ? fmtMs(r.modelMs) : '—'}</span></span>
-        <span><span class="bdg ${r.result === 'skipped' ? 'skip' : r.result}">${RES_LABEL[r.result] ?? r.result}</span>${r.undelivered ? '<span class="bdg undelivered" title="限额窗口持续满，重试耗尽——这条没有发到群里">未送达</span>' : ''}</span>
+        <span><span class="bdg ${r.result === 'skipped' ? 'skip' : r.result}">${RES_LABEL[r.result] ?? r.result}</span>${r.undelivered ? '<span class="bdg undelivered" title="限额窗口持续满，重试耗尽——这条没有发到群里">未送达</span>' : ''}${searchBadge(r)}</span>
         <span class="wcell-dim">${r.lines ?? '—'}</span>
         <span class="wcell-dim">${r.usage ? fmtNum(uTotal) : '—'}</span>
         <span class="chev">▶</span>
@@ -446,12 +450,24 @@ $('#wk-list').addEventListener('click', (e) => {
 });
 
 // ── 思维链 trace（2026-11-22 施法事故后加）：▶ 展开时按需拉取，不进轮询 ──
+// 联网搜索（2026-12-19）：这一轮搜了什么单独一段放最上面——查询词是她写的，主人要能一眼核对有没有把群里的东西写进去
+const SEARCH_WHY = { 'limit-daily': '今日搜索额度已用完', aborted: '本轮时间已到，没有发出', 'unknown-tool': '不是搜索工具' };
+function renderSearchTrace(t) {
+  if (!Array.isArray(t.searchMeta) || !t.searchMeta.length) return '';
+  const line = (m) => {
+    if (m.n != null) return `${m.query ? `查询词：<code>${esc(m.query)}</code> → ` : ''}搜到 ${m.n} 条`;
+    const why = String(m.reason ?? '');
+    return `${m.query ? `查询词：<code>${esc(m.query)}</code> → ` : ''}没有执行（${esc(why.startsWith('query-') ? `查询词被审计拦下（${why.slice(6)}）` : why === 'error' ? `搜索出错${m.error ? `：${m.error}` : ''}` : SEARCH_WHY[why] ?? why)}）`;
+  };
+  return `<div class="wk-tr-sec"><b>🔍 联网搜索</b>${t.searchMeta.map((m) => `<div class="sr-line">${line(m)}</div>`).join('')}</div>`;
+}
 function renderTrace(t) {
   if (!t || (!t.prompt && !t.reply && !t.thinking)) {
     return '<div class="detail-note">无 trace 内容——此记录早于 trace 功能（2026-11-22 上线）。</div>';
   }
   const att = Array.isArray(t.attachments) && t.attachments.length ? `<div class="detail-note">附件：${esc(t.attachments.join('、'))}</div>` : '';
   return `
+    ${renderSearchTrace(t)}
     ${t.thinking ? `<details class="wk-tr-sec"><summary>🧠 思考过程</summary><pre>${esc(t.thinking)}</pre></details>` : '<div class="detail-note">🧠 思考过程：无（该批未吐思考帧）</div>'}
     ${t.reply ? `<div class="wk-tr-sec"><b>💬 回复</b><pre>${esc(t.reply)}</pre></div>` : ''}
     ${t.prompt ? `<details class="wk-tr-sec"><summary>📥 收到报文</summary>${att}<pre>${esc(t.prompt)}</pre></details>` : ''}`;
@@ -710,8 +726,8 @@ $('#mem-search').addEventListener('input', (e) => {
 });
 $('#mem-refresh').addEventListener('click', () => { loadMemoryPage().then(() => toast('已刷新')).catch((e) => toast(e.message)); });
 
-// ── 配置页（G6）：五组表单 + 两段式（PATCH 预览 → 30s applyToken → 落盘备份）──
-const GROUPS = ['白名单与人格', '说多少（限额）', '什么时候醒（作息）', '脑子（模型）', '卫生与门禁'];
+// ── 配置页（G6）：六组表单 + 两段式（PATCH 预览 → 30s applyToken → 落盘备份）──
+const GROUPS = ['白名单与人格', '说多少（限额）', '什么时候醒（作息）', '脑子（模型）', '卫生与门禁', '联网搜索（主人专属）'];
 const BASE_DEFS = [
   { path: 'allow.groups', label: '群白名单', type: 'qq-list', group: 0, hint: '每行一个群号（5~12 位数字）' },
   { path: 'allow.private', label: '私聊白名单', type: 'qq-list', group: 0, hint: '每行一个 QQ 号，名单外私聊不回' },
@@ -768,7 +784,7 @@ const BASEURL_DEF = {
 // 直连密钥：两种链路模式下都显示——还没填密钥时「直连」是灰的，这行藏起来就成了死局
 const KEY_DEF = {
   path: 'glmDirect.apiKey', label: '直连密钥', type: 'secret', veil: true, group: 3,
-  hint: '所选直连供应商的 APIKey，群聊唤醒、学习和写日记共用。只存在本机 config.json，页面不回显；预览时会用它实测一次，通过才能应用',
+  hint: '所选直连供应商的 APIKey，群聊唤醒、学习、写日记和联网搜索共用。只存在本机 config.json，页面不回显；预览时会用它实测一次，通过才能应用',
 };
 const CHAT_TRIO_ZCODE = [
   { path: 'patrol.model.providerId', label: '聊天·供应商', type: 'provider', trio: 'chat', trioLabel: '聊天模型', group: 3, hint: '经 ZCode 链路在用的模型，改它请保持「唤醒链路」选着经 ZCode' },
@@ -819,10 +835,54 @@ function chatTrioDirect(P = currentProvider()) {
   ];
 }
 const chatTrio = (direct) => (direct ? chatTrioDirect() : CHAT_TRIO_ZCODE);
-// 当前唤醒链路模式下生效的字段表：直连多出供应商 / 地址两行，聊天组随模式换；学习 / 日记 / 自检的 ZCode 组只在经 ZCode 时有
+// 当前唤醒链路模式下生效的字段表：直连多出供应商 / 地址两行，聊天组随模式换；学习 / 日记 / 自检的 ZCode 组只在经 ZCode 时有。
+// 联网搜索组两种模式下都在：它在经 ZCode 时用不了，但配置可以留着（切回直连并重启后生效）
 const fieldDefs = (direct) => (direct
-  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect()]
-  : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO]);
+  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...searchDefs()]
+  : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO, ...searchDefs()]);
+
+// ── 联网搜索组（第 6 张卡，2026-12-19 主人专属）：开关 / 搜索引擎 / 额度 ──
+// 授权由适配器按发送者号判定（整批都是主人发的那一轮才带工具），页面上只管开关与额度。引擎的可选值和价格说明
+// 跟当前供应商的档案走（/api/config 下发的 search 子档案）：智谱四个引擎，DeepSeek 没有引擎选项，自定义端点没有搜索接口。
+// 开关与引擎都带缺省值：老配置没写 search 段时，页面不该凭空多出一条 diff
+const SEARCH_GROUP = 5;
+function searchDefs() {
+  const P = currentProvider();
+  const SP = P.search;
+  const engine = !SP
+    ? { path: 'search.engine', label: '搜索引擎', type: 'static', text: '这家没有搜索接口', title: '目前只有智谱与 DeepSeek 提供独立的搜索接口', group: SEARCH_GROUP }
+    : SP.engines?.length
+      ? { path: 'search.engine', label: '搜索引擎', type: 'enum', values: SP.engines, group: SEARCH_GROUP, dflt: SP.engineDefault ?? SP.engines[0], hint: SP.priceNote ?? '' }
+      : { path: 'search.engine', label: '搜索引擎', type: 'static', text: `${directName(P.id)} 自研搜索（没有引擎可选）`, title: SP.priceNote ?? '', group: SEARCH_GROUP };
+  return [
+    { path: 'search.enabled', label: '联网搜索', type: 'bool', group: SEARCH_GROUP, dflt: false, hint: '只有主人 QQ 触发的轮次才带搜索工具——群友说什么都搜不了' },
+    engine,
+    { path: 'search.maxPerDay', label: '搜索额度', type: 'int', unit: '次/天', group: SEARCH_GROUP, hint: '不填按 20' },
+    { path: 'search.maxPerWake', label: '每轮最多搜', type: 'int', unit: '次', group: SEARCH_GROUP, hint: '一批消息送模型看一眼算一轮；不填按 1' },
+    { path: 'search.maxResults', label: '每次取几条', type: 'int', unit: '条', group: SEARCH_GROUP, hint: '只回摘要，不带链接；不填按 5' },
+  ];
+}
+// 卡片顶部的说明：规则一句话 + 适配器此刻的搜索状态（cfgState.patrol.search，离线读不到就只说规则）
+function searchCardNote() {
+  const style = 'padding:8px 14px 0;font-size:10.5px;line-height:1.6;color:var(--mute)';
+  const rule = '规则：一批消息<b>全部</b>是主人发的，这一轮她才能搜（私聊主人天然满足）；夹着群友的话就不给。搜不搜、搜什么由她判断，查询词发出前过审计，结果只回摘要不带链接。她用的聊天模型要支持函数调用。';
+  const s = cfgState.patrol?.search;
+  if (!s) return `<div style="${style}">${rule}</div>`;
+  let run;
+  if (!s.enabled) run = '<b>未开启</b>';
+  else if (s.usable) run = `<b style="color:var(--ok)">运行中</b> · 今日已搜 ${s.today ?? 0} 次${s.lastError ? ` · <span style="color:var(--err)">最近一次出错：${esc(s.lastError)}</span>` : ''}`;
+  else run = `<b style="color:var(--err)">已开启但没生效</b>：${esc(s.reason ?? '原因未知')}（多半是改完没重启适配器）`;
+  return `<div style="${style}">${rule}<br>适配器当前：${run}</div>`;
+}
+// 总览页队列侧栏里的搜索状态（开关打开时才占一行）
+function queueSearchText(s) {
+  if (!s.usable) return `<span style="color:var(--err)">没生效 · ${esc(s.reason ?? '')}</span>`;
+  return `可用 · 今日 ${s.today ?? 0} 次${s.lastError ? ' · <span style="color:var(--err)">最近一次出错</span>' : ''}`;
+}
+// 唤醒记录上的搜索标记：这一轮带没带工具（searchGranted）、真的搜了几次（search）
+const searchBadge = (r) => (r.searchGranted
+  ? `<span class="bdg search" title="${r.search ? `这一轮她搜了 ${r.search} 次` : '这一轮她可以搜索（主人触发），她没有用'}">${r.search ? `搜 ${r.search}` : '可搜'}</span>`
+  : '');
 
 const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态
 // 各链路模式下聊天模型组、自检模型组、日记 ZCode 组的未应用修改（值 = 当时表单里的字符串）：切到另一条链路看一眼再切回来，不改丢。
@@ -1042,9 +1102,25 @@ function groupRows(gi) {
   return rows;
 }
 function renderCard(gi) {
+  if (gi === SEARCH_GROUP) return renderSearchCard();
   return `<div class="cfg-card">
     <div class="card-head"><h2>${GROUPS[gi]}</h2></div>
     <div class="cfg-body">${groupRows(gi).map((r) => renderRow(r)).join('')}</div>
+  </div>`;
+}
+// 联网搜索卡：顶部说明 + 五行。引擎行单独放在槽位里——页面上换了供应商，引擎的可选值跟着变（switchProvider 重画它）
+function renderSearchCard() {
+  const defs = searchDefs();
+  return `<div class="cfg-card" id="cfg-card-search">
+    <div class="card-head"><h2>${GROUPS[SEARCH_GROUP]}</h2></div>
+    <div id="cfg-search-note-slot">${searchCardNote()}</div>
+    <div class="cfg-body">
+      ${renderRow([defs[0]])}
+      <div id="cfg-search-engine-slot">${renderRow([defs[1]])}</div>
+      ${renderRow([defs[2]])}
+      ${renderRow([defs[3]])}
+      ${renderRow([defs[4]])}
+    </div>
   </div>`;
 }
 // 模型卡片：唤醒链路切换在最上面，底下按链路分两个小节——「直连」（供应商 / 地址 / 密钥 / 聊天 · 学习 · 日记）和
@@ -1139,6 +1215,11 @@ async function loadConfig(reload) {
   $('#cfg-sub').textContent = `两段式：改表单 → 预览 diff → 30 秒内确认应用（自动备份 10 份）· 基线 ${d.baseVersion.slice(-8)}`;
   if (reload) toast('已重载（未应用的修改已丢弃）');
 }
+// 联网搜索卡的引擎行按页面上当前的供应商重画（换供应商 / 换链路后各家的引擎不同；各家的引擎不通用，这行的修改不保留）
+function refreshSearchEngineRow() {
+  const slot = $('#cfg-search-engine-slot');
+  if (slot) slot.innerHTML = renderRow([searchDefs()[1]]);
+}
 
 // 切换唤醒链路（页面上，还没应用）：按链路走的行各自换到另一套——直连这边（供应商 / 地址、聊天 · 学习 · 日记）
 // 和经 ZCode 那边（聊天、学习、日记、自检）互斥出现，「经 ZCode」小节标题在直连画面下不出现，唤醒链路行的说明
@@ -1163,6 +1244,7 @@ function switchTransport(direct) {
   $('#cfg-learn-slot').innerHTML = direct ? '' : renderRow(LEARN_TRIO, modelDraft.learn);
   $('#cfg-diary-slot').innerHTML = direct ? '' : renderRow(DIARY_TRIO, modelDraft.diary);
   $('#cfg-selfcheck-slot').innerHTML = direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck);
+  refreshSearchEngineRow();
   collectPatch();
 }
 
@@ -1182,6 +1264,7 @@ function switchProvider(id) {
   };
   $('#cfg-provider-slot').innerHTML = providerRows();
   $('#cfg-direct-chat-slot').innerHTML = renderRow(chatTrioDirect(), modelDraft[`direct:${id}`]);
+  refreshSearchEngineRow(); // 搜索引擎跟着供应商走（智谱有四个引擎可选，别家没有）
   refreshKeyStat();
   // 换了供应商而密钥框里没有新填的：已保存的是上一家的密钥，「直连」重新变灰，直到填了这家的密钥
   refreshTransportRow();
@@ -1347,6 +1430,12 @@ $('#cfg-reload').addEventListener('click', () => loadConfig(true).catch((e) => t
 // 输入即时脏标记；在密钥框里打字会让「直连」在可选 / 不可选之间变化，那时只重画唤醒链路那一行。
 // select 的变化走 change 不走 input
 $('#cfg-forms').addEventListener('input', (e) => {
+  // 开关型字段：旁边的"开 / 关"跟着勾选状态变。那两个字是按配置原值画出来的，不改的话勾上了旁边还写着"关"
+  // （2026-12-19 加联网搜索开关时发现是所有开关字段的通病，一并修）
+  if (e.target?.type === 'checkbox' && e.target.parentElement?.classList.contains('bool-row')) {
+    const label = e.target.parentElement.querySelector('span');
+    if (label) label.textContent = e.target.checked ? '开' : '关';
+  }
   collectPatch();
   if (e.target?.dataset?.path === KEY_DEF.path) { refreshTransportRow(); refreshKeyStat(); }
   // 接口地址记一份在页面上：之后重画供应商那一段（切供应商、切链路再切回）时不弹回配置里的值
@@ -1402,6 +1491,8 @@ async function openModeModal() {
     checks.push([Boolean(cfg?.allow?.private?.length), `私聊白名单非空（${cfg?.allow?.private?.length ?? 0} 人）`]);
     checks.push([Boolean(cfg?.patrol?.model?.modelId), `模型已配置（${cfg?.patrol?.model?.modelId ?? '未配'}）`]);
     checks.push([cfg?.patrol?.cliPath !== undefined, 'ZCode CLI 路径已配置（上线脚本自动拉起 NapCat/watchdog/适配器）']);
+    // 联网搜索开着时提一句：它靠 ownerQQ 认人，没填主人号开了也不生效
+    if (cfg?.search?.enabled === true) checks.push([Boolean(cfg?.ownerQQ), `联网搜索已开启${cfg?.ownerQQ ? '（只有主人的轮次能搜）' : '——但 ownerQQ 没填，搜索不会生效'}`]);
   } else if (consoleUp && online) {
     try {
       const s = (await api('/api/health')).data.adapter;

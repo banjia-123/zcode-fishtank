@@ -251,7 +251,9 @@ const SILENT_INLINE = /\s*\[(?:SILENT|沉默|不说话|pass)\]/gi;
 //   credential 关键词扩到 authorization/bearer/access token/api token/secret key，值前允许可选引号；
 //   Bearer 令牌单独一条（"Bearer eyJ…" 的值前面没有 key: 形态，credential 抓不到）。
 // 误伤的代价是她少说一句话，漏的代价是不可逆泄露——往宽里收。
-const BLOCK_RULES = [
+// 2026-12-19 起导出：主人专属联网搜索的查询词发出前过同一套形态规则（wake/search.mjs）。规则带 g 标志，
+// 跨模块共用时只能用 match（不受 lastIndex 残留影响），不能 test
+export const BLOCK_RULES = [
   // 盘符前不能是字母数字：https:// 的 "s:/" 是字母+冒号+斜杠，没有这条防线她会发的每个链接都被整条丢弃
   { name: 'win-path', re: /(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"'<>|]{3,}/g },
   { name: 'unc-path', re: /\\\\[\w.-]+[\\/][\w$.-]+/g },
@@ -267,7 +269,7 @@ const BLOCK_RULES = [
 // 配置里字段名含 token/key/secret 的字符串值（≥12 字符，短的凑不成密钥还会误伤正文）。
 // 正则拦"形态"，这道拦"值本身"——正则再怎么改总有没覆盖的形态，值真泄露时兜底。
 // 数组值按父键名判定。cfg 常驻内存，每条出站消息遍历一次成本可忽略；不缓存——测试里 cfg 每次新建
-function collectSecretValues(obj, out = [], depth = 0) {
+export function collectSecretValues(obj, out = [], depth = 0) {
   if (depth > 4 || !obj || typeof obj !== 'object') return out;
   for (const [k, v] of Object.entries(obj)) {
     if (!/token|key|secret/i.test(k)) {
@@ -281,7 +283,7 @@ function collectSecretValues(obj, out = [], depth = 0) {
   return out;
 }
 // 内网 IP 默认关闭（误伤率高：群里聊"192.168.1.1 连不上"很常见）。要开就 config.audit.blockPrivateIP: true
-const PRIVATE_IP_RE = /\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b192\.168\.\d{1,3}\.\d{1,3}\b|\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/;
+export const PRIVATE_IP_RE = /\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b|\b192\.168\.\d{1,3}\.\d{1,3}\b|\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/;
 
 function dayKey() {
   const d = new Date();

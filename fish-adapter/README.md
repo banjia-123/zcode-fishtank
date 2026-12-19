@@ -3,8 +3,8 @@
 当前架构（**秒回巡逻链路**，2026-11-21 起为唯一活跃链路）：
 
 ```
-QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 大模型（零工具唤醒），传输层二选一：
-        直连   智谱 OpenAI 兼容接口（config.glmDirect.enabled=true，2026-12-12 起）
+QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 大模型（缺省零工具唤醒），传输层二选一：
+        直连   所选供应商的 OpenAI 兼容接口（config.glmDirect.enabled=true，2026-12-12 起）
         缺省   ZCode app-server 子进程（回退链路）
 ```
 
@@ -16,7 +16,8 @@ QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 大模型（零
 唤醒  攒批到期 flush → buildPrompt(persona + 规则 + 长期记忆/行话/名册 + 便签 + 表情索引 + 消息段)
       → FIFO 闸门(本地拦截不花钱：静默时段/日限/私聊限额)
       → 传输层二选一（config.glmDirect.enabled，启动时定死，见下「唤醒链路直连」）：
-          直连  wake/direct.mjs → POST 所选供应商的 chat/completions（流式，请求不带 tools）
+          直连  wake/direct.mjs → POST 所选供应商的 chat/completions（流式；缺省请求不带 tools——只有
+                 整批都是主人发的、且开了联网搜索的轮次带一个 web_search，见下「联网搜索」）
           回退  spawn 常驻 ZCode app-server 子进程, session/send + DENY_ALL 零工具
       → 收回复与 usage → 小时级探针（直连=健康探针，失败只告警；回退=工具面自检+熔断兜底）
 
@@ -53,7 +54,9 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 | `lib/outbound.mjs` | 出站核心 `processMessage`（审计/限额/拟真打字/表情硬闸） |
 | `lib/peer.mjs` / `lib/sticky.mjs` | 攒批窗口（D9 排序/满 30 立即 flush）+ 便签注入 |
 | `lib/imgpool.mjs` | 按需复核图片池（图话题轮附带几分钟前的旧图） |
-| `wake/direct.mjs` | 直连客户端（智谱 OpenAI 兼容接口，流式，不带 tools；与下一行同契约） |
+| `wake/direct.mjs` | 直连客户端（所选供应商的 OpenAI 兼容接口，流式；缺省不带 tools，只有主人专属搜索授予的轮次带一个 `web_search`；与下一行同契约） |
+| `wake/providers.mjs` | 直连供应商档案（地址 / 思考参数 / 档位 / 模型清单 / 搜索子档案），适配器与控制台共用一份 |
+| `wake/search.mjs` | 主人专属联网搜索：授权判定（按发送者号）/ 查询词审计 / 额度 / 调搜索接口 / 结果裁剪（见「联网搜索」节） |
 | `wake/app-server.mjs` | ZCode app-server 客户端（DENY_ALL 零工具黑名单，崩溃退避重启；回退链路） |
 | `wake/safe.mjs` | 唤醒闸门（FIFO/静默时段/日限）+ wake.jsonl 留痕 |
 | `wake/prompt.mjs` | 唤醒 prompt 组装（persona 占位符现填） |
@@ -181,10 +184,75 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 | 配置页预览被拦："换了直连供应商" | 换供应商必须连密钥一起换——配置里只有一把密钥，是上一家的，控制台不会把它发给新供应商。在「直连密钥」里填这家的再预览 |
 | 配置页预览被拦："直连实测没通过" | 改了直连的供应商 / 地址 / 密钥 / 模型 / 档位 / 开关后，控制台会真调一次接口。提示里带原因：401 密钥无效、模型不存在、429 限流或欠费、超时是接口地址不通。配置文件没动，改对再预览 |
 | 「拉取模型列表」失败 | 这家不提供 `/models`、密钥不对或地址连不上（提示里会说）。不是错误状态——下拉里维护的清单照常能用，自定义端点手填模型名 |
+| 主人让她搜，她没搜 | `/stats.patrol.search`：`enabled` 与 `usable` 是不是都为 `true`（`usable=false` 时 `reason` 写了差在哪，多半是改完没重启适配器）。再看 `wake.jsonl` 对应行：没有 `searchGranted` = 这一批里夹着别人的话（严格口径不授予）；有 `searchGranted` 没有 `search` = 工具给了，她自己判断不用搜 |
+| 搜了但她说没查到 | `wake-trace.jsonl` 那一行的 `searchMeta`：`reason` 是 `query-…` = 查询词被审计拦下（后缀是规则名），`limit-daily` = 当日额度用完，`error` = 搜索接口出错（`/stats.patrol.search.lastError` 有细节） |
 | 启动日志有一条"地址与档案默认不一致" | `glmDirect.baseUrl` 与所选供应商档案的默认地址不同。走中转是有意为之就没事；不是的话检查是不是换 `provider` 时忘了改地址 |
 | 想回退 | 控制台配置页把「唤醒链路」切到「经 ZCode」→ 应用 → 重启适配器；或手改 `glmDirect.enabled` 为 `false` 后重启。`/stats` 的 `transport` 回到 `app-server` |
 
 **观察期基线**（切直连前 7 天，137 次）：说话率 96%，每次输出约 81 token，耗时中位约 5 秒，零超时零错误。
+
+## 联网搜索（`search`，主人专属，2026-12-19）
+
+她可以上网查，但**只有主人触发的轮次可以**，查什么、查几次由代码把关。为什么不靠提示词：模型分不清"谁在让我搜"，
+任何交给它判断的权限都可能被诱导（语义级诱导没有可靠的识别办法）。所以权限与能力都由代码按事实裁剪，
+模型只在被授予的范围内行动：
+
+- **授权**（`wake/search.mjs` 的 `isSearchTurn`）：一批消息**每一条**的发送者号都是 `ownerQQ` 才授予——只比 OneBot 事件
+  带来的结构化字段 `userId`，不看昵称、不看 prompt（改昵称冒充没用）。私聊主人天然满足；群里主人 @ 她的同批夹着
+  群友的话就不给（严格口径，群友没有借势的窗口）。`ownerQQ` 没填一律不授予
+- **能力面**：只有授予的轮次，请求体里才带 `tools: [web_search]`（`wake/direct.mjs`）。缺省仍是无工具——不带 `tools`
+  的请求体与搜索上线前逐字节相同（`test-direct` D3b、`test-search` S6a 锁着）。模型只能"申请搜某个词"，搜不搜、
+  搜什么由她判断；真正发请求的是代码。经 ZCode 的回退链路不授予（它是黑名单制，给不了按轮次的工具）；打回重写那次
+  调用也不授予（草稿里的信息够改写）
+- **查询词审计**（`auditQuery`）：发出前过一遍，命中即不搜，只记规则名与指纹（`audit.log`，不落原文）——5 位以上
+  连续号码（QQ 号 / 群号 / 手机号；紧凑日期 `20261219` 同样被拦，它与 8 位 QQ 号分不开，宁可让她换一种写法）、网址、
+  内网地址、配置里的密钥值、禁词，以及与出站审计同一套形态规则（盘符路径 / UNC / `file://` / 凭据形态）。
+  被拦的不占额度
+- **结果裁剪**：只留标题 / 摘要 / 站点 / 日期，**链接与图标丢掉**——她看不到地址，回答里无从贴链接；摘要里的【】换成「」，
+  冒充不了边界标记。只要摘要不要正文（智谱 `content_size: medium`、DeepSeek `need_content: false`）；**代码不抓任何
+  网页**，搜索结果里的地址永远不会被访问（没有 SSRF 面）
+- **额度**：每日（缺省 20 次）+ 每轮（缺省 1 次）。计数在 `state/search-counters.json`，原子写，文件损坏按已满额处理
+  （与 `wake-counters.json` 同款 fail-closed）。模型一次申请多次时只执行上限内的，其余各回一条"没执行"（供应商会校验
+  工具消息的配对）
+- **代价**：搜了的那轮多一次模型请求（输入 token 约翻倍），慢几秒；不搜的轮次零额外成本。搜索本身智谱 0.01 元/次
+  （基础版）、DeepSeek 0.005 元/次，用对话的同一把密钥，不新增密钥
+- **留痕**：`wake.jsonl` 行带 `searchGranted`（这一轮的请求带了工具）与 `search`（真的搜了几次）；查了什么只进
+  `wake-trace.jsonl`（`searchMeta`），控制台工作日志展开可看。`/stats.patrol.search` =
+  `{ enabled, usable, reason, today, lastError }`
+
+**供应商**（`wake/providers.mjs` 的 `search` 子档案）：智谱 `POST /api/paas/v4/web_search`、DeepSeek `POST /v1/tools/search`，
+地址写死官方域名、不跟 `glmDirect.baseUrl` 走（那个可能是中转站，搜索请求与密钥不必发往它；走中转时搜索会 401，只是
+搜不了）。不用对话里内置的联网工具（智谱的 `web_search` 工具 / DeepSeek 的 `deepseek_web_search`）：那些由服务端执行，
+查了什么、搜了几次这边看不到。自定义端点没有搜索接口。
+
+**配置**（`config.search`，改了要重启适配器；控制台配置页第六张卡「联网搜索」可改开关 / 引擎 / 额度）：
+
+| 字段 | 缺省 | 说明 |
+|---|---|---|
+| `enabled` | `false` | 总开关 |
+| `engine` | `search_std` | 智谱的引擎：`search_std`（0.01 元/次）/ `search_pro`（0.03）/ `search_pro_sogou` / `search_pro_quark`（以官网为准）；DeepSeek 没有引擎选项 |
+| `maxPerDay` | `20` | 每日搜索上限（1~500） |
+| `maxPerWake` | `1` | 每轮上限（1~3） |
+| `maxResults` | `5` | 每次取几条（1~10） |
+| `maxSnippetChars` | `400` | 每条摘要最多多少字（100~1000） |
+| `baseUrl` | 不填 | 一般不用填，走中转才改。必须 https（本机地址可以 http），适配器启动时校验；不在控制台白名单里 |
+
+**启动判定**：`search.enabled=true` 但环境不满足（非直连链路 / 所选供应商没有搜索接口 / 没填 `ownerQQ`）→ **警告并禁用**，
+不拒绝启动（搜索是增量能力，禁用即安全，不该让她整个下线）；原因在 `/stats.patrol.search.reason` 与启动日志里。
+取值非法（额度越界、引擎不在清单里、`baseUrl` 不合规）→ 拒绝启动，与档位校验同款。
+
+**残余风险（如实）**：查询词是她写的，代码拦得住有形态的东西（号码、密钥、路径），拦不住"把群里某人的昵称加事件写进
+查询词"——靠 prompt 层约束 + trace 留痕供事后核对，做不到零。另有两点假端点测不出来：**她用的模型要支持函数调用**；
+思考模式下回填 `reasoning_content` 是否被供应商接受（DeepSeek 官方要求必须带）——失败表现是那一轮报错、她那轮不回，
+不影响其它轮。
+
+**验证**：`/stats.patrol.search.usable` 为 `true`；主人在私聊问一个需要搜的问题 → `wake.jsonl` 对应行带
+`searchGranted: true` 与 `search: 1`；群友 @ 她让搜 → 行里没有 `searchGranted`。回退：`search.enabled` 改 `false`
+重启适配器，请求体回到无工具形态。
+
+**测试**：`test-search.mjs`（授权判定 / 审计 / 裁剪 / 额度 / 两家请求体 / 工具循环 / prompt）；`test-adapter.mjs` 的 AD8
+起真适配器，用 `fake-napcat.mjs`（一个端口同时当 WS 服务端与 HTTP 端点的假 NapCat）把真消息送进
+入口 → 攒批 → 唤醒全链路，断言"哪一轮的请求带工具"——群友的轮次即使供应商回了工具调用，搜索也一次都不发。
 
 ## 开发与测试纪律（环境坑清单）
 
@@ -200,7 +268,7 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
    spawn 环境差异（cliPath/mock 路径解析）失败——不是代码问题，是测试对运行目录的假设。
    验证以 `部署区/fish-adapter` 下 `node test-*.mjs` 全绿为准。
 3. **测试隔离**：测试经 `test-setup.mjs` 把 `FISH_ADAPTER_ROOT` 指向一次性临时目录；
-   测试端口专用 3298/3299（避开生产 3200/3201 与 NapCat 3000/3001）。
+   测试端口专用 3296 / 3297 / 3298 / 3299（避开生产 3200/3201 与 NapCat 3000/3001）。假端点与假 NapCat 用随机端口。
 4. **Windows/PowerShell 坑**（写 .ps1 或 inline 时）：
    - 无 BOM UTF-8 文件按 ANSI 读——`.ps1` 里的中文注释会炸字符串终止符，**脚本一律纯 ASCII**
    - 复杂脚本写成 `.ps1` 文件执行，不要 inline（bash `$_`/反引号会被两层壳吃掉）
@@ -244,9 +312,12 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 - 出站敏感信息**整条丢弃**不脱敏；审计记录在 `logs/audit.log`；配置密钥值另有第二道闸（2026-11-29 审计：config 里 token/key/secret 字段的值 ≥12 字符，原样出现在出站文本即丢——正则拦形态，这道拦值本身）
 - `limits` 形状校验（2026-11-29 审计）：核心限额必填正整数、可选字段给值即校验——缺失时限额比较全部恒 false = fail-open，拒绝启动
 - 入站正文与引用属性全部转义，防群友伪造 `</group_message>` / `mentioned="true"`
-- 唤醒零工具：直连链路的请求不带 tools，物理上没有工具面；回退链路（经 ZCode）靠 `DENY_ALL` 钉死全部
+- 唤醒缺省零工具：直连链路的请求不带 tools，物理上没有工具面；回退链路（经 ZCode）靠 `DENY_ALL` 钉死全部
   已知工具（含 MCP 插件全量），名单外工具由小时级自检抓漏并熔断（历史上已四抓漏禁——退回这条链路时，
   ZCode 升级后要瞄一眼自检日志）
+- 联网搜索是零工具的唯一例外（2026-12-19，默认关）：工具只随"整批消息都是主人发的"那一轮的请求发出，
+  授权按 OneBot 事件的发送者号由代码判定，不经模型、不看昵称；查询词发出前过审计（号码 / 密钥 / 路径 / 网址），
+  结果去链接只留摘要，每日与每轮有上限；经 ZCode 的回退链路不授予。细节见「联网搜索」节
 - 直连的 key（`glmDirect.apiKey`）只进请求头（2026-12-12）：出站密钥值闸按字段名自动覆盖；控制台的配置
   读取接口对它打码、且不可通过控制台修改；启动校验见占位符即拒，报错只报字段名不报值
 - 管理命令（/reset）非 owner 直接丢弃且不回复

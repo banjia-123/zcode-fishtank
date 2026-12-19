@@ -7,6 +7,9 @@
 // 第一版只做"去头"：prompt 原样作为一条 user 消息（有图时 content 为数组：图片块在前、文字块在后），
 //   不拆 system/user、不动 buildPrompt——减少行为变量，拆分留到观察期之后。
 // 物理无工具面：请求不带 tools，模型只出文字。DENY_ALL / 工具面自检在这条链路上不存在。
+// 唯一的例外是主人专属联网搜索（2026-12-19，wake/search.mjs）：授权轮次的请求里带一个 web_search 函数，模型只能
+// "申请搜某个词"，真正执行、审计、限额度的是代码（见下方工具循环）。带不带 tools 由调用方按发送者号决定——
+// 这里的缺省行为仍然是无工具，不带 tools 的请求体与搜索上线前逐字节相同（test-direct D3b 锁着键集合）。
 // 不重试：与 app-server 客户端一致（超时/失败批次由 safe 层直接丢弃，按群熔断兜底）；重试会造成
 //   "一次唤醒多次计费"的口径差异，等观察期数据说话。
 // key 纪律：apiKey 只进请求头，不进任何日志与错误消息（对外错误统一过 redact）。
@@ -75,15 +78,25 @@ export function createDirectClient(cfg) {
     return parts;
   }
 
-  async function callOnce(prompt, attachments, signal) {
+  // 两次请求的用量相加（工具循环：第一段是申请调用，第二段是拿着结果作答，两段都计费）
+  function addUsage(a, b) {
+    if (!a) return b ?? null;
+    if (!b) return a;
+    const out = {};
+    for (const k of ['inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'reasoningTokens']) out[k] = (a[k] ?? 0) + (b[k] ?? 0);
+    return out;
+  }
+
+  // 一次 chat/completions 往返。messages 是完整的消息数组（工具循环的第二段要带上前面的 assistant / tool 消息）。
+  // extra.tools 只在授予了工具的轮次传入——请求体里有没有 tools，是"这一轮她能不能搜"的唯一开关
+  async function callOnce(messages, signal, extra = {}) {
     if (!baseUrl) throw new Error('direct-no-baseurl: 这家供应商还没有填接口地址（glmDirect.baseUrl）');
-    const images = imageParts(attachments);
-    const content = images.length ? [...images, { type: 'text', text: prompt }] : String(prompt ?? '');
     // 请求体按供应商档案拼：思考开关、档位参数、流式选项都是"档案里有才带"。智谱档案下与改造前逐字段相同
-    const body = { model, stream: true, messages: [{ role: 'user', content }] };
+    const body = { model, stream: true, messages };
     if (P.thinking) body.thinking = P.thinking;
     if (P.effortParam && effort) body[P.effortParam] = effort;
     if (P.streamOptions) body.stream_options = P.streamOptions;
+    if (extra.tools?.length) body.tools = extra.tools;
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
@@ -106,6 +119,8 @@ export function createDirectClient(cfg) {
     let usage = null;
     let respModel = null;
     let sawDone = false;
+    // delta.tool_calls 按 index 累积：arguments 分片到达，逐片拼（有的实现整块一次给全——同一套逻辑两种都兼容）
+    const toolCalls = [];
     const onLine = (line) => {
       if (!line.startsWith('data:')) return; // event:/id:/注释行与空行一律跳过
       const data = line.slice(5).trim();
@@ -120,6 +135,20 @@ export function createDirectClient(cfg) {
       const d = c?.delta ?? {};
       if (typeof d.content === 'string') text += d.content;
       if (typeof d.reasoning_content === 'string') thinking += d.reasoning_content;
+      if (Array.isArray(d.tool_calls)) {
+        for (const tc of d.tool_calls) {
+          if (!tc || typeof tc !== 'object') continue;
+          const idx = Number.isInteger(tc.index) ? tc.index : 0;
+          let cur = toolCalls.find((t) => t.index === idx);
+          if (!cur) { cur = { index: idx, id: '', type: 'function', name: '', arguments: '' }; toolCalls.push(cur); }
+          if (tc.id) cur.id = String(tc.id);
+          if (tc.type) cur.type = String(tc.type);
+          const fn = tc.function ?? {};
+          // 函数名一般首片给全、后续片不带；也有的实现每片重复给全名——新片以已累积的开头就当重复，否则拼接
+          if (fn.name) cur.name = cur.name && !String(fn.name).startsWith(cur.name) ? cur.name + String(fn.name) : String(fn.name);
+          if (typeof fn.arguments === 'string') cur.arguments += fn.arguments;
+        }
+      }
       if (c?.finish_reason != null) stopReason = String(c.finish_reason);
     };
     for await (const chunk of res.body) {
@@ -140,6 +169,15 @@ export function createDirectClient(cfg) {
     }
 
     if (stopReason == null) throw new Error('direct-truncated: 流提前结束（没有收到结束帧）');
+    // 工具调用：模型申请调用（finish_reason=tool_calls）。这里只整理成 OpenAI 形态交给 wakeOnce，执行与回填在那边
+    if (stopReason === 'tool_calls') {
+      const calls = toolCalls
+        .filter((t) => t.name || t.arguments)
+        .sort((a, b) => a.index - b.index)
+        .map((t) => ({ id: t.id || `call_${t.index}`, type: t.type || 'function', function: { name: t.name, arguments: t.arguments || '{}' } }));
+      if (!calls.length) throw new Error('direct-finish-tool_calls: 结束帧是 tool_calls，但没有解析到任何工具调用');
+      return { content: text, thinking: thinking || null, stopReason, usage: mapUsage(usage), model: respModel, provider: P.id, toolCalls: calls };
+    }
     if (stopReason !== 'stop') {
       if (!text.trim()) throw new Error(`direct-finish-${stopReason}`);
       // 有正文但不是正常收尾（length 截断 / 安全审核）：照发（与 safe 层现状一致——它从不看 stopReason），留痕
@@ -149,15 +187,47 @@ export function createDirectClient(cfg) {
     return { content: text, thinking: thinking || null, stopReason, usage: mapUsage(usage), model: respModel, provider: P.id };
   }
 
+  // opts.tools / onToolCall / maxToolCalls（可选，2026-12-19）：只在授予了搜索的轮次传入（调用方按发送者号决定）。
+  // 不传 = 无工具，行为与搜索上线前完全一致
   async function wakeOnce(prompt, opts = {}) {
-    const { timeoutMs = 90_000, attachments } = opts;
+    const { timeoutMs = 90_000, attachments, tools, onToolCall, maxToolCalls = 1 } = opts;
     const ac = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; ac.abort(); }, timeoutMs);
     live.add(ac);
     inFlight++;
     try {
-      return await callOnce(prompt, attachments, ac.signal);
+      const images = imageParts(attachments);
+      const messages = [{ role: 'user', content: images.length ? [...images, { type: 'text', text: prompt }] : String(prompt ?? '') }];
+      const granted = Array.isArray(tools) && tools.length > 0;
+      let r = await callOnce(messages, ac.signal, granted ? { tools } : {});
+      if (!r.toolCalls?.length) return r;
+      if (!onToolCall) throw new Error('direct-unexpected-toolcall: 模型发起了工具调用，但这一轮没有授予工具');
+      // —— 工具循环（最多一批，总超时仍是同一个 timeoutMs）——
+      // assistant 消息原样回填（含 tool_calls 与思考：DeepSeek 规定带过工具的后续请求必须回传 reasoning_content，
+      // 否则 400），每个调用配一条 tool 结果消息（供应商会校验配对，超出本轮上限的调用也要回一条"没执行"），
+      // 然后发一次不带工具的请求——模型拿到结果只能作答，不能看着结果再申请下一轮
+      const cap = Math.max(1, Number(maxToolCalls) || 1);
+      messages.push({ role: 'assistant', content: r.content || '', tool_calls: r.toolCalls, ...(r.thinking ? { reasoning_content: r.thinking } : {}) });
+      let searches = 0;
+      const searchMeta = [];
+      for (let i = 0; i < r.toolCalls.length; i++) {
+        const tc = r.toolCalls[i];
+        if (i >= cap) {
+          messages.push({ role: 'tool', tool_call_id: tc.id, content: '这一步没有执行：本轮的工具次数已用完。' });
+          continue;
+        }
+        let args = {};
+        try { args = JSON.parse(tc.function.arguments || '{}'); } catch { /* 参数不是合法 JSON：按空参数交给执行器，由它拒绝 */ }
+        const out = await onToolCall(tc.function.name, args, ac.signal);
+        messages.push({ role: 'tool', tool_call_id: tc.id, content: String(out?.text ?? '') });
+        if (out?.counted) searches += 1;
+        if (out?.meta) searchMeta.push(out.meta);
+      }
+      const r2 = await callOnce(messages, ac.signal, {});
+      const usage = addUsage(r.usage, r2.usage);
+      const thinking = [r.thinking, r2.thinking].filter(Boolean).join('\n\n') || null;
+      return { ...r2, thinking, usage, ...(searches ? { searches } : {}), ...(searchMeta.length ? { searchMeta } : {}) };
     } catch (e) {
       // 超时文本必须是 wake-timeout：safe 层按 /timeout/i 把它归类成 timeout（否则记成 error）
       if (timedOut) throw new Error('wake-timeout');

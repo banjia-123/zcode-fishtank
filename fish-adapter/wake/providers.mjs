@@ -19,6 +19,18 @@ export const DIRECT_PROVIDERS = {
       // 5.4 的档位按 5.3 同系列推定，没单独查证——选了不支持的档位会被保存前的实测拦下
       { id: 'GLM-5.4', tier: '标准档', note: '最新旗舰，价同 GLM-5.3：输入约 8 元/百万 token，是 Flash 档的 10 倍', efforts: ['low', 'high', 'max'] },
     ],
+    // 联网搜索子档案（2026-12-19 主人专属搜索）：独立接口，与对话共用同一把密钥。地址写死官方域名、不跟
+    // glmDirect.baseUrl 走——那个可能是中转站，搜索请求与密钥不必发往它（走中转时搜索会 401，只是搜不了）。
+    // 字段依据官方接口页「网络搜索」：search_engine / search_query / search_intent 必填，search_query 最大 70 字符，
+    // count 1~50，content_size medium=摘要。响应 search_result 每项的 title / content / link / media / publish_date
+    search: {
+      url: 'https://open.bigmodel.cn/api/paas/v4/web_search',
+      engines: ['search_std', 'search_pro', 'search_pro_sogou', 'search_pro_quark'], engineDefault: 'search_std',
+      priceNote: '基础版 0.01 元/次、高阶版 0.03 元/次，搜狗 / 夸克 0.05 元/次（以官网为准）',
+      buildBody: ({ query, count, engine }) => ({ search_engine: engine, search_query: query, search_intent: false, count, content_size: 'medium' }),
+      // 只取要用的四个字段；link / icon 在这一步就丢——模型看不到地址，回答里无从贴链接
+      parse: (j) => (Array.isArray(j?.search_result) ? j.search_result : []).map((r) => ({ title: r?.title, summary: r?.content, site: r?.media, date: r?.publish_date })),
+    },
   },
   deepseek: {
     id: 'deepseek', label: 'DeepSeek',
@@ -35,6 +47,17 @@ export const DIRECT_PROVIDERS = {
       { id: 'deepseek-flash', tier: 'Flash 档', note: '官方说明支持看图；这家默认档位是 high，这里显式用你选的档位', efforts: ['low', 'high', 'max'] },
       { id: 'deepseek-v4-pro', tier: '旗舰', note: '仅文本，不看图', efforts: ['low', 'high', 'max'] },
     ],
+    // 联网搜索子档案（2026-12-19）：独立接口，与对话共用同一把密钥。依据官方「搜索与抓取 API」指南：query、
+    // count（1~50，默认 10）、need_content（默认 false = 不返回网页正文）。没有引擎可选。响应 results 每项的
+    // title / url / snippet（短摘要）/ summary（长摘要）/ site_name / date。不用对话里内置的 deepseek_web_search：
+    // 那个由服务端执行，查了什么、搜了几次这边看不到，也不能与自定义函数工具同时声明
+    search: {
+      url: 'https://api.deepseek.com/v1/tools/search',
+      engines: [], engineDefault: null,
+      priceNote: '每千次成功请求 5 元，失败或无结果不计费（以官网为准）',
+      buildBody: ({ query, count }) => ({ query, count, need_content: false }),
+      parse: (j) => (Array.isArray(j?.results) ? j.results : []).map((r) => ({ title: r?.title, summary: r?.summary || r?.snippet, site: r?.site_name, date: r?.date })),
+    },
   },
   custom: {
     id: 'custom', label: '自定义（OpenAI 兼容）',

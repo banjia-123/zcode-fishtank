@@ -61,6 +61,15 @@
     "model": "GLM-5.3-Flash",
     "reasoningEffort": "low"
   },
+  "search": {
+    "_comment": "主人专属联网搜索。只有「整批消息都是主人（ownerQQ）发的」那一轮，请求里才带搜索工具——按发送者号由代码判定，群友说什么都搜不了。查询词发出前过审计（号码 / 密钥 / 路径 / 网址一律不搜），结果只回摘要不带链接。只在直连智谱 / DeepSeek 时可用，用对话的同一把密钥。engine：智谱选 search_std（0.01 元/次）/ search_pro（0.03）/ search_pro_sogou / search_pro_quark，DeepSeek 没有引擎选项、不填。baseUrl 一般不填（用官方地址），走中转才改，必须 https。改了要重启适配器",
+    "enabled": false,
+    "engine": "search_std",
+    "maxPerDay": 20,
+    "maxPerWake": 1,
+    "maxResults": 5,
+    "maxSnippetChars": 400
+  },
   "allow": {
     "groups": [
       "<测试群号>"

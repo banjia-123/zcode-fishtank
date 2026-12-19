@@ -226,6 +226,7 @@ async function apiOverview() {
         ts: r.ts, chat: maskChat(r.chatKey), msgs: r.msgs ?? 0, result: r.result,
         reason: r.reason ?? null, modelMs: r.modelMs ?? null, lines: r.lines ?? null,
         undelivered: r.result === 'sent' && undel.has(r.batchId),
+        searchGranted: r.searchGranted === true, search: Number.isInteger(r.search) ? r.search : 0, // 联网搜索（2026-12-19），口径同 maskWakeRow
       })),
     };
   }
@@ -257,6 +258,9 @@ function maskWakeRow(r, undel) {
     lines: r.lines ?? null, usage: r.usage ?? null, error: r.error ?? null,
     dropped: r.dropped === true,
     undelivered: r.result === 'sent' && undel != null && undel.has(r.batchId), // 延迟重试耗尽：控制台显示像已回、群里其实没有
+    // 联网搜索（2026-12-19）：searchGranted = 这一轮的请求带了搜索工具（适配器只在授予时记）；search = 真的搜了几次。
+    // 查询词不进这里，只在 trace
+    searchGranted: r.searchGranted === true, search: Number.isInteger(r.search) ? r.search : 0,
   };
 }
 function apiWakes(q) {
@@ -363,6 +367,11 @@ function apiWakeStats(q) {
         avgLines: sent.length ? Math.round((sent.reduce((a, r) => a + (r.lines ?? 0), 0) / sent.length) * 10) / 10 : null,
       },
       tokens: tok, taskTokens: taskTok, buckets, hourly,
+      // 联网搜索（2026-12-19）：当日授予了几轮、真的搜了几次。事后核对"群友的轮次没被授予"：授予数不应超过主人的轮数
+      search: {
+        granted: rows.filter((r) => r.searchGranted === true).length,
+        searches: rows.reduce((a, r) => a + (Number.isInteger(r.search) ? r.search : 0), 0),
+      },
     },
   };
 }
@@ -511,6 +520,14 @@ const SCHEMA = {
   'glmDirect.reasoningEffort': { type: 'string', max: 20 }, // 取值按供应商校验（自定义供应商不传档位）
   'glmDirect.apiKey': { type: 'secret' },
   'glmDirect.baseUrl': { type: 'string', max: 300 }, // 规则见 checkDirectBaseUrl：https，或本机回环的 http
+  // 联网搜索（2026-12-19 主人专属）：开关、引擎、额度都可在页面上改；没有密钥字段（用直连的同一把）。引擎的合法取值
+  // 按供应商校验（DeepSeek 没有引擎选项，见 apiPatchConfig）。search.baseUrl 不在表里——一般不用填，走中转才手改 config
+  'search.enabled': { type: 'bool' },
+  'search.engine': { type: 'string', max: 30 },
+  'search.maxPerDay': { type: 'int', min: 1, max: 500 },
+  'search.maxPerWake': { type: 'int', min: 1, max: 3 },
+  'search.maxResults': { type: 'int', min: 1, max: 10 },
+  'search.maxSnippetChars': { type: 'int', min: 100, max: 1000 },
   'private.maxPerDay': { type: 'int', min: 1, max: 200 },
   'maintenance.pruneAfterMin': { type: 'int', min: 5, max: 1440 },
   'maintenance.activeGraceMin': { type: 'int', min: 1, max: 120 },
@@ -700,6 +717,19 @@ async function apiPatchConfig(body) {
     if (P.id !== 'zhipu') warnings.push(`写日记也走这家，但日记直连还没在${P.id === 'custom' ? '自定义端点' : P.label}上验证过——换过来后点一次「写今日日记」确认，失败不会自动退回 ZCode`);
   }
   if (after('glmDirect.reasoningEffort') === 'max') warnings.push('直连档位 max：最聪明但最慢最贵，回复可能明显变慢');
+  // —— 联网搜索（2026-12-19 主人专属）——
+  // 取值非法当场拦（适配器启动也会拒，这里把人挡在落盘前）；环境不满足只警告——适配器对这种情况是
+  // "警告并禁用"，不会拒绝启动，所以这里也不该拦
+  if (diff.some((d) => d.path.startsWith('search.'))) {
+    if (after('search.enabled') === true) {
+      const eng = applied('search.engine');
+      if (P.search && eng && !P.search.engines.includes(String(eng))) throw httpErr(400, 'E_BAD_PARAM', `search.engine 取值非法（${P.label} 只认 ${P.search.engines.join(' / ')}）`);
+      warnings.push('联网搜索在适配器启动时定死——应用后要点「现在重启适配器」才生效');
+      if (after('glmDirect.enabled') !== true) warnings.push('唤醒链路选的是经 ZCode：这条链路给不了搜索工具，重启后搜索不会启用（配置保留，切回直连并重启后生效）');
+      else if (!P.search) warnings.push(`直连供应商「${P.label}」没有搜索接口：重启后搜索不会启用（目前只有智谱与 DeepSeek 有）`);
+      else if (!filled(applied('ownerQQ'))) warnings.push('ownerQQ 没填：没有可授权的人，重启后搜索不会启用');
+    }
+  }
   if (diff.some((d) => d.path === 'glmDirect.model') && after('glmDirect.enabled') === true) {
     const picked = P.models.find((m) => m.id === after('glmDirect.model'));
     if (picked && picked.tier !== 'Flash 档' && P.dearNote) warnings.push(`所选模型是${picked.tier}：${P.dearNote}，群聊唤醒和写日记的费用会跟着涨`);

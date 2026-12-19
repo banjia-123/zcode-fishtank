@@ -235,6 +235,8 @@ td.dim{color:var(--dim)}
 .bdg.timeout,.bdg.error{background:rgba(232,118,110,.15);color:#ec8f89}
 .bdg.skip{background:rgba(127,176,230,.13);color:#8db8ea}
 .bdg.undelivered{background:rgba(215,172,92,.16);color:#d7ac5c;border:1px solid rgba(215,172,92,.4)}
+/* 联网搜索（主人专属，2026-12-19）：这一轮带没带搜索工具 / 搜了几次。淡紫，和结果徽章的绿灰红蓝都分得开 */
+.bdg.search{background:rgba(186,148,232,.16);color:#c3a8ee;border:1px solid rgba(186,148,232,.4)}
 
 /* ── 侧栏卡 ── */
 .side-card .row{display:flex;justify-content:space-between;align-items:center;padding:7px 0;font-size:11.5px;border-bottom:1px solid rgba(168,214,255,.08)}
@@ -478,6 +480,9 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .wk-tr-sec summary{cursor:pointer;font-size:11px;color:#8fa6bf;font-family:var(--mono);user-select:none}
 .wk-tr-sec summary:hover{color:var(--text)}
 .wk-tr-sec b{font-size:11px;color:#8fa6bf;font-family:var(--mono)}
+/* 联网搜索记录（2026-12-19）：查询词一行一条，核对"她把什么发去了搜索引擎"就看这里 */
+.sr-line{font-size:11.5px;line-height:1.7;color:var(--text);margin-top:2px}
+.sr-line code{font-family:var(--mono);color:#c3a8ee;background:rgba(186,148,232,.12);border-radius:3px;padding:0 4px}
 .wk-tr-sec pre{white-space:pre-wrap;word-break:break-word;font-size:11px;line-height:1.6;color:var(--text);background:rgba(4,16,38,.38);border:1px solid var(--line-2, var(--line, #243040));border-radius:6px;padding:8px 10px;max-height:300px;overflow-y:auto;font-family:var(--mono);margin:4px 0 0}
 .emoji-foot{margin:14px 0 4px;text-align:center;font-size:11px;color:var(--mute);font-family:var(--mono)}
 .emoji-foot b{color:#8fa6bf;font-weight:500}
