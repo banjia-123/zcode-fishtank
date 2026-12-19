@@ -110,11 +110,14 @@ const REWRITE_WHY = {
   'suffix-cooldown': (t) => `草稿里的动作缀${t}几分钟前刚用过。同一个缀连着出现就是复读机。`,
   'suffix-empty': (t) => `草稿整条只有动作缀${t}、没有正文。群友看到的只是一句括号，不知道你想说什么。`,
   'os-head': () => '草稿开头混进了内心独白（"被 @ 了""得回"这类）。那是你收到消息后的处理过程，群友看不到也不该看到。',
+  // 设定回声（2026-12-19）：联网搜索的第一轮就出了——她把一条输出风格要求原样写进了回复的最后一行
+  'rule-echo': () => '草稿里有一句是你设定里写给你的要求，被原样写进了回复。那是给你的行事说明，不是说给对方听的话。',
 };
 const REWRITE_HOW = {
   'suffix-cooldown': '去掉这个缀，用文字本身把语气写出来；实在想带动作就换一个贴切的，或者干脆不带',
   'suffix-empty': '把真正想说的那句话写出来',
   'os-head': '直接从正文开始写，独白一个字都不要',
+  'rule-echo': '去掉那一句，其余照常说；不要解释，也不要提"设定"这两个字',
 };
 export function rewriteFeedback(draft, intercept) {
   const reason = String(intercept?.reason ?? '');

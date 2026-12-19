@@ -21,7 +21,11 @@
 // 第二段（请求的 messages 里已有 role=tool 的结果）一律回正文 "搜到了"，除 TOOLCALL_THEN_HANG 外
 // 假搜索接口：POST …/web_search 按智谱形态回（search_result），POST …/tools/search 按 DeepSeek 形态回（results）；
 //   场景由查询词里的 FAKE: 标记控制：OK（默认，两条结果）/ EMPTY（无结果）/ FAIL（HTTP 200 + error 体，智谱的 1703）/
-//   HTTP500 / HANG / ECHOKEY。结果里故意带 link / url / icon 字段——测试断言它们被丢掉
+//   HTTP500 / HANG / ECHOKEY；账户类拒绝（2026-12-19 第一次真用就撞上）：NOBALANCE（429 + "余额不足或无可用资源包"，
+//   智谱的写法）/ NOAUTH（403）
+// 结果里故意带 link / url / icon 字段——测试断言它们被丢掉
+// 设定回声（2026-12-19）：FAKE:ECHO 回两行，第二行是一条测试用的人格要求句（"按句分行，短即正义。"）——适配器的
+//   rule-echo 拦截应当打回重写；重写请求（报文里带【为什么没发出去】）回一行干净的话
 // 鉴权：Authorization 必须等于 Bearer <FAKE_KEY>，否则 401——顺带锁定"请求头确实带了 key"
 // requests 记录每个请求的 method/path/auth/解析后的 body，测试直接断言请求形态（无 tools、参数、图片块）
 // 可选参数（都默认关闭，老用例不受影响；控制台的 test-config-mask 用它测"换密钥 / 模型不存在"）：
@@ -101,6 +105,8 @@ export function startFakeGlm(opts = {}) {
         if (sceneS === 'HTTP500') return json(res, 500, { error: { code: '500', message: '上游内部错误' } });
         if (sceneS === 'ECHOKEY') return json(res, 401, { error: { code: '1001', message: `invalid key: ${req.headers.authorization}` } });
         if (sceneS === 'FAIL') return json(res, 200, { error: { code: '1703', message: '搜索引擎未返回有效数据' } });
+        if (sceneS === 'NOBALANCE') return json(res, 429, { error: { code: '1113', message: '余额不足或无可用资源包,请充值。' } });
+        if (sceneS === 'NOAUTH') return json(res, 403, { error: { code: '1002', message: '没有访问权限' } });
         if (sceneS === 'EMPTY') return json(res, 200, zhipu ? { search_result: [] } : { results: [] });
         return json(res, 200, zhipu ? { search_result: SEARCH_ITEMS } : { results: SEARCH_ITEMS });
       }
@@ -117,9 +123,12 @@ export function startFakeGlm(opts = {}) {
       const scene = [...pick(body).matchAll(/FAKE:([A-Z0-9_]+)/g)].at(-1)?.[1] ?? 'OK';
       // 工具循环的第二段：messages 里已有 tool 结果 → 回正文（除非场景要求第二段挂住）
       if (Array.isArray(body.messages) && body.messages.some((m) => m?.role === 'tool') && scene !== 'TOOLCALL_THEN_HANG') return send(res, normal('搜到了'));
+      // 设定回声：首调回"正文 + 一条人格要求句"；打回重写那次（报文带【为什么没发出去】）回一行干净的话
+      if (scene === 'ECHO') return send(res, normal(/【为什么没发出去】/.test(pick(body)) ? '改好的那一句话' : '要说的话\n 按句分行，短即正义。'));
       switch (scene) {
         case 'OK': return send(res, normal('好的'));
         case 'TOOLCALL': return send(res, toolCallStream(['FAKE:OK 今天的新闻']));
+        case 'TOOLCALL_NOBAL': return send(res, toolCallStream(['FAKE:NOBALANCE 今天的新闻']));
         case 'TOOLCALL_BAD': return send(res, toolCallStream(['FAKE:OK 12345 的新闻']));
         case 'TOOLCALL2': return send(res, toolCallStream(['FAKE:OK 第一件事', 'FAKE:OK 第二件事']));
         case 'TOOLCALL_THEN_HANG': {

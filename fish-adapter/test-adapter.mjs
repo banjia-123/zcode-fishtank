@@ -376,6 +376,39 @@ const spawnAdapter = (cfg) => {
 
   s = await (await fetch(`http://127.0.0.1:${PORT4}/stats`)).json();
   ok(s?.patrol?.search?.today === 2 && s?.patrol?.search?.lastError === null, 'AD8n /stats.patrol.search.today 报今日已搜 2 次', JSON.stringify(s?.patrol?.search));
+
+  // —— 搜索接口回"余额不足"（2026-12-19 第一次真用就撞上）：她拿到能转述的原因；额度不扣；之后暂停，
+  // 下一轮主人消息退化成普通轮次（不带工具、一次请求）——
+  n0 = jsonl(WAKE).length;
+  c0 = chatReqs().length;
+  sBefore = searchReqs().length;
+  ncat.groupMsg(OWNER, GROUP, 'FAKE:TOOLCALL_NOBAL 帮我查', SELF);
+  rows = await waitWake(n0 + 1);
+  const trN = jsonl(TRACE).at(-1);
+  ok(rows[n0]?.searchGranted === true && rows[n0]?.search === undefined && trN?.searchMeta?.[0]?.category === 'account' && trN?.searchMeta?.[0]?.reason === 'error' && searchReqs().length === sBefore + 1, 'AD8x 搜索接口回余额不足：这一轮照常授予、真的去搜了；供应商没受理，唤醒记录不带搜索次数（额度没扣）', JSON.stringify(trN?.searchMeta));
+  const toolMsgN = chatReqs().slice(c0)[1]?.body?.messages?.find((m) => m.role === 'tool');
+  ok(chatReqs().slice(c0).length === 2 && typeof toolMsgN?.content === 'string' && toolMsgN.content.includes('余额不足') && !toolMsgN.content.includes('429') && toolMsgN.content.includes('不要编造'), 'AD8x 她拿到的是"没搜成 + 余额不足要充值"，不是接口状态码，并且被叮嘱不要编造', String(toolMsgN?.content).slice(0, 60));
+  s = await (await fetch(`http://127.0.0.1:${PORT4}/stats`)).json();
+  ok(s?.patrol?.search?.paused === true && s?.patrol?.search?.lastKind === 'account' && s?.patrol?.search?.today === 2 && /暂停到/.test(s?.patrol?.search?.pauseReason ?? '') && /余额不足/.test(s?.patrol?.search?.pauseReason ?? ''), 'AD8y /stats.patrol.search：已暂停、写明到几点与原因、今日仍是 2 次', JSON.stringify(s?.patrol?.search));
+  n0 = jsonl(WAKE).length;
+  c0 = chatReqs().length;
+  ncat.groupMsg(OWNER, GROUP, 'FAKE:OK 再查一次', SELF);
+  rows = await waitWake(n0 + 1);
+  ok(rows[n0]?.result === 'sent' && !('searchGranted' in rows[n0]) && chatReqs().slice(c0).length === 1 && noTools(chatReqs().at(-1)) && searchReqs().length === sBefore + 1, 'AD8z 暂停期主人再让她查：退化成普通轮次——不带工具、只发一次请求、搜索接口零请求', JSON.stringify([rows[n0]?.result, chatReqs().slice(c0).length]));
+
+  // —— 设定回声（2026-12-19，搜索第一轮出的）：回复里原样出现人格要求句 → 打回重写；发进群的话里没有它 ——
+  writeFileSync(join(pond, 'persona.md'), '你是测试鱼。\n\n- 极简，结论甩最前；按句分行，短即正义。\n', 'utf8');
+  n0 = jsonl(WAKE).length;
+  const sentBefore = ncat.sends.length;
+  ncat.groupMsg(OWNER, GROUP, 'FAKE:ECHO 说说', SELF);
+  await waitWake(n0 + 2); // 首调 + 打回重写各一行
+  await sleep(600);
+  rows = jsonl(WAKE).slice(n0);
+  const sentTexts = ncat.sends.slice(sentBefore).map((x) => JSON.stringify(x.params?.message ?? x.params ?? ''));
+  ok(rows.length === 2 && rows.some((x) => String(x.batchId ?? '').endsWith('-rw')) && sentTexts.length >= 1 && sentTexts.every((t) => !t.includes('短即正义')) && sentTexts.some((t) => t.includes('改好的那一句话')), 'AD8w 回复里带着人格要求句：被打回重写，发进群的只有改好的那句', JSON.stringify({ rows: rows.map((x) => [String(x.batchId), x.result]), sent: sentTexts }));
+  const auditPath = join(STATE_ROOT, 'logs', 'audit.log');
+  const auditTail = existsSync(auditPath) ? readFileSync(auditPath, 'utf8').trim().split('\n').at(-1) : '';
+  ok(/\[echo\] rule=rule-echo/.test(auditTail) && !auditTail.includes('短即正义') && !auditTail.includes('要说的话'), 'AD8w 审计留了 rule-echo 的规则名与指纹，不含原文', auditTail.slice(0, 80));
   ok(!out9.includes(FAKE_KEY), 'AD8o 启动与唤醒日志全文不含 key', `bytes=${out9.length}`);
   p9.kill();
   await sleep(300);

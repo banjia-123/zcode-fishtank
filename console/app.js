@@ -379,6 +379,8 @@ function renderWkList(w) {
       ['模型耗时', r.modelMs != null ? fmtMs(r.modelMs) : '—'],
       ['回复段数', r.lines ?? '—'],
       r.searchGranted ? ['联网搜索', r.search ? `这一轮搜了 ${r.search} 次（查了什么见下方思维链）` : '这一轮她可以搜索（主人触发），她没有用'] : null,
+      // 设定回声（2026-12-19）：首调的草稿带着人格要求句被拦下、重写后才发出——batchId 带 -rw 的那一行是重写版
+      String(r.batchId ?? '').endsWith('-rw') ? ['打回重写', '上一版草稿没发出去（原因见 adapter.log 的「打回」一行）；这是重写后的版本'] : null,
       r.reason ? ['拦截原因', r.reason] : null,
       r.error ? ['错误', r.error] : null,
     ].filter(Boolean).map(([k, v]) => `<div class="dl"><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('');
@@ -457,7 +459,10 @@ function renderSearchTrace(t) {
   const line = (m) => {
     if (m.n != null) return `${m.query ? `查询词：<code>${esc(m.query)}</code> → ` : ''}搜到 ${m.n} 条`;
     const why = String(m.reason ?? '');
-    return `${m.query ? `查询词：<code>${esc(m.query)}</code> → ` : ''}没有执行（${esc(why.startsWith('query-') ? `查询词被审计拦下（${why.slice(6)}）` : why === 'error' ? `搜索出错${m.error ? `：${m.error}` : ''}` : SEARCH_WHY[why] ?? why)}）`;
+    if (why === 'error' && m.category && m.category !== 'transient') {
+      return `${m.query ? `查询词：<code>${esc(m.query)}</code> → ` : ''}搜索被拒（${m.category === 'account' ? '余额不足或未开通' : '密钥无权限或未开通'}）：${esc(m.error ?? '')}——这类拒绝会持续，适配器已暂停搜索`;
+    }
+    return `${m.query ? `查询词：<code>${esc(m.query)}</code> → ` : ''}没有执行（${esc(why.startsWith('query-') ? `查询词被审计拦下（${why.slice(6)}）` : why === 'error' ? `搜索出错${m.error ? `：${m.error}` : ''}` : why === 'paused' ? '搜索处于暂停期（上一次被账户拒绝）' : SEARCH_WHY[why] ?? why)}）`;
   };
   return `<div class="wk-tr-sec"><b>🔍 联网搜索</b>${t.searchMeta.map((m) => `<div class="sr-line">${line(m)}</div>`).join('')}</div>`;
 }
@@ -870,13 +875,15 @@ function searchCardNote() {
   if (!s) return `<div style="${style}">${rule}</div>`;
   let run;
   if (!s.enabled) run = '<b>未开启</b>';
-  else if (s.usable) run = `<b style="color:var(--ok)">运行中</b> · 今日已搜 ${s.today ?? 0} 次${s.lastError ? ` · <span style="color:var(--err)">最近一次出错：${esc(s.lastError)}</span>` : ''}`;
-  else run = `<b style="color:var(--err)">已开启但没生效</b>：${esc(s.reason ?? '原因未知')}（多半是改完没重启适配器）`;
+  else if (!s.usable) run = `<b style="color:var(--err)">已开启但没生效</b>：${esc(s.reason ?? '原因未知')}（多半是改完没重启适配器）`;
+  else if (s.paused) run = `<b style="color:var(--warn)">已暂停</b> · ${esc(s.pauseReason ?? '')}。充值或开通后重启适配器可立即恢复，不然到期自动再试一次`;
+  else run = `<b style="color:var(--ok)">运行中</b> · 今日已搜 ${s.today ?? 0} 次${s.lastError ? ` · <span style="color:var(--err)">最近一次出错：${esc(s.lastError)}</span>` : ''}`;
   return `<div style="${style}">${rule}<br>适配器当前：${run}</div>`;
 }
 // 总览页队列侧栏里的搜索状态（开关打开时才占一行）
 function queueSearchText(s) {
   if (!s.usable) return `<span style="color:var(--err)">没生效 · ${esc(s.reason ?? '')}</span>`;
+  if (s.paused) return `<span style="color:var(--warn)">已暂停 · ${esc(String(s.pauseReason ?? '').replace(/^搜索已暂停到 /, '到 '))}</span>`;
   return `可用 · 今日 ${s.today ?? 0} 次${s.lastError ? ' · <span style="color:var(--err)">最近一次出错</span>' : ''}`;
 }
 // 唤醒记录上的搜索标记：这一轮带没带工具（searchGranted）、真的搜了几次（search）

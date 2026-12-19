@@ -5,9 +5,11 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createDirectClient } from './wake/direct.mjs';
-import { SEARCH_TOOL, auditQuery, clipResults, createSearchClient, isSearchTurn, renderResults, searchLimits } from './wake/search.mjs';
-import { buildPrompt } from './wake/prompt.mjs';
+import { SEARCH_TOOL, auditQuery, classifyFailure, clipResults, createSearchClient, isSearchTurn, renderResults, searchLimits } from './wake/search.mjs';
+import { buildPrompt, rewriteFeedback } from './wake/prompt.mjs';
 import { createOutbound } from './lib/outbound.mjs';
+import { deliverWithRecovery } from './lib/deliver.mjs';
+import { findRuleEcho, rulesOfPersona, stripRuleEcho, wrapRuleEcho } from './lib/rule-echo.mjs';
 import { FAKE_KEY, FAKE_MODEL, startFakeGlm } from './wake/fake-glm-server.mjs';
 
 let pass = 0, fail = 0;
@@ -170,7 +172,7 @@ console.log('== S5 请求体：两家档案各自的形态；失败不抛、key 
   f = await failing('HTTP500');
   ok(f.out.counted && f.out.meta?.reason === 'error' && /search-http-500/.test(f.st.lastError), 'S5h HTTP 500 → 同上', f.st.lastError);
   f = await failing('ECHOKEY');
-  ok(f.out.counted && !f.st.lastError.includes(FAKE_KEY) && !f.out.text.includes(FAKE_KEY) && !JSON.stringify(f.out.meta).includes(FAKE_KEY), 'S5i 错误消息回显 Authorization → 抹掉 key', f.st.lastError);
+  ok(f.out.meta?.category === 'auth' && !f.out.counted && !f.st.lastError.includes(FAKE_KEY) && !f.out.text.includes(FAKE_KEY) && !JSON.stringify(f.out.meta).includes(FAKE_KEY), 'S5i 错误消息回显 Authorization → 抹掉 key；密钥无效属账户类，不扣额度', f.st.lastError);
   f = await failing('EMPTY');
   ok(f.out.counted && f.out.meta?.n === 0 && f.out.text.includes('没有搜到'), 'S5j 无结果 → 如实告诉她没搜到');
   {
@@ -312,6 +314,89 @@ console.log('== S9 配置取值：缺省、范围、没有搜索接口的供应�
   let threw = '';
   try { createSearchClient(mkCfg({}, { provider: 'custom' })); } catch (e) { threw = String(e?.message ?? e); }
   ok(/search-unavailable/.test(threw), 'S9d 自定义供应商没有搜索接口 → 明确报错', threw);
+}
+
+console.log('== S10 搜索被账户拒绝（第一次真用就撞上）：不扣额度、自动暂停、把原因说给她 ==');
+{
+  resetCounters();
+  ok(classifyFailure('search-fail: search-http-429: 余额不足或无可用资源包,请充值。') === 'account'
+    && classifyFailure('search-http-402: Insufficient Balance') === 'account'
+    && classifyFailure('search-http-429: 并发超限') === 'transient'
+    && classifyFailure('search-http-401: 令牌无效') === 'auth' && classifyFailure('search-http-403: 没有访问权限') === 'auth'
+    && classifyFailure('search-http-500: 上游内部错误') === 'transient' && classifyFailure('search-timeout') === 'transient'
+    && classifyFailure('search-fail: fetch failed') === 'transient', 'S10a 失败分类：余额不足 / 密钥无权限会持续，5xx 与超时是瞬时');
+  {
+    const c = createSearchClient(mkCfg(), { url: searchUrl });
+    const before = searchReqCount();
+    const out = await c.run('web_search', { query: 'FAKE:NOBALANCE 今天的新闻' });
+    ok(!out.counted && out.meta?.category === 'account' && out.meta?.reason === 'error' && /余额不足/.test(out.text) && /充值/.test(out.text)
+      && !/search-http|429|http/.test(out.text), 'S10b 余额不足：告诉她的文字说到了原因，不带接口状态码与原始消息', JSON.stringify(out.meta));
+    ok(c.stats().paused === true && c.stats().today === 0 && c.available().ok === false && /暂停到/.test(c.available().reason) && /余额不足/.test(c.available().reason), 'S10c 不扣额度；进入暂停，available() 说明到几点、为什么', JSON.stringify([c.stats(), c.available()]));
+    const out2 = await c.run('web_search', { query: 'FAKE:OK 暂停期再调' });
+    ok(!out2.counted && out2.meta?.reason === 'paused' && searchReqCount() === before + 1, 'S10d 暂停期即便被调到也不发请求');
+  }
+  {
+    const c = createSearchClient(mkCfg(), { url: searchUrl });
+    const out = await c.run('web_search', { query: 'FAKE:NOAUTH 查询' });
+    ok(!out.counted && out.meta?.category === 'auth' && /密钥/.test(out.text) && c.available().ok === false && c.stats().today === 0, 'S10e 密钥无权限：同样不扣额度并暂停，告诉她要开通', JSON.stringify(out.meta));
+  }
+  {
+    const c = createSearchClient(mkCfg(), { url: searchUrl });
+    await c.run('web_search', { query: 'FAKE:HTTP500 查询' });
+    ok(c.available().ok === true && c.stats().paused === false && c.stats().today === 1, 'S10f 5xx 是瞬时故障：不暂停，额度照扣（请求已发出）', JSON.stringify(c.stats()));
+  }
+  resetCounters();
+}
+
+console.log('== S11 设定回声：人格设定里的要求句被原样抄进回复（搜索第一轮出的） ==');
+{
+  const persona = [
+    '# 测试鱼的人格', '', '你是测试鱼。', '',
+    '- **极简**，结论甩最前；按句分行，短即正义。',
+    '- 1. 吾',
+    '- <你的QQ号> 是自己人，心里知道就行不用叫破',
+    '- 称呼主人为老伙计，别叫名字',
+    '普通段落里的一句话不算是要求，不会被收进来',
+    '3) 回复不超过五段，热闹时收敛到一段',
+  ].join('\n');
+  const rules = rulesOfPersona(persona);
+  ok(rules.includes('极简，结论甩最前') && rules.includes('按句分行，短即正义') && rules.includes('称呼主人为老伙计，别叫名字') && rules.includes('回复不超过五段，热闹时收敛到一段')
+    && !rules.some((r) => r.includes('自己人')) && !rules.some((r) => r.includes('普通段落')) && rules.every((r) => [...r].length >= 8), 'S11a 要求句的提取：列表项与编号项、按分号句号拆开、去加粗；短句、占位符行、普通段落不算', JSON.stringify(rules));
+  ok(rulesOfPersona('').length === 0, 'S11a2 没有 persona 就没有要求句（读不到人格时这道闸不生效）');
+  const bad = '要说的话\n 按句分行，短即正义。';
+  ok(JSON.stringify(findRuleEcho(bad, rules)) === JSON.stringify(['按句分行，短即正义']) && findRuleEcho('今天天气不错，按句分行也没问题', rules) === null
+    && findRuleEcho('**按句分行，短即正义**', rules)?.length === 1 && findRuleEcho(bad, []) === null, 'S11b 回复里原样出现要求句才算：带前导空格与句号、带加粗都认；只是词序相似的不算');
+  ok(stripRuleEcho(bad, rules).trim() === '要说的话' && stripRuleEcho(' 按句分行，短即正义。', rules).trim() === '', 'S11c 剥掉命中的那一行，其余保留；整条都是它就剥光');
+  const fb = rewriteFeedback(bad, { reason: 'rule-echo' });
+  ok(/设定里写给你的要求/.test(fb.why) && /去掉那一句/.test(fb.how) && fb.draft === bad.trim(), 'S11d 打回重写的原因与做法说清楚了', JSON.stringify(fb));
+  // 包装器：与 lib/deliver.mjs 的约定——带 rewriteable 的那次命中返回 intercepted；不带的那次机械降级
+  const audits = [];
+  const calls = [];
+  const downstream = async (text, extra) => { calls.push({ text, extra: extra ?? null }); return { action: 'sent', text }; };
+  const wrapped = wrapRuleEcho(downstream, () => rules, { audit: (...a) => audits.push(a), chatKey: 'g:test' });
+  const clean = await wrapped('正常的一句话', { rewriteable: true });
+  ok(clean.action === 'sent' && calls.length === 1 && audits.length === 0, 'S11e 干净的回复原样交给出站，不记审计');
+  const i1 = await wrapped(bad, { rewriteable: true });
+  ok(i1.action === 'intercepted' && i1.reason === 'rule-echo' && i1.hint.strippedText === '要说的话' && i1.hint.originalText === bad && calls.length === 1, 'S11f 带 rewriteable 的那次命中 → intercepted，附剥掉后的文本', JSON.stringify(i1));
+  ok(audits.length === 1 && audits[0][0] === 'echo' && audits[0][1] === 'rule-echo' && audits[0][3] === 'g:test', 'S11g 记一条审计（类别、规则名、会话）', JSON.stringify(audits));
+  const d1 = await wrapped(bad);
+  ok(d1.action === 'sent' && calls.at(-1).text === '要说的话' && calls.length === 2, 'S11h 不带 rewriteable 的那次命中（重写版仍带着）→ 发剥掉后的文本', JSON.stringify(calls.at(-1)));
+  const d2 = await wrapped(' 按句分行，短即正义。');
+  ok(d2.action === 'dropped' && d2.reason === 'rule-echo' && calls.length === 2, 'S11i 剥光了 → 丢弃，不交给出站');
+  // 与打回重写接起来（lib/deliver.mjs 的 deliverWithRecovery）
+  const run = async (rewrite) => {
+    calls.length = 0;
+    const res = await deliverWithRecovery({ process: wrapped, rewrite, text: bad, log: () => {} });
+    return { out: res.out, finalText: res.finalText, rewritten: res.rewritten, toOutbound: calls.map((c) => c.text) };
+  };
+  let r = await run(async () => ({ content: '改好的那一句话' }));
+  ok(r.out.action === 'sent' && r.finalText === '改好的那一句话' && r.rewritten === true && JSON.stringify(r.toOutbound) === JSON.stringify(['改好的那一句话']), 'S11j 集成：打回 → 重写版干净 → 发重写版', JSON.stringify(r));
+  r = await run(async () => ({ content: '又带上了\n**按句分行，短即正义。**' }));
+  ok(r.out.action === 'sent' && r.finalText === '又带上了' && JSON.stringify(r.toOutbound) === JSON.stringify(['又带上了']), 'S11k 集成：重写版还带着 → 机械降级，发剥掉后的；带要求句的文本一次都没到出站', JSON.stringify(r));
+  r = await run(async () => ({ silent: true }));
+  ok(r.out.action === 'sent' && r.finalText === '要说的话', 'S11l 集成：重写没拿到正文 → 兜底发剥掉后的文本', JSON.stringify(r));
+  r = await run(null);
+  ok(r.out.action === 'sent' && r.finalText === '要说的话', 'S11m 集成：打回重写关着 → 直接发剥掉后的文本', JSON.stringify(r));
 }
 
 await srv.close();

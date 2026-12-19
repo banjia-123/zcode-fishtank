@@ -108,6 +108,9 @@ export async function deliverWithRecovery({ process, rewrite, text, rewriteEnabl
   if (fresh) {
     finalText = fresh;
     out = await process(finalText); // 重写版不再带 rewriteable：仍被拦则在 outbound 内机械降级
+    // process 若对文本做了机械改写（如设定回声剥掉一行），可在结果里带 finalText = 实际发出去的文本：
+    // 便签与延迟重试都用它，否则便签会记下一版没发出去的话（2026-12-19）
+    if (typeof out?.finalText === 'string') finalText = out.finalText;
     log(`打回（${why}）→ 发重写版（${tag(out)}）`);
     return { out, finalText, rewritten: true };
   }
@@ -117,6 +120,7 @@ export async function deliverWithRecovery({ process, rewrite, text, rewriteEnabl
   }
   finalText = fallback;
   out = await process(finalText);
+  if (typeof out?.finalText === 'string') finalText = out.finalText;
   log(`打回（${why}）→ 兜底发机械降级版（${tag(out)}）`);
   return { out, finalText, rewritten: false };
 }

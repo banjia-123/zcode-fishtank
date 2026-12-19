@@ -45,7 +45,32 @@ const LIMIT_RANGE = { maxPerDay: [1, 500], maxPerWake: [1, 3], maxResults: [1, 1
 const QUERY_MAX = 70;
 // 搜索接口自己的耐心上限。整轮唤醒另有 wakeTimeoutMs 兜底（父信号中止时这里跟着中止）
 const SEARCH_TIMEOUT_MS = 10_000;
+// 账户被拒（没余额 / 没开通 / 密钥没权限）后的暂停时长。这类拒绝不是抖动，会持续到主人去处理为止；不暂停的话
+// 之后每一轮主人消息都白走一遍两段请求（申请 + 作答，输入 token 翻倍），还每次都失败。暂停期间适配器按普通轮次
+// 处理——不带搜索规则与工具。到期后再试一次，仍被拒就再暂停
+const BLOCK_MS = 30 * 60_000;
 const STATE_FILE = join(ROOT_DIR, 'state', 'search-counters.json');
+
+// 搜索失败的原因类别（2026-12-19 第一次真用就撞上：智谱回 429"余额不足或无可用资源包"——对话能跑是因为
+// 走的是资源包，搜索是单独计费的）。账户类与鉴权类会持续到主人去充值 / 开通为止，其余按瞬时抖动处理
+export function classifyFailure(msg) {
+  const s = String(msg ?? '');
+  if (/search-http-40[13]\b/.test(s)) return 'auth';
+  if (/search-http-402\b/.test(s)) return 'account'; // DeepSeek 余额不足：402 Insufficient Balance
+  // 智谱：余额不足或无可用资源包也回 429；不带这些词的 429 多半是并发超限，瞬时的
+  if (/search-http-429\b/.test(s)) return /余额|资源包|充值|欠费|insufficient|balance|quota|arrear/i.test(s) ? 'account' : 'transient';
+  if (/余额|资源包|充值|欠费|insufficient balance/i.test(s)) return 'account';
+  if (/search-http-40[13]|invalid[\s_-]?(?:api[\s_-]?)?key|unauthori[sz]ed|无权限|没有权限|未开通/i.test(s)) return 'auth';
+  return 'transient';
+}
+// 失败时喂回模型的文字：只说类别，不透传供应商的原始消息（那里面可能有任意文本）。
+// 账户类 / 鉴权类把原因说到位——她能直接转述给主人"搜索没余额"，而不是含糊的"网抽风了"
+const FAIL_TEXT = {
+  transient: '搜索服务这次没有返回结果（出错或超时）。凭你已经知道的回答，并说明这次没能上网查，不要编造搜索结果。',
+  account: '搜索没有执行成：搜索账户余额不足，或者还没开通搜索，要充值或开通之后才能用。照实说没搜成和这个原因，再凭你已经知道的回答，不要编造搜索结果。',
+  auth: '搜索没有执行成：搜索服务不认现在这把密钥（没有权限，或者没开通搜索），要开通之后才能用。照实说没搜成和这个原因，再凭你已经知道的回答，不要编造搜索结果。',
+};
+const BLOCK_WHY = { account: '余额不足或没有可用的资源包', auth: '密钥没有权限或未开通搜索' };
 
 // search 段取值归一化 + 范围校验。返回 { limits, bad }：bad 是给人看的第一个问题（null = 没问题）。
 // 越界的字段在这里先回落到缺省值——调用方（adapter.mjs 启动段）拿到 bad 会拒绝启动，回落只为不让后面的代码算出 NaN
@@ -195,7 +220,15 @@ export function createSearchClient(cfg, opts = {}) {
 
   let counters = loadCounters(limits.maxPerDay);
   let lastError = null;
+  let lastKind = null;
+  let blockedUntil = 0;
   const todayUsed = () => (counters.day === dayKey() ? counters.used : 0);
+  const paused = () => Date.now() < blockedUntil;
+  // 给适配器的"现在能不能授予搜索"：暂停中返回 false 与原因（/stats 与控制台原样显示）
+  function available(now = Date.now()) {
+    if (now >= blockedUntil) return { ok: true, reason: null, blockedUntil };
+    return { ok: false, reason: `搜索已暂停到 ${new Date(blockedUntil).toTimeString().slice(0, 5)}：${BLOCK_WHY[lastKind] ?? '搜索接口拒绝了请求'}`, blockedUntil };
+  }
 
   async function callApi(query, parentSignal) {
     const ac = new AbortController();
@@ -252,6 +285,8 @@ export function createSearchClient(cfg, opts = {}) {
       };
     }
     if (counters.day !== dayKey()) counters = { day: dayKey(), used: 0 };
+    // 暂停中不该被调到（适配器看 available() 决定授不授予）；万一调到了也不发请求
+    if (paused()) return { text: FAIL_TEXT[lastKind] ?? FAIL_TEXT.transient, counted: false, meta: { query: a.query, reason: 'paused' } };
     if (counters.used >= limits.maxPerDay) {
       auditAlert('search', 'limit-daily', a.query);
       log('search', `今日搜索额度已用完（${limits.maxPerDay} 次）——这次搜索没有发出`);
@@ -270,15 +305,22 @@ export function createSearchClient(cfg, opts = {}) {
       log('search', `搜索完成：${items.length} 条（${Date.now() - t0}ms）`);
       return { text: renderResults(a.query, items), counted: true, meta: { query: a.query, n: items.length, ms: Date.now() - t0 } };
     } catch (e) {
-      lastError = redact(e?.message ?? e);
-      log('search', `WARN 搜索失败：${lastError}——这一轮她拿不到搜索结果`);
-      return {
-        text: '搜索服务这次没有返回结果（出错或超时）。凭你已经知道的回答，并说明这次没能上网查，不要编造搜索结果。',
-        counted: true,
-        meta: { query: a.query, reason: 'error', error: lastError, ms: Date.now() - t0 },
-      };
+      const msg = redact(e?.message ?? e);
+      const kind = classifyFailure(msg);
+      lastError = msg;
+      lastKind = kind;
+      let counted = true;
+      if (kind !== 'transient') {
+        // 账户被拒：暂停一段时间，期间适配器按普通轮次处理；供应商没有受理这次请求，额度退回
+        blockedUntil = Date.now() + BLOCK_MS;
+        counters.used = Math.max(0, counters.used - 1);
+        saveCounters(counters);
+        counted = false;
+      }
+      log('search', `WARN 搜索失败（${kind}）：${msg}${kind !== 'transient' ? `——暂停搜索 ${Math.round(BLOCK_MS / 60000)} 分钟，期间按普通轮次处理` : '——这一轮她拿不到搜索结果'}`);
+      return { text: FAIL_TEXT[kind], counted, meta: { query: a.query, reason: 'error', category: kind, error: msg, ms: Date.now() - t0 } };
     }
   }
 
-  return { limits, run, stats: () => ({ today: todayUsed(), lastError }) };
+  return { limits, run, available, stats: () => ({ today: todayUsed(), lastError, lastKind, paused: paused(), blockedUntil }) };
 }

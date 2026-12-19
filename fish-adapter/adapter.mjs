@@ -31,7 +31,8 @@ import { createDirectClient } from './wake/direct.mjs';
 import { directBaseUrlOf, directProviderOf } from './wake/providers.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
 import { SEARCH_TOOL, createSearchClient, isSearchTurn, searchLimits } from './wake/search.mjs';
-import { buildPrompt, buildTestPrompt, fishpondDir, TOOL_AUDIT_PROMPT, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
+import { buildPrompt, buildTestPrompt, fishpondDir, loadPersona, TOOL_AUDIT_PROMPT, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
+import { rulesOfPersona, wrapRuleEcho } from './lib/rule-echo.mjs';
 import { noteNameOutcome } from './lib/name-tier.mjs';
 import { appendNote } from './lib/sticky.mjs';
 import { startOutboxPolling, ensureBridgeDirs, sweepInboxArchive, sweepEmojiTrash } from './lib/bridge.mjs';
@@ -263,8 +264,9 @@ if (PATROL) {
       return;
     }
     // 搜索授权（2026-12-19）：整批都是主人发的才授予（wake/search.mjs isSearchTurn，只比发送者号）。授予 = prompt 里
-    // 带搜索规则 + 请求里带工具；不授予 = 两样都没有，与搜索上线前逐字节相同。打回重写那次调用不授予（草稿里的信息够改写）
-    const searchTurn = searchState.usable && isSearchTurn(cfg, batch);
+    // 带搜索规则 + 请求里带工具；不授予 = 两样都没有，与搜索上线前逐字节相同。打回重写那次调用不授予（草稿里的信息够改写）。
+    // 账户被拒后的暂停期（available().ok=false）也不授予——搜不了还带工具只是白走一遍两段请求
+    const searchTurn = searchState.usable && searchClient.available().ok && isSearchTurn(cfg, batch);
     const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, ...(searchTurn ? { search: searchClient.limits.maxPerWake } : {}) });
     // 图片随行（2026-11-21：群图此前只进 prompt 字面标记、她看不到——协议 attachments 走本地路径由宿主读取）：
     // inbound 下载的图在 fishpond/attachments/，正则限定该前缀+图片扩展名（"下载失败"占位自动排除）
@@ -337,8 +339,14 @@ if (PATROL) {
     //    拿不到重写正文才降级到原来的机械处理；开关 config.rewrite.enabled（2026-11-28 拍板：
     //    默认开，不做控制台 UI——这机制正常永远该开着，关它属于诊断动作，手改 config 足够）
     // ② defer 延迟重试：见下方
+    // ③ 设定回声（2026-12-19，lib/rule-echo.mjs）：回复里原样出现 persona 的某条要求句 → 同样走打回重写，
+    //    重写版还带就机械剥掉那一行。包在出站调用外面，出站模块本身不动
     const { out, finalText } = await deliverWithRecovery({
-      process: (text, extra) => outbound.processMessage({ text }, extra ? { ...outMeta, ...extra } : outMeta),
+      process: wrapRuleEcho(
+        (text, extra) => outbound.processMessage({ text }, extra ? { ...outMeta, ...extra } : outMeta),
+        () => rulesOfPersona(loadPersona(cfg, P_DIR)), // 每次取最新的 persona：热改即生效
+        { chatKey },
+      ),
       rewrite: (draft, intercept) => wakeSafe(chatKey, buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, draft, intercept }), {
         batchId: `${info.batchId}-rw`,
         msgs: batch.length,
@@ -425,8 +433,9 @@ const server = createServer((req, res) => {
             direct: DIRECT ? { ...directState } : null,
             appServerAlive: DIRECT ? null : (wakeClient ? wakeClient.isAlive() : null),
             selfCheckModel: DIRECT ? null : selfCheckModel(), // 自检模型只属于工具面自检，直连下无意义
-            // 联网搜索（2026-12-19）：{ enabled, usable, reason, today, lastError }。usable=false 时 reason 说明差在哪
-            search: { ...searchState, ...(searchClient ? searchClient.stats() : {}) },
+            // 联网搜索（2026-12-19）：{ enabled, usable, reason, today, lastError, lastKind, paused, blockedUntil, pauseReason }。
+            // usable=false 时 reason 说明差在哪；paused=true 时 pauseReason 说明为什么暂停、到几点
+            search: { ...searchState, ...(searchClient ? { ...searchClient.stats(), pauseReason: searchClient.available().reason } : {}) },
           },
           quotas: {
             wakes: wakeStats ? wakeStats() : null, // { active, queued, dailyWakes, maxDailyWakes, privateWakes, privateMaxPerDay }
