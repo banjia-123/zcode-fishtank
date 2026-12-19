@@ -28,7 +28,7 @@ const tokensMatch = (a, b) => {
 import { poolExtrasFor, sortByNewest } from './lib/imgpool.mjs';
 import { createAppServerClient, DENY_ALL } from './wake/app-server.mjs';
 import { createDirectClient } from './wake/direct.mjs';
-import { directBaseUrlOf, directProviderOf } from './wake/providers.mjs';
+import { directBaseUrlOf, directProviderOf, resolveSearchProvider } from './wake/providers.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
 import { SEARCH_TOOL, createSearchClient, isSearchTurn, searchLimits } from './wake/search.mjs';
 import { buildPrompt, buildTestPrompt, fishpondDir, loadPersona, TOOL_AUDIT_PROMPT, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
@@ -87,9 +87,10 @@ let wakeStats = null; // createWakeSafe 的 stats()（/stats 端点用；patrol 
 let directState = { ok: null, lastOkAt: null, lastError: null, lastInputTokens: null, fails: 0 }; // 直连探针结果（/stats 暴露给控制台；仅直连模式更新）
 let toolsOk = true;   // 工具面自检状态（false = 发现名单外工具，patrol 已熔断闭嘴——控制台要能看见原因）；直连下恒 true（无工具面）
 // 主人专属联网搜索（2026-12-19，wake/search.mjs）：enabled = 配置里开没开；usable = 这一趟进程里搜索能不能用
-// （环境不满足时警告并禁用——搜索是增量能力，禁用即安全，不该让她整个下线）。两者模块级：/stats 要暴露给控制台
+// （环境不满足时警告并禁用——搜索是增量能力，禁用即安全，不该让她整个下线）。两者模块级：/stats 要暴露给控制台。
+// provider = 搜索走哪家（'chat' = 跟随对话供应商），没生效时也带着——控制台要能显示"选的是这家、因为什么没生效"
 let searchClient = null; // 可用时非空：{ limits, run, stats }
-const searchState = { enabled: PATROL && cfg.search?.enabled === true, usable: false, reason: null };
+const searchState = { enabled: PATROL && cfg.search?.enabled === true, usable: false, reason: null, provider: null };
 if (PATROL) {
   // 直连必填项 fail-closed：占位符/空值一律拒绝启动。只报字段名不报值——apiKey 不能进日志
   // （requireFilled 会把当前值打出来，所以这里不复用它）
@@ -122,19 +123,26 @@ if (PATROL) {
     process.exit(1);
   }
   // —— 联网搜索的可用性（主人专属，wake/search.mjs）——
-  // 能力只随"整批都是主人发的"那一轮的请求发出；授不授予由代码按发送者号判定，不经模型。三个前提缺一个就不启用：
-  // 直连链路（经 ZCode 是黑名单制，给不了按轮次的工具）/ 所选供应商有搜索接口（自定义端点没有）/ 填了主人 QQ。
+  // 能力只随"整批都是主人发的"那一轮的请求发出；授不授予由代码按发送者号判定，不经模型。缺一个就不启用：
+  // 直连链路（经 ZCode 是黑名单制，给不了按轮次的工具）/ 所选的搜索服务商有搜索档案（"跟随对话"而对话是自定义端点时
+  // 没有）/ 有可用的密钥（填了 search.apiKey，或者搜索与对话同一家、沿用对话密钥）/ 填了主人 QQ。
   // 取值非法才拒绝启动（与档位校验同款：拼错只会悄悄失效，不如当场挡住）
   if (searchState.enabled) {
-    const P = directProviderOf(cfg);
+    const R = resolveSearchProvider(cfg); // 走哪家、密钥来自哪——与控制台保存前用的是同一个判定
+    if (R.bad) {
+      log('boot', `${R.bad} —— 拒绝启动（fail-closed）`);
+      process.exit(1);
+    }
+    searchState.provider = R.id;
     const { limits, bad } = searchLimits(cfg);
     if (bad) {
       log('boot', `${bad} —— 拒绝启动（fail-closed）`);
       process.exit(1);
     }
-    const engine = String(cfg.search?.engine ?? P.search?.engineDefault ?? '');
-    if (P.search && engine && !P.search.engines.includes(engine)) {
-      log('boot', `config.search.engine 取值非法（${P.label} 只认 ${P.search.engines.join(' / ')}）—— 拒绝启动（fail-closed）`);
+    // 引擎只对有清单的档案校验：DeepSeek 没有引擎可选，配置里残留的旧值不使用、无害
+    const engine = String(cfg.search?.engine ?? R.SP?.engineDefault ?? '');
+    if (R.SP?.engines?.length && engine && !R.SP.engines.includes(engine)) {
+      log('boot', `config.search.engine 取值非法（${R.SP.label} 只认 ${R.SP.engines.join(' / ')}）—— 拒绝启动（fail-closed）`);
       process.exit(1);
     }
     // 搜索接口地址一般不用填（档案里有官方地址）；填了密钥就会发往这里，所以规则与对话接口地址相同：https，或本机回环的 http
@@ -149,14 +157,16 @@ if (PATROL) {
       }
     }
     searchState.reason = !DIRECT ? '只在直连链路下可用（经 ZCode 不授予搜索工具）'
-      : !P.search ? `供应商「${P.label}」没有搜索接口`
-        : (!cfg.ownerQQ || /[<>]/.test(String(cfg.ownerQQ))) ? 'ownerQQ 未填写' : null;
+      : !R.SP ? `对话供应商「${directProviderOf(cfg).label}」没有搜索接口（要搜索得在 config.search.provider 里另选一家）`
+        : R.keySource === 'none' ? `搜索走「${R.SP.label}」，与对话不是同一家——要在 config.search.apiKey 里填这家的密钥`
+          : (!cfg.ownerQQ || /[<>]/.test(String(cfg.ownerQQ))) ? 'ownerQQ 未填写' : null;
     if (searchState.reason) {
       log('boot', `警告: config.search.enabled=true 但搜索不可用——${searchState.reason}。这一趟不启用（改好配置后重启）`);
     } else {
       searchClient = createSearchClient(cfg);
       searchState.usable = true;
-      log('boot', `联网搜索已启用：只有主人触发的轮次可用（${P.label}${engine ? `，引擎 ${engine}` : ''}；每日 ${limits.maxPerDay} 次、每轮 ${limits.maxPerWake} 次）`);
+      // 日志只说"走哪家、密钥是独立配的还是沿用对话的"，不带值
+      log('boot', `联网搜索已启用：只有主人触发的轮次可用（搜索走「${R.SP.label}」${R.SP.engines?.length && engine ? `，引擎 ${engine}` : ''}，密钥${R.keySource === 'search' ? '用独立配置的' : '沿用对话的'}；每日 ${limits.maxPerDay} 次、每轮 ${limits.maxPerWake} 次）`);
     }
   }
   const P_DIR = fishpondDir(cfg, PKG_ROOT);

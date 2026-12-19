@@ -278,9 +278,10 @@ const spawnAdapter = (cfg) => {
 // 取值非法 → 拒绝启动）与 /stats.patrol.search。号全是 5 位假号
 {
   const PORT4 = 3296;
-  const { startFakeGlm, FAKE_KEY } = await import('./wake/fake-glm-server.mjs');
+  const { startFakeGlm, FAKE_KEY, FAKE_SEARCH_KEY } = await import('./wake/fake-glm-server.mjs');
   const { startFakeNapcat } = await import('./fake-napcat.mjs');
-  const glm = await startFakeGlm();
+  // 假端点认两把密钥：对话的 FAKE_KEY、搜索专用的 FAKE_SEARCH_KEY（搜索与对话分家的用例要分清请求头带的是哪一把）
+  const glm = await startFakeGlm({ acceptKeys: [FAKE_KEY, FAKE_SEARCH_KEY] });
   const ncat = await startFakeNapcat();
   const SELF = '30003', OWNER = '10001', OTHER = '20002', GROUP = '40004';
   const pond = join(STATE_ROOT, 'pond8');
@@ -413,6 +414,64 @@ const spawnAdapter = (cfg) => {
   p9.kill();
   await sleep(300);
 
+  // —— 搜索与对话分家（2026-12-19 晚）：换一份搜索配置再起一个长驻进程，推真实消息走全程 ——
+  const live8 = async (over) => {
+    writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...base8, ...over }, null, 1));
+    const p = spawn(process.execPath, [ADAPTER], { env: { ...process.env, FISH_ADAPTER_ROOT: STATE_ROOT, FISH_SELFCHECK_DELAY_MS: '60000' }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let buf = '';
+    p.stdout.on('data', (d) => { buf += d.toString(); });
+    p.stderr.on('data', (d) => { buf += d.toString(); });
+    let st = null;
+    for (let i = 0; i < 40; i++) {
+      try { st = await (await fetch(`http://127.0.0.1:${PORT4}/stats`, { signal: AbortSignal.timeout(600) })).json(); if (st?.patrol?.napcatConnected) break; } catch { /* 未起 */ }
+      await sleep(250);
+    }
+    return { st, text: () => buf, stats: async () => (await fetch(`http://127.0.0.1:${PORT4}/stats`)).json(), stop: async () => { p.kill(); await sleep(300); } };
+  };
+  const dsUrl8 = glm.baseUrl.replace(/\/v4$/, '') + '/tools/search';
+  const mcpUrl8 = glm.baseUrl.replace(/\/v4$/, '') + '/mcp';
+  const dsReqs = () => glm.requests.filter((q) => q.path.endsWith('/tools/search'));
+  const mcpReqs = () => glm.requests.filter((q) => q.path.endsWith('/mcp'));
+  {
+    // 对话智谱、搜索 DeepSeek、单独一把搜索密钥
+    const live = await live8({ search: { enabled: true, provider: 'deepseek', apiKey: FAKE_SEARCH_KEY, baseUrl: dsUrl8, maxPerDay: 50, maxPerWake: 1 } });
+    ok(live.st?.patrol?.search?.usable === true && live.st?.patrol?.search?.provider === 'deepseek' && live.st?.patrol?.search?.keySource === 'search', 'AD8aa 对话智谱 + 搜索 DeepSeek + 独立密钥：启动即启用，/stats 报走 DeepSeek、密钥是独立配的', JSON.stringify(live.st?.patrol?.search));
+    n0 = jsonl(WAKE).length;
+    const cB = chatReqs().length;
+    const sB = dsReqs().length;
+    ncat.groupMsg(OWNER, GROUP, 'FAKE:TOOLCALL 帮我查', SELF);
+    rows = await waitWake(n0 + 1);
+    const chats = chatReqs().slice(cB);
+    const dsq = dsReqs().at(-1);
+    ok(rows[n0]?.result === 'sent' && rows[n0]?.search === 1 && chats.length === 2 && chats.every((q) => q.auth === `Bearer ${FAKE_KEY}`), 'AD8bb 对话的两段请求带的仍是对话密钥', JSON.stringify(chats.map((q) => q.auth === `Bearer ${FAKE_KEY}`)));
+    ok(dsReqs().length === sB + 1 && dsq?.auth === `Bearer ${FAKE_SEARCH_KEY}` && dsq?.body?.query === 'FAKE:OK 今天的新闻' && dsq?.body?.need_content === false && dsq?.body?.count === 5, 'AD8cc 搜索请求发往 DeepSeek 形态的端点，带的是搜索密钥', JSON.stringify(dsq?.body));
+    ok(!live.text().includes(FAKE_SEARCH_KEY) && !live.text().includes(FAKE_KEY), 'AD8dd 日志全文不含两把密钥中的任何一把', `bytes=${live.text().length}`);
+    await live.stop();
+  }
+  {
+    // 编码套餐（MCP）：没填独立密钥，对话也是智谱 → 沿用对话密钥
+    const live = await live8({ search: { enabled: true, provider: 'zhipu-mcp', baseUrl: mcpUrl8, maxPerDay: 50, maxPerWake: 1 } });
+    ok(live.st?.patrol?.search?.usable === true && live.st?.patrol?.search?.provider === 'zhipu-mcp' && live.st?.patrol?.search?.keySource === 'chat', 'AD8ee 选编码套餐（没填独立密钥，对话也是智谱）：启用，密钥沿用对话的', JSON.stringify(live.st?.patrol?.search));
+    n0 = jsonl(WAKE).length;
+    let mB = mcpReqs().length;
+    ncat.groupMsg(OWNER, GROUP, 'FAKE:TOOLCALL 帮我查', SELF);
+    rows = await waitWake(n0 + 1);
+    const m1 = mcpReqs().slice(mB);
+    ok(rows[n0]?.result === 'sent' && rows[n0]?.search === 1 && m1.length === 3 && m1.map((q) => q.body?.method).join(',') === 'initialize,notifications/initialized,tools/call' && m1.every((q) => q.auth === `Bearer ${FAKE_KEY}`), 'AD8ff 她申请一次搜索：适配器走完握手、通知、调用三步，带的都是对话密钥', JSON.stringify(m1.map((q) => q.body?.method)));
+    ok(m1[1]?.session != null && m1[2]?.session === m1[1]?.session && m1[2]?.body?.params?.name === 'webSearchStd', 'AD8gg 会话头带回，调的是默认的标准版', JSON.stringify(m1.map((q) => [q.session != null, q.body?.params?.name])));
+    // 编码套餐网关回"账户已欠费"（HTTP 500 + 纯文本）：归账户类，额度不扣，搜索暂停。
+    // 计数文件是本组几个适配器进程共用的，今日已搜是累计值——断言"欠费前后不变"，不写死数字
+    mB = mcpReqs().length;
+    n0 = jsonl(WAKE).length;
+    const todayBefore = (await live.stats())?.patrol?.search?.today;
+    ncat.groupMsg(OWNER, GROUP, 'FAKE:TOOLCALL_NOBAL 帮我查', SELF);
+    rows = await waitWake(n0 + 1);
+    const st2 = await live.stats();
+    ok(rows[n0]?.searchGranted === true && rows[n0]?.search === undefined && mcpReqs().length === mB + 3 && st2?.patrol?.search?.paused === true && st2?.patrol?.search?.lastKind === 'account' && /余额不足/.test(st2?.patrol?.search?.pauseReason ?? '') && st2?.patrol?.search?.today === todayBefore, 'AD8hh 编码套餐回"账户已欠费"：归账户类，额度不扣（今日计数不变），搜索暂停', JSON.stringify([rows[n0]?.searchGranted, st2?.patrol?.search?.lastKind, todayBefore, st2?.patrol?.search?.today, st2?.patrol?.search?.pauseReason]));
+    ok(!live.text().includes(FAKE_KEY), 'AD8ii 日志全文不含密钥', `bytes=${live.text().length}`);
+    await live.stop();
+  }
+
   // —— 启动判定：环境不满足 → 不拒绝启动，搜索禁用并在 /stats 说明原因 ——
   const up8 = async (over) => {
     writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify({ ...base8, ...over }, null, 1));
@@ -444,11 +503,21 @@ const spawnAdapter = (cfg) => {
     p.stderr.on('data', (d) => { err += d.toString(); });
     const code = await new Promise((r) => { p.on('exit', (c) => r(c)); setTimeout(() => r('timeout'), 8000); });
     p.kill();
-    ok(code !== 0 && code !== 'timeout' && re.test(err) && !err.includes(FAKE_KEY), name, `exit=${code} ${err.slice(0, 120)}`);
+    ok(code !== 0 && code !== 'timeout' && re.test(err) && !err.includes(FAKE_KEY) && !err.includes(FAKE_SEARCH_KEY), name, `exit=${code} ${err.slice(0, 120)}`);
   };
   await boot8({ search: { ...search8, maxPerDay: 0 } }, /search\.maxPerDay/, 'AD8t 每日上限越界 → 拒绝启动并点名');
   await boot8({ search: { ...search8, engine: 'search_pro_bing' } }, /search\.engine/, 'AD8u 引擎取值非法 → 拒绝启动并点名');
   await boot8({ search: { ...search8, baseUrl: 'http://example.com/web_search' } }, /search\.baseUrl/, 'AD8v 搜索地址不是 https 也不是本机 → 拒绝启动（密钥会发往这里）');
+  // —— 搜索与对话分家：密钥来源与取值 ——
+  st = await up8({ search: { ...search8, provider: 'deepseek', baseUrl: dsUrl8 } });
+  ok(st?.patrol?.search?.usable === false && /search\.apiKey/.test(st?.patrol?.search?.reason ?? '') && st?.patrol?.search?.provider === 'deepseek', 'AD8jj 搜索选了 DeepSeek、对话是智谱、没填搜索密钥：不拒绝启动，搜索禁用并点名 search.apiKey；没生效时 /stats 也带着选的是哪家', JSON.stringify(st?.patrol?.search));
+  st = await up8({ search: { ...search8, provider: 'deepseek', apiKey: FAKE_SEARCH_KEY, baseUrl: dsUrl8, engine: 'search_std' } });
+  ok(st?.patrol?.search?.usable === true && st?.patrol?.search?.keySource === 'search', 'AD8kk 同上但填了密钥：启用；残留的智谱引擎名对没有引擎选项的 DeepSeek 搜索无害（不校验、不使用）', JSON.stringify(st?.patrol?.search));
+  st = await up8({ search: { ...search8, provider: 'zhipu-mcp', baseUrl: mcpUrl8, engine: 'webSearchPro' } });
+  ok(st?.patrol?.search?.usable === true && st?.patrol?.search?.provider === 'zhipu-mcp' && st?.patrol?.search?.keySource === 'chat', 'AD8ll 选编码套餐并选高阶版：启用，密钥沿用对话的', JSON.stringify(st?.patrol?.search));
+  await boot8({ search: { ...search8, provider: 'nope' } }, /search\.provider/, 'AD8mm 搜索服务商写了不认识的值 → 拒绝启动并点名');
+  await boot8({ search: { ...search8, provider: 'zhipu-mcp', baseUrl: mcpUrl8, engine: 'search_std' } }, /search\.engine/, 'AD8nn 编码套餐不认智谱普通接口的引擎名 → 拒绝启动并点名');
+  await boot8({ search: { ...search8, provider: 'zhipu-mcp', baseUrl: mcpUrl8, engine: 'webSearchNope' } }, /search\.engine/, 'AD8oo 编码套餐的引擎名写错 → 拒绝启动并点名');
   await ncat.close();
   await glm.close();
 }

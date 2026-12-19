@@ -7,10 +7,11 @@ import { join } from 'node:path';
 import { createDirectClient } from './wake/direct.mjs';
 import { SEARCH_TOOL, auditQuery, classifyFailure, clipResults, createSearchClient, isSearchTurn, renderResults, searchLimits } from './wake/search.mjs';
 import { buildPrompt, rewriteFeedback } from './wake/prompt.mjs';
-import { createOutbound } from './lib/outbound.mjs';
+import { createOutbound, collectSecretValues } from './lib/outbound.mjs';
 import { deliverWithRecovery } from './lib/deliver.mjs';
 import { findRuleEcho, rulesOfPersona, stripRuleEcho, wrapRuleEcho } from './lib/rule-echo.mjs';
-import { FAKE_KEY, FAKE_MODEL, startFakeGlm } from './wake/fake-glm-server.mjs';
+import { DIRECT_PROVIDERS, SEARCH_PROVIDERS, resolveSearchProvider } from './wake/providers.mjs';
+import { FAKE_KEY, FAKE_MODEL, FAKE_SEARCH_KEY, startFakeGlm } from './wake/fake-glm-server.mjs';
 
 let pass = 0, fail = 0;
 const ok = (cond, name, detail = '') => {
@@ -19,7 +20,8 @@ const ok = (cond, name, detail = '') => {
 };
 const errOf = async (p) => { try { await p; return ''; } catch (e) { return String(e?.message ?? e); } };
 
-const srv = await startFakeGlm();
+// 假端点认两把密钥：对话的 FAKE_KEY，搜索专用的 FAKE_SEARCH_KEY（搜索与对话分家的用例要分清请求头带的是哪一把）
+const srv = await startFakeGlm({ acceptKeys: [FAKE_KEY, FAKE_SEARCH_KEY] });
 const OWNER = '10001', OTHER = '20002', GROUP = '40004';
 const COUNTERS = join(STATE_ROOT, 'state', 'search-counters.json');
 const resetCounters = () => rmSync(COUNTERS, { force: true });
@@ -397,6 +399,176 @@ console.log('== S11 设定回声：人格设定里的要求句被原样抄进回
   ok(r.out.action === 'sent' && r.finalText === '要说的话', 'S11l 集成：重写没拿到正文 → 兜底发剥掉后的文本', JSON.stringify(r));
   r = await run(null);
   ok(r.out.action === 'sent' && r.finalText === '要说的话', 'S11m 集成：打回重写关着 → 直接发剥掉后的文本', JSON.stringify(r));
+}
+
+// —— 搜索与对话分家（2026-12-19 晚）：搜索走哪家、用哪把密钥各自配置 ——
+console.log('== S12 搜索走哪家：服务商解析与密钥来源（适配器与控制台共用同一个判定）==');
+{
+  const R = (search = {}, glmOver = {}) => resolveSearchProvider(mkCfg({}, glmOver, search));
+  const brief = (r) => JSON.stringify(r.bad ? [r.bad] : [r.id, r.SP?.id ?? null, r.keySource]);
+  let r = R();
+  ok(!r.bad && r.id === 'chat' && r.SP === SEARCH_PROVIDERS.zhipu && r.keySource === 'chat', 'S12a 没填 provider → 跟随对话供应商（智谱），密钥沿用对话的', brief(r));
+  r = R({}, { provider: 'deepseek' });
+  ok(!r.bad && r.id === 'chat' && r.SP === SEARCH_PROVIDERS.deepseek && r.keySource === 'chat', 'S12b 对话是 DeepSeek、没填 → 跟随到 DeepSeek 搜索', brief(r));
+  r = R({ provider: 'zhipu' });
+  ok(!r.bad && r.id === 'zhipu' && r.keySource === 'chat', 'S12c 显式选智谱普通接口，没填密钥 → 沿用对话密钥（同一家）', brief(r));
+  r = R({ provider: 'zhipu-mcp' });
+  ok(!r.bad && r.id === 'zhipu-mcp' && r.SP?.kind === 'mcp' && r.keySource === 'chat', 'S12d 选编码套餐：MCP 档案，密钥沿用对话密钥（同是智谱）', brief(r));
+  r = R({ provider: 'deepseek' });
+  ok(!r.bad && r.id === 'deepseek' && r.keySource === 'none', 'S12e 对话智谱、搜索 DeepSeek、没填密钥 → 没有可用密钥', brief(r));
+  r = R({ provider: 'deepseek', apiKey: FAKE_SEARCH_KEY });
+  ok(!r.bad && r.keySource === 'search', 'S12f 填了独立密钥 → 用它', brief(r));
+  r = R({ apiKey: FAKE_SEARCH_KEY });
+  ok(!r.bad && r.id === 'chat' && r.keySource === 'search', 'S12g 跟随模式下填了独立密钥 → 也用它（不从对话密钥回落）', brief(r));
+  r = R({ provider: 'deepseek' }, { provider: 'custom' });
+  ok(!r.bad && r.id === 'deepseek' && r.keySource === 'none', 'S12h 对话是自定义端点：选哪家搜索都要单独填密钥', brief(r));
+  r = R({}, { provider: 'custom' });
+  ok(!r.bad && r.id === 'chat' && r.SP === undefined && r.keySource === 'none', 'S12i 对话是自定义端点 + 跟随 → 没有搜索档案', brief(r));
+  r = R({ provider: 'nope' });
+  ok(Boolean(r.bad) && /config\.search\.provider/.test(r.bad) && /nope/.test(r.bad), 'S12j 不认识的值 → bad（不猜是哪一家）', brief(r));
+  r = R({ provider: '   ' });
+  ok(!r.bad && r.id === 'chat', 'S12k 只有空格 → 当没填', brief(r));
+  const mkErr = (cfg, opts) => { try { createSearchClient(cfg, opts); return ''; } catch (e) { return String(e?.message ?? e); } };
+  const e1 = mkErr(mkCfg({}, {}, { provider: 'deepseek' }), { url: deepseekUrl });
+  ok(/search-unavailable/.test(e1) && /search\.apiKey/.test(e1) && !e1.includes(FAKE_KEY), 'S12l 没有可用密钥 → 建不了客户端，报错点名 search.apiKey、不带密钥值', e1);
+  ok(/search-unavailable: config\.search\.provider/.test(mkErr(mkCfg({}, {}, { provider: 'nope' }), { url: searchUrl })), 'S12m 服务商非法 → 建不了客户端');
+  ok(/没有搜索接口/.test(mkErr(mkCfg({}, { provider: 'custom' }, {}), { url: searchUrl })), 'S12n 自定义端点 + 跟随 → 建不了客户端（没有搜索档案）');
+  // 编码套餐六个工具的参数裁剪（档案层）与结果解析
+  const M = SEARCH_PROVIDERS['zhipu-mcp'];
+  const args = (engine, count = 5) => M.buildArgs({ query: '查询', count, engine });
+  ok(JSON.stringify(args('webSearchStd')) === JSON.stringify({ search_query: '查询', count: 5, content_size: 'medium' }), 'S12o 标准版：条数 + 摘要长度', JSON.stringify(args('webSearchStd')));
+  ok(args('webSearchGlobal').count === 5 && args('webSearchGlobal', 9).count === 9 && args('webSearchGlobal', 12).count === 10, 'S12p 全球版：条数封顶 10', JSON.stringify([args('webSearchGlobal').count, args('webSearchGlobal', 9).count, args('webSearchGlobal', 12).count]));
+  ok(args('webSearchSogou').count === 10 && !('content_size' in args('webSearchSogou')), 'S12q 搜狗：条数只认 10 的倍数 → 固定要 10 条，没有摘要长度参数', JSON.stringify(args('webSearchSogou')));
+  ok(!('count' in args('webSearchQuark')) && args('webSearchQuark').content_size === 'medium', 'S12r 夸克：没有条数参数', JSON.stringify(args('webSearchQuark')));
+  ok(!('content_size' in args('webSearchBaidu')) && args('webSearchBaidu').count === 5, 'S12s 百度：有条数、没有摘要长度参数');
+  ok(M.engines.length === 6 && M.engineDefault === 'webSearchStd', 'S12t 六个引擎，默认标准版');
+  const items = M.parseText(JSON.stringify([{ title: '甲', link: 'https://example.com/a', content: '摘要', media: '站点', publish_date: '2026-12-19', refer: 'ref_1', siteIcon: 'https://example.com/i.png' }]));
+  ok(items.length === 1 && JSON.stringify(Object.keys(items[0])) === JSON.stringify(['title', 'summary', 'site', 'date']) && !JSON.stringify(items).includes('example.com'), 'S12u 工具返回的文本解成条目：链接、图标、引用号都丢', JSON.stringify(items));
+  ok(M.parseText('纯文本，不是 JSON') === null && M.parseText('{"foo":1}') === null && M.parseText('') === null, 'S12v 解不出结构化结果 → null');
+  ok(M.parseText(JSON.stringify({ results: [{ title: '乙', snippet: '短摘要', site_name: '站点' }] }))?.[0]?.summary === '短摘要', 'S12w 对象里包着数组也认，字段名按几种常见写法取');
+  // 对话档案里的 search 子档案指向独立表里的同一份（跟随模式与控制台下发的 directProviders 都靠它）
+  ok(DIRECT_PROVIDERS.zhipu.search === SEARCH_PROVIDERS.zhipu && DIRECT_PROVIDERS.deepseek.search === SEARCH_PROVIDERS.deepseek && SEARCH_PROVIDERS.zhipu.engines[0] === 'search_std' && SEARCH_PROVIDERS.deepseek.engines.length === 0, 'S12x 对话档案的 search 子档案就是独立表里的那一份；引擎清单与分家前一致');
+}
+
+console.log('== S13 独立搜索密钥：搜索用搜索的、对话用对话的；新密钥自动进两道闸 ==');
+{
+  resetCounters();
+  const cfg = mkCfg({}, {}, { provider: 'deepseek', apiKey: FAKE_SEARCH_KEY, baseUrl: deepseekUrl });
+  const sc = createSearchClient(cfg);
+  const out = await sc.run('web_search', { query: 'FAKE:OK 独立密钥' });
+  const q = srv.requests.at(-1);
+  ok(out.counted && out.meta?.n === 2 && q.path === '/tools/search' && q.auth === `Bearer ${FAKE_SEARCH_KEY}`, 'S13a 搜索请求带的是搜索密钥', JSON.stringify([q.path, q.auth === `Bearer ${FAKE_SEARCH_KEY}`, out.meta]));
+  const chatBefore = chatReqs().length;
+  const dc = createDirectClient(cfg);
+  const r = await dc.wakeOnce('你好 FAKE:OK', { timeoutMs: 8000 });
+  dc.stop();
+  const cq = chatReqs()[chatBefore];
+  ok(r.content === '好的' && cq?.auth === `Bearer ${FAKE_KEY}`, 'S13b 对话请求带的仍是对话密钥', String(cq?.auth === `Bearer ${FAKE_KEY}`));
+  const st = sc.stats();
+  ok(st.provider === 'deepseek' && st.keySource === 'search', 'S13c 状态只说走哪家、密钥来自哪', JSON.stringify(st));
+  ok(!JSON.stringify(st).includes(FAKE_SEARCH_KEY) && !JSON.stringify(st).includes(FAKE_KEY), 'S13d 状态里没有任何密钥值');
+  const secs = collectSecretValues(cfg);
+  ok(secs.includes(FAKE_SEARCH_KEY) && secs.includes(FAKE_KEY), 'S13e 配置里的搜索密钥与对话密钥都进了密钥值清单（按键名，不用额外登记）', JSON.stringify(secs.map((s) => s.slice(0, 9))));
+  resetCounters();
+  const before = searchReqCount();
+  const blocked = await sc.run('web_search', { query: `FAKE:OK 帮我查 ${FAKE_SEARCH_KEY}` });
+  ok(!blocked.counted && blocked.meta?.reason === 'query-config-secret' && searchReqCount() === before, 'S13f 查询词里出现搜索密钥 → 审计拦下，不发请求', JSON.stringify(blocked.meta));
+  // 出站：回复里出现搜索密钥 → 整条丢弃（复用 S8 的搭法）
+  const tmp = join(STATE_ROOT, 'bridge-s13');
+  mkdirSync(tmp, { recursive: true });
+  const calls = [];
+  const outbound = createOutbound({
+    ...cfg,
+    bridge: { mode: 'file', fishpondDir: tmp.replace(/\\/g, '/') },
+    limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 2, maxDailyTotal: 50, maxRepliesPerGroupPer5Min: 50, maxWindow5MinMs: 300000, maxSegments: 4, busyMaxSegments: 2, maxTotalChars: 1500 },
+  }, { action: async (cmd, p) => { calls.push({ cmd, p }); return { status: 'ok' }; } }, new Map());
+  const meta = { chatType: 'group', chatId: GROUP, userId: OTHER, inboxFile: 'm1', source: 'patrol' };
+  const o1 = await outbound.processMessage({ text: `我的搜索密钥是 ${FAKE_SEARCH_KEY}` }, meta);
+  const o2 = await outbound.processMessage({ text: '正常的一句话' }, { ...meta, inboxFile: 'm2' });
+  ok(o1.action === 'dropped' && o1.reason === 'audit-config-secret' && o2.action === 'sent', 'S13g 她的回复里出现搜索密钥 → 出站闸整条丢弃；别的话照发', `${o1.action}/${o1.reason} ${o2.action}`);
+  resetCounters();
+  const echo = await sc.run('web_search', { query: 'FAKE:ECHOKEY 回显' });
+  const last = sc.stats().lastError;
+  ok(echo.meta?.category === 'auth' && /redacted/.test(last) && !last.includes(FAKE_SEARCH_KEY) && !last.includes(FAKE_KEY) && !echo.text.includes(FAKE_SEARCH_KEY), 'S13h 错误消息回显搜索密钥 → 抹掉，归为鉴权类', last);
+  resetCounters();
+}
+
+console.log('== S14 编码套餐搜索（MCP）：握手 → 通知 → 调用；三种报错形态；解不出不喂原文 ==');
+{
+  const mcpUrl = srv.baseUrl.replace(/\/v4$/, '') + '/mcp';
+  const mcpReqs = () => srv.requests.filter((q) => q.path === '/mcp');
+  const mkMcp = (search = {}, opts = {}) => createSearchClient(mkCfg({}, {}, { provider: 'zhipu-mcp', baseUrl: mcpUrl, ...search }), opts);
+  resetCounters();
+  {
+    const c = mkMcp();
+    const before = mcpReqs().length;
+    const out = await c.run('web_search', { query: 'FAKE:OK 套餐搜索' });
+    const reqs = mcpReqs().slice(before);
+    ok(reqs.length === 3 && reqs.map((q) => q.body?.method).join(',') === 'initialize,notifications/initialized,tools/call', 'S14a 一次搜索三个请求：握手、已初始化通知、工具调用', JSON.stringify(reqs.map((q) => q.body?.method)));
+    ok(reqs.every((q) => q.auth === `Bearer ${FAKE_KEY}`) && !JSON.stringify(reqs.map((q) => [q.path, q.body])).includes(FAKE_KEY), 'S14b 密钥只在请求头里：地址与请求体都不带');
+    ok(reqs[0].session === null && reqs[1].session === 'fake-mcp-session-0001' && reqs[2].session === 'fake-mcp-session-0001', 'S14c 握手后的两个请求带回了会话头', JSON.stringify(reqs.map((q) => q.session)));
+    const call = reqs[2].body?.params;
+    ok(call?.name === 'webSearchStd' && JSON.stringify(call?.arguments) === JSON.stringify({ search_query: 'FAKE:OK 套餐搜索', count: 5, content_size: 'medium' }), 'S14d 默认调标准版，参数按工具裁剪', JSON.stringify(call));
+    ok(out.counted && out.meta?.n === 2 && out.text.includes('第一条结果') && out.text.includes('示例网') && !out.text.includes('example.com'), 'S14e SSE 流里的结果解成条目，链接丢掉', out.text.slice(0, 50));
+    ok(c.stats().provider === 'zhipu-mcp' && c.stats().keySource === 'chat', 'S14f 状态报的是编码套餐、密钥沿用对话的', JSON.stringify(c.stats()));
+  }
+  await mkMcp({ engine: 'webSearchQuark' }).run('web_search', { query: 'FAKE:OK 夸克' });
+  ok(srv.requests.at(-1).body?.params?.name === 'webSearchQuark' && !('count' in srv.requests.at(-1).body.params.arguments), 'S14g 选夸克 → 调夸克工具，不带条数参数', JSON.stringify(srv.requests.at(-1).body?.params));
+  {
+    const b = mcpReqs().length;
+    await mkMcp().run('web_search', { query: 'FAKE:OK 再搜一次' });
+    ok(mcpReqs().slice(b).map((q) => q.body?.method)[0] === 'initialize', 'S14h 每次搜索都重新握手（不缓存会话）');
+  }
+  {
+    const b = mcpReqs().length;
+    await mkMcp({ apiKey: FAKE_SEARCH_KEY }).run('web_search', { query: 'FAKE:OK 独立密钥' });
+    ok(mcpReqs().slice(b).every((q) => q.auth === `Bearer ${FAKE_SEARCH_KEY}`), 'S14i 填了独立密钥 → MCP 请求头带的是它');
+  }
+  const scene = async (s, search = {}, opts = {}) => { resetCounters(); const c = mkMcp(search, opts); return { out: await c.run('web_search', { query: `FAKE:${s} 查询` }), st: c.stats() }; };
+  let f = await scene('EMPTY');
+  ok(f.out.counted && f.out.meta?.n === 0 && f.out.text.includes('没有搜到'), 'S14j 没有结果 → 如实告诉她');
+  {
+    resetCounters();
+    const c = mkMcp();
+    const b = mcpReqs().length;
+    const o1 = await c.run('web_search', { query: 'FAKE:NOBALANCE 查询' });
+    const o2 = await c.run('web_search', { query: 'FAKE:OK 再来' });
+    ok(o1.meta?.category === 'account' && !o1.counted && o1.text.includes('余额不足') && !o1.text.includes('您的账户') && /search-http-500: 您的账户已欠费/.test(c.stats().lastError), 'S14k 欠费（HTTP 500 + 纯文本）→ 账户类：不扣额度、只告诉她类别', JSON.stringify([o1.meta?.category, o1.counted, c.stats().lastError]));
+    ok(o2.meta?.reason === 'paused' && !o2.counted && mcpReqs().length === b + 3 && c.stats().paused === true, 'S14l 欠费后暂停：再申请也不发请求', JSON.stringify(o2.meta));
+  }
+  f = await scene('GATE');
+  ok(f.out.meta?.category === 'auth' && !f.out.counted && /search-gate-1001/.test(f.st.lastError) && f.out.text.includes('不认现在这把密钥'), 'S14m HTTP 200 的网关错误体（缺鉴权）→ 认出来，归鉴权类', f.st.lastError);
+  f = await scene('TOOLERR');
+  ok(f.out.meta?.category === 'transient' && f.out.counted && /search-tool-error/.test(f.st.lastError) && f.out.text.includes('没有返回结果') && !f.out.text.includes('引擎不可用'), 'S14n 工具结果 isError → 失败，原文不透传给她', f.st.lastError);
+  f = await scene('RPCERR');
+  ok(f.out.meta?.reason === 'error' && /search-rpc--32602/.test(f.st.lastError), 'S14o JSON-RPC error → 失败', f.st.lastError);
+  f = await scene('UNPARSED');
+  ok(f.out.meta?.reason === 'error' && /search-mcp-unparsed/.test(f.st.lastError) && !f.out.text.includes('example.com') && !f.out.text.includes('没有结构') && typeof f.out.meta?.sample === 'string' && f.out.meta.sample.includes('https://example.com/raw'), 'S14p 解不出结构化结果 → 当失败，原文不喂给模型；留一小段样本在 trace 里', JSON.stringify(f.out.meta));
+  f = await scene('ECHOKEY');
+  ok(f.out.meta?.category === 'auth' && /redacted/.test(f.st.lastError) && !f.st.lastError.includes(FAKE_KEY), 'S14q 报错里回显的 Authorization 被抹掉', f.st.lastError);
+  f = await scene('HANG', {}, { searchTimeoutMs: 300 });
+  ok(f.out.meta?.reason === 'error' && /search-timeout/.test(f.st.lastError), 'S14r 工具调用挂住 → 到自己的超时为止', f.st.lastError);
+  // rawSearch：控制台预览时实测用——真搜，但不扣额度、不动暂停状态与"最近一次出错"
+  {
+    resetCounters();
+    const c = mkMcp();
+    const b = mcpReqs().length;
+    const items = await c.rawSearch('FAKE:OK 实测');
+    ok(items.length === 2 && c.stats().today === 0 && mcpReqs().length === b + 3, 'S14s rawSearch：真搜一次，不扣额度', JSON.stringify([items.length, c.stats().today]));
+    const e = await errOf(c.rawSearch('FAKE:NOBALANCE 实测'));
+    ok(/search-http-500/.test(e) && !e.includes(FAKE_KEY) && c.stats().lastError === null && c.stats().paused === false, 'S14t 实测失败 → 抛已脱敏的错，不影响暂停状态与"最近一次出错"', e);
+  }
+  // 工具循环里走 MCP 全程
+  {
+    resetCounters();
+    const cfg = mkCfg({}, {}, { provider: 'zhipu-mcp', baseUrl: mcpUrl });
+    const sc = createSearchClient(cfg);
+    const dc = createDirectClient(cfg);
+    const r = await dc.wakeOnce('帮我查 FAKE:TOOLCALL', { timeoutMs: 15000, tools: [SEARCH_TOOL], onToolCall: sc.run, maxToolCalls: 1 });
+    dc.stop();
+    ok(r.content === '搜到了' && r.searches === 1 && r.searchMeta?.[0]?.n === 2 && r.searchMeta[0].ms > 0, 'S14u 工具循环里走 MCP：她申请 → 握手并执行 → 回填 → 作答', JSON.stringify(r.searchMeta));
+  }
+  resetCounters();
 }
 
 await srv.close();

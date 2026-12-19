@@ -19,7 +19,8 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
 import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
 import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
-import { DIRECT_PROVIDERS, directBaseUrlOf, directProviderOf } from '../fish-adapter/wake/providers.mjs';
+import { DIRECT_PROVIDERS, SEARCH_PROVIDERS, SEARCH_PROVIDER_IDS, directBaseUrlOf, directProviderOf, resolveSearchProvider } from '../fish-adapter/wake/providers.mjs';
+import { createSearchClient } from '../fish-adapter/wake/search.mjs';
 import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
 import { collectLearnMaterial, mergeLearnResult, runLearnDirect, serializeEntriesFile } from './learn-direct.mjs';
@@ -520,9 +521,13 @@ const SCHEMA = {
   'glmDirect.reasoningEffort': { type: 'string', max: 20 }, // 取值按供应商校验（自定义供应商不传档位）
   'glmDirect.apiKey': { type: 'secret' },
   'glmDirect.baseUrl': { type: 'string', max: 300 }, // 规则见 checkDirectBaseUrl：https，或本机回环的 http
-  // 联网搜索（2026-12-19 主人专属）：开关、引擎、额度都可在页面上改；没有密钥字段（用直连的同一把）。引擎的合法取值
-  // 按供应商校验（DeepSeek 没有引擎选项，见 apiPatchConfig）。search.baseUrl 不在表里——一般不用填，走中转才手改 config
+  // 联网搜索（2026-12-19 主人专属；当晚搜索与对话分家）：开关、走哪家、引擎、额度都可在页面上改。provider 没填 = 跟随
+  // 对话供应商，取值与"哪家的搜索用哪家的密钥"见 wake/providers.mjs 的 SEARCH_PROVIDERS。apiKey 是搜索专用的密钥
+  // （回显掩码；空串 = 清空，回落到对话密钥）——没填而搜索与对话不是同一家时，适配器会警告并禁用。引擎的合法取值按
+  // 搜索服务商校验（见 apiPatchConfig）。search.baseUrl 不在表里——一般不用填，走中转才手改 config
   'search.enabled': { type: 'bool' },
+  'search.provider': { type: 'enum', values: SEARCH_PROVIDER_IDS },
+  'search.apiKey': { type: 'secret' },
   'search.engine': { type: 'string', max: 30 },
   'search.maxPerDay': { type: 'int', min: 1, max: 500 },
   'search.maxPerWake': { type: 'int', min: 1, max: 3 },
@@ -601,7 +606,7 @@ function maskValue(path, v) {
 // GET /api/config：脱敏配置 + 白名单元数据 + baseVersion（表单渲染与预览的基线）
 // 打码是按路径硬编码的（不是按字段名扫描）——config 新增任何 token/key/secret 字段都必须同步加进来，
 // 否则密钥明文出现在响应体里（2026-11-29 审计中危⑥的同类问题）
-const SECRET_PATHS = ['onebot.accessToken', 'console.token', 'glmDirect.apiKey'];
+const SECRET_PATHS = ['onebot.accessToken', 'console.token', 'glmDirect.apiKey', 'search.apiKey']; // search.apiKey 2026-12-19 晚随搜索分家加入
 function apiGetConfig() {
   let st;
   try { st = configState(); } catch (e) {
@@ -609,8 +614,9 @@ function apiGetConfig() {
   }
   const masked = JSON.parse(JSON.stringify(st.cfg));
   for (const p of SECRET_PATHS) if (getPath(masked, p)) setPath(masked, p, SECRET_MASK);
-  // 前端从不回显密钥，但它们不该出现在任何响应体里（2026-11-29 审计中危⑥；glmDirect.apiKey 2026-12-12 随直连加入）
-  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA), directProviders: DIRECT_PROVIDERS };
+  // 前端从不回显密钥，但它们不该出现在任何响应体里（2026-11-29 审计中危⑥；glmDirect.apiKey 2026-12-12 随直连加入）。
+  // searchProviders = 搜索供应商档案（函数字段序列化时自动丢掉，只剩数据），搜索卡按它画下拉与引擎行
+  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA), directProviders: DIRECT_PROVIDERS, searchProviders: SEARCH_PROVIDERS };
 }
 
 // PATCH /api/config {patch, baseVersion} → {diff, warnings, applyToken, expiresAt}（30s 一次性）
@@ -639,6 +645,31 @@ async function probeDirect(cfg, timeoutMs = 15_000) {
     return { ok: false, error: describeDirectError(e) };
   }
 }
+// 搜索实测（2026-12-19 晚，搜索与对话分家）：用"应用后"的搜索服务商与密钥真搜一次。走适配器搜索客户端的 rawSearch——
+// 同一种请求、同一套脱敏；只发一个固定查询词，结果丢弃。不走适配器的 run：不扣额度、不进留痕、不动暂停状态。
+// 真的会花一次搜索的钱（不到一分钱），所以只在动了搜索服务商或密钥时才发。本函数永不抛：返回 { ok, … }
+const SEARCH_PROBE_QUERY = '今日新闻';
+function describeSearchError(e) {
+  const m = String(e?.message ?? e);
+  if (/search-timeout/.test(m)) return '连接超时（接口地址不通，或网络有问题）';
+  const st = /search-http-(\d+): ?(.*)$/s.exec(m);
+  if (st) {
+    const hint = { 401: '密钥无效或已失效', 402: '账户余额不足', 403: '密钥没有权限，或账户余额不足', 429: '被限流，或账户欠费', 500: '服务端出错（编码套餐回这个多半是账户欠费）' }[st[1]] ?? '';
+    return `搜索接口返回 ${st[1]}${hint ? `（${hint}）` : ''}${st[2] ? `：${st[2].slice(0, 100)}` : ''}`;
+  }
+  const gate = /search-gate-\S+: ?(.*)$/s.exec(m);
+  if (gate) return `搜索网关拒绝：${gate[1].slice(0, 100)}`;
+  return m.replace(/^search-(?:fail|unavailable): ?/, '').slice(0, 140);
+}
+async function probeSearch(cfg, timeoutMs = 12_000) {
+  const t0 = Date.now();
+  try {
+    const items = await createSearchClient(cfg, { searchTimeoutMs: timeoutMs }).rawSearch(SEARCH_PROBE_QUERY);
+    return { ok: true, n: items.length, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, error: describeSearchError(e) };
+  }
+}
 async function apiPatchConfig(body) {
   const patch = body.patch;
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw httpErr(400, 'E_BAD_PARAM', 'patch 必须是 {字段: 新值} 对象');
@@ -657,13 +688,15 @@ async function apiPatchConfig(body) {
       throw httpErr(400, 'E_BAD_PARAM', `字段 ${path} 的值非法（期望 ${def.type}${def.min != null ? ` ${def.min}~${def.max}` : ''}）`);
     }
     if (validated === 'SKIP') continue; // secret 掩码：跳过不写
-    if (path === 'glmDirect.apiKey') {
-      // 形态先挡一道（真伪交给下面的实测）。不允许用页面清空密钥：清空后切到直连，适配器会拒绝启动。
-      // 各家密钥长相不同（智谱带点、DeepSeek 是 sk- 加十六进制、中转站有短令牌），所以只挡空白与尖括号，不猜形态
-      const bad = validated === '' ? '不能通过页面清空（要清空请手改 config.json）'
-        : /\s/.test(validated) || validated.length > 200 || /[<>]/.test(validated)
+    if (path === 'glmDirect.apiKey' || path === 'search.apiKey') {
+      // 形态先挡一道（真伪交给下面的实测）。各家密钥长相不同（智谱带点、DeepSeek 是 sk- 加十六进制、中转站有短令牌），
+      // 所以只挡空白与尖括号，不猜形态。对话密钥不允许用页面清空：清空后切到直连，适配器会拒绝启动；搜索密钥可以——
+      // 空串的意思是"不设独立密钥"，搜索与对话同一家时回落到对话密钥
+      const label = path === 'glmDirect.apiKey' ? 'glmDirect.apiKey' : 'search.apiKey';
+      const bad = validated === '' && path === 'glmDirect.apiKey' ? '不能通过页面清空（要清空请手改 config.json）'
+        : validated !== '' && (/\s/.test(validated) || validated.length > 200 || /[<>]/.test(validated))
           ? '的格式不对：APIKey 是一长串不含空白的字符（不超过 200 位），可能是没复制完整' : null;
-      if (bad) throw httpErr(400, 'E_BAD_PARAM', `glmDirect.apiKey ${bad}`);
+      if (bad) throw httpErr(400, 'E_BAD_PARAM', `${label} ${bad}`);
     }
     if (def.min != null && def.max != null && (validated < def.min || validated > def.max)) {
       throw httpErr(400, 'E_BAD_PARAM', `字段 ${path} 超出范围 ${def.min}~${def.max}`);
@@ -717,17 +750,35 @@ async function apiPatchConfig(body) {
     if (P.id !== 'zhipu') warnings.push(`写日记也走这家，但日记直连还没在${P.id === 'custom' ? '自定义端点' : P.label}上验证过——换过来后点一次「写今日日记」确认，失败不会自动退回 ZCode`);
   }
   if (after('glmDirect.reasoningEffort') === 'max') warnings.push('直连档位 max：最聪明但最慢最贵，回复可能明显变慢');
-  // —— 联网搜索（2026-12-19 主人专属）——
+  // —— 联网搜索（2026-12-19 主人专属；当晚搜索与对话分家，走哪家、用哪把密钥各自配置）——
   // 取值非法当场拦（适配器启动也会拒，这里把人挡在落盘前）；环境不满足只警告——适配器对这种情况是
-  // "警告并禁用"，不会拒绝启动，所以这里也不该拦
+  // "警告并禁用"，不会拒绝启动，所以这里也不该拦。走哪家、密钥来自哪的判定与适配器是同一个函数（resolveSearchProvider）
+  const SR = resolveSearchProvider(newCfg); // 应用后走哪家
+  const SR0 = resolveSearchProvider(st.cfg); // 现在走哪家
+  const searchOn = after('search.enabled') === true;
+  if (searchOn && SR.bad) throw httpErr(400, 'E_BAD_PARAM', SR.bad);
+  // 引擎：显式提交的非法值 → 拦下（拼错了要告诉人）；不是这一单提交的、却是上一家留下的 → 换成新家的默认值并记进 diff。
+  // 后者不限于这一单动没动搜索字段：换了对话供应商或搜索服务商之后，残留的旧引擎名会让适配器拒绝启动、鱼直接下线
+  //（2026-12-19 晚修）。没有引擎可选的档案（DeepSeek）不校验也不使用这个值，残留无害
+  if (searchOn && SR.SP && applied('search.engine')) {
+    const eng = String(applied('search.engine'));
+    const explicit = diff.some((d) => d.path === 'search.engine');
+    if (explicit && !SR.SP.engines?.length) throw httpErr(400, 'E_BAD_PARAM', `search.engine 取值非法（${SR.SP.label} 没有引擎可选，这一项不用填）`);
+    if (SR.SP.engines?.length && !SR.SP.engines.includes(eng)) {
+      if (explicit) throw httpErr(400, 'E_BAD_PARAM', `search.engine 取值非法（${SR.SP.label} 只认 ${SR.SP.engines.join(' / ')}）`);
+      const from = applied('search.engine'); // 先留旧值再改——顺序反了 diff 里记的就是新值
+      setPath(newCfg, 'search.engine', SR.SP.engineDefault);
+      diff.push({ path: 'search.engine', from, to: SR.SP.engineDefault });
+    }
+  }
   if (diff.some((d) => d.path.startsWith('search.'))) {
-    if (after('search.enabled') === true) {
-      const eng = applied('search.engine');
-      if (P.search && eng && !P.search.engines.includes(String(eng))) throw httpErr(400, 'E_BAD_PARAM', `search.engine 取值非法（${P.label} 只认 ${P.search.engines.join(' / ')}）`);
+    if (searchOn) {
       warnings.push('联网搜索在适配器启动时定死——应用后要点「现在重启适配器」才生效');
       if (after('glmDirect.enabled') !== true) warnings.push('唤醒链路选的是经 ZCode：这条链路给不了搜索工具，重启后搜索不会启用（配置保留，切回直连并重启后生效）');
-      else if (!P.search) warnings.push(`直连供应商「${P.label}」没有搜索接口：重启后搜索不会启用（目前只有智谱与 DeepSeek 有）`);
+      else if (!SR.SP) warnings.push(`搜索跟随对话供应商，但「${P.label}」没有搜索接口：重启后搜索不会启用（在「搜索走哪家」里另选一家）`);
+      else if (SR.keySource === 'none') warnings.push(`搜索走「${SR.SP.label}」，但没填它的密钥：重启后搜索不会启用（在「搜索密钥」里填这家的；搜索与对话是同一家时才可以留空）`);
       else if (!filled(applied('ownerQQ'))) warnings.push('ownerQQ 没填：没有可授权的人，重启后搜索不会启用');
+      if (diff.some((d) => d.path === 'search.provider') && SR.SP && SR.id !== SR0.id) warnings.push(`搜索改走「${SR.SP.label}」：重启适配器后生效。${SR.SP.priceNote}`);
     }
   }
   if (diff.some((d) => d.path === 'glmDirect.model') && after('glmDirect.enabled') === true) {
@@ -756,11 +807,28 @@ async function apiPatchConfig(body) {
   if (after('patrol.model.reasoningLevel') === 'high') warnings.push('reasoningLevel=high 更聪明但更贵更慢（回复可能超过 30 秒）');
   if (after('patrol.silentHours.end') < after('patrol.silentHours.start')) warnings.push('静默时段跨午夜（如 01:00→07:00 反向则不跨，此提示供人工确认）');
   if (after('patrol.mustWindowMs') > 5000) warnings.push('必回短窗 >5 秒：@她的人会明显感觉变慢');
+  // 换了搜索服务商、新旧两家的密钥不是同一家的，而这一单没带搜索密钥：配置里留着的是上一家的——不能让它发往新供应商
+  //（与上面换直连供应商的同款理由）。想改用对话密钥的，页面会连 search.apiKey: '' 一起提交
+  if (diff.some((d) => d.path === 'search.provider') && SR.SP && SR0.SP && !SR.SP.keyFrom.some((k) => SR0.SP.keyFrom.includes(k))
+      && !diff.some((d) => d.path === 'search.apiKey') && filled(applied('search.apiKey'))) {
+    throw httpErr(400, 'E_BAD_PARAM', `换了搜索服务商：上一家保存的搜索密钥不能发给新供应商——请在「搜索密钥」里填「${SR.SP.label}」的密钥一起提交（search.apiKey）`);
+  }
+  // 搜索实测：动了搜索服务商或搜索密钥，就拿应用后的配置真搜一次——填错的密钥、没余额的账户，在落盘之前就拦住，
+  // 不用等重启适配器后她第一次想搜才发现（见 probeSearch）。开关开着而实测不过 → 拒绝应用；开关关着（只是先把
+  // 配置备好）→ 只警告。没密钥可用的不发（适配器那边本来就会禁用）；没动服务商与密钥的不发请求
+  const searchProbe = { attempted: false };
+  if (SR.SP && SR.keySource !== 'none' && diff.some((d) => d.path === 'search.provider' || d.path === 'search.apiKey')) {
+    Object.assign(searchProbe, { attempted: true, provider: SR.id }, await probeSearch(newCfg));
+    if (!searchProbe.ok) {
+      if (searchOn) throw httpErr(400, 'E_PROBE_FAILED', `搜索实测没通过，没有应用：${searchProbe.error}`);
+      warnings.push(`搜索密钥实测没通过（${searchProbe.error}）——现在搜索开关是关的，不影响运行；打开之前请先检查`);
+    }
+  }
   const patchHash = sha1(JSON.stringify(Object.keys(patch).sort().map((k) => [k, patch[k]])));
   const token = randomUUID().replace(/-/g, '');
   applyTokens.set(token, { patchHash, baseVersion: st.baseVersion, newCfgRaw: JSON.stringify(newCfg, null, 2) + '\n', expiresAt: Date.now() + 30_000 });
   for (const [k, v] of applyTokens) if (v.expiresAt < Date.now()) applyTokens.delete(k);
-  return { diff, warnings, applyToken: token, patchHash, expiresAt: Date.now() + 30_000, probe: probe.attempted ? probe : null, provider: P.id };
+  return { diff, warnings, applyToken: token, patchHash, expiresAt: Date.now() + 30_000, probe: probe.attempted ? probe : null, provider: P.id, searchProbe: searchProbe.attempted ? searchProbe : null };
 }
 
 // POST /api/config/models {provider, baseUrl, apiKey} → {provider, models}：列出"这把密钥在这个地址能用的模型"，

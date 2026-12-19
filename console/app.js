@@ -846,26 +846,64 @@ const fieldDefs = (direct) => (direct
   ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...searchDefs()]
   : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO, ...searchDefs()]);
 
-// ── 联网搜索组（第 6 张卡，2026-12-19 主人专属）：开关 / 搜索引擎 / 额度 ──
-// 授权由适配器按发送者号判定（整批都是主人发的那一轮才带工具），页面上只管开关与额度。引擎的可选值和价格说明
-// 跟当前供应商的档案走（/api/config 下发的 search 子档案）：智谱四个引擎，DeepSeek 没有引擎选项，自定义端点没有搜索接口。
-// 开关与引擎都带缺省值：老配置没写 search 段时，页面不该凭空多出一条 diff
+// ── 联网搜索组（第 6 张卡，2026-12-19 主人专属）：开关 / 搜索走哪家 / 搜索密钥 / 搜索引擎 / 额度 ──
+// 授权由适配器按发送者号判定（整批都是主人发的那一轮才带工具），页面上只管开关、走哪家、密钥与额度。
+// 2026-12-19 晚搜索与对话分家：search.provider 选一家（'chat' = 跟随对话供应商，老配置没写就是这个），search.apiKey 是
+// 搜索专用的密钥（留空：与对话同一家就回落到对话密钥）。档案来自 /api/config 下发的 searchProviders（与适配器共用一份）；
+// 跟随时用的是对话供应商档案里的 search 子档案。引擎行与密钥行各在自己的槽位里——换了搜索服务商 / 对话供应商 / 链路就重画
+// 开关、走哪家、引擎都带缺省值：老配置没写 search 段时，页面不该凭空多出一条 diff
 const SEARCH_GROUP = 5;
+const SEARCH_FOLLOW = 'chat'; // search.provider 没填 = 跟随对话供应商（与适配器 wake/providers.mjs 的 SEARCH_FOLLOW 同值）
+const SEARCH_PROVIDER_PATH = 'search.provider';
+const SEARCH_KEY_PATH = 'search.apiKey';
+const SEARCH_ENGINE_PATH = 'search.engine';
+// 页面上当前选的搜索服务商：没显式切过就是配置里的那个（没写 / 空串 = 跟随）；写了清单外的也按跟随画
+function currentSearchProviderId() {
+  const raw = cfgState.viewSearchProvider ?? String(cfgState.original?.search?.provider ?? '');
+  const id = raw || SEARCH_FOLLOW;
+  return id === SEARCH_FOLLOW || cfgState.searchProviders?.[id] ? id : SEARCH_FOLLOW;
+}
+// 当前生效的搜索档案：另选一家时是那家的；跟随时是对话供应商档案里的 search（自定义端点没有 → null）
+function currentSearchProfile() {
+  const id = currentSearchProviderId();
+  if (id !== SEARCH_FOLLOW) return cfgState.searchProviders?.[id] ?? null;
+  return currentProvider().search ?? null;
+}
+// 两家的搜索是不是用同一家的密钥（智谱普通接口与编码套餐通用智谱密钥）
+const sameKeyFamily = (a, b) => Boolean(a?.keyFrom && b?.keyFrom && a.keyFrom.some((k) => b.keyFrom.includes(k)));
+// 索引固定：renderSearchCard 与各 refresh 函数按下标取——[0] 开关 [1] 走哪家 [2] 密钥 [3] 引擎 [4..6] 额度
 function searchDefs() {
   const P = currentProvider();
-  const SP = P.search;
+  const SP = currentSearchProfile();
+  const cur = currentSearchProviderId();
+  const labels = { [SEARCH_FOLLOW]: `跟随对话供应商（${directName(P.id)}${P.search ? '' : '，没有搜索接口'}）` };
+  for (const [id, sp] of Object.entries(cfgState.searchProviders ?? {})) labels[id] = sp.label;
+  const keyRow = cur === SEARCH_FOLLOW
+    ? { path: SEARCH_KEY_PATH, label: '搜索密钥', type: 'static', text: '用对话密钥', title: '跟随对话供应商时，搜索用「直连密钥」那一把', group: SEARCH_GROUP }
+    : { path: SEARCH_KEY_PATH, label: '搜索密钥', type: 'secret', veil: true, group: SEARCH_GROUP,
+        hint: SP?.keyFrom?.includes(currentProviderId()) ? '留空就用对话密钥（这家与对话同一家）；填了就用这把。预览时会用它真搜一次' : '这家与对话不是同一家，必须填它的密钥。预览时会用它真搜一次' };
   const engine = !SP
-    ? { path: 'search.engine', label: '搜索引擎', type: 'static', text: '这家没有搜索接口', title: '目前只有智谱与 DeepSeek 提供独立的搜索接口', group: SEARCH_GROUP }
+    ? { path: SEARCH_ENGINE_PATH, label: '搜索引擎', type: 'static', text: '没有搜索接口', title: `跟随对话供应商，但「${P.label}」没有搜索接口——在上面另选一家`, group: SEARCH_GROUP }
     : SP.engines?.length
-      ? { path: 'search.engine', label: '搜索引擎', type: 'enum', values: SP.engines, group: SEARCH_GROUP, dflt: SP.engineDefault ?? SP.engines[0], hint: SP.priceNote ?? '' }
-      : { path: 'search.engine', label: '搜索引擎', type: 'static', text: `${directName(P.id)} 自研搜索（没有引擎可选）`, title: SP.priceNote ?? '', group: SEARCH_GROUP };
+      ? { path: SEARCH_ENGINE_PATH, label: '搜索引擎', type: 'enum', values: SP.engines, group: SEARCH_GROUP, dflt: SP.engineDefault ?? SP.engines[0], hint: SP.priceNote ?? '',
+          // 编码套餐的引擎是工具名，下拉里带上中文说明
+          labels: SP.kind === 'mcp' ? Object.fromEntries(SP.engines.map((e) => [e, `${SP.tools?.[e]?.label ?? ''}（${e}）`])) : undefined }
+      : { path: SEARCH_ENGINE_PATH, label: '搜索引擎', type: 'static', text: `${SP.label}（没有引擎可选）`, title: SP.priceNote ?? '', group: SEARCH_GROUP };
   return [
     { path: 'search.enabled', label: '联网搜索', type: 'bool', group: SEARCH_GROUP, dflt: false, hint: '只有主人 QQ 触发的轮次才带搜索工具——群友说什么都搜不了' },
+    { path: SEARCH_PROVIDER_PATH, label: '搜索走哪家', type: 'enum', values: [SEARCH_FOLLOW, ...Object.keys(cfgState.searchProviders ?? {})], labels, group: SEARCH_GROUP, dflt: SEARCH_FOLLOW,
+        hint: SP ? `${SP.priceNote ?? ''}${SP.note ? `；${SP.note}` : ''}` : '对话供应商没有搜索接口——在这里另选一家' },
+    keyRow,
     engine,
     { path: 'search.maxPerDay', label: '搜索额度', type: 'int', unit: '次/天', group: SEARCH_GROUP, hint: '不填按 20' },
     { path: 'search.maxPerWake', label: '每轮最多搜', type: 'int', unit: '次', group: SEARCH_GROUP, hint: '一批消息送模型看一眼算一轮；不填按 1' },
     { path: 'search.maxResults', label: '每次取几条', type: 'int', unit: '条', group: SEARCH_GROUP, hint: '只回摘要，不带链接；不填按 5' },
   ];
+}
+// 运行态里"走哪家"的显示名（/stats.patrol.search.provider）
+function searchProviderName(id) {
+  if (!id || id === SEARCH_FOLLOW) return '跟随对话供应商';
+  return cfgState.searchProviders?.[id]?.label ?? id;
 }
 // 卡片顶部的说明：规则一句话 + 适配器此刻的搜索状态（cfgState.patrol.search，离线读不到就只说规则）
 function searchCardNote() {
@@ -873,25 +911,27 @@ function searchCardNote() {
   const rule = '规则：一批消息<b>全部</b>是主人发的，这一轮她才能搜（私聊主人天然满足）；夹着群友的话就不给。搜不搜、搜什么由她判断，查询词发出前过审计，结果只回摘要不带链接。她用的聊天模型要支持函数调用。';
   const s = cfgState.patrol?.search;
   if (!s) return `<div style="${style}">${rule}</div>`;
+  const where = s.provider ? `，走${esc(searchProviderName(s.provider))}${s.keySource === 'search' ? '（独立密钥）' : s.keySource === 'chat' ? '（对话密钥）' : ''}` : '';
   let run;
   if (!s.enabled) run = '<b>未开启</b>';
-  else if (!s.usable) run = `<b style="color:var(--err)">已开启但没生效</b>：${esc(s.reason ?? '原因未知')}（多半是改完没重启适配器）`;
-  else if (s.paused) run = `<b style="color:var(--warn)">已暂停</b> · ${esc(s.pauseReason ?? '')}。充值或开通后重启适配器可立即恢复，不然到期自动再试一次`;
-  else run = `<b style="color:var(--ok)">运行中</b> · 今日已搜 ${s.today ?? 0} 次${s.lastError ? ` · <span style="color:var(--err)">最近一次出错：${esc(s.lastError)}</span>` : ''}`;
+  else if (!s.usable) run = `<b style="color:var(--err)">已开启但没生效</b>${where}：${esc(s.reason ?? '原因未知')}（多半是改完没重启适配器）`;
+  else if (s.paused) run = `<b style="color:var(--warn)">已暂停</b>${where} · ${esc(s.pauseReason ?? '')}。充值或开通后重启适配器可立即恢复，不然到期自动再试一次`;
+  else run = `<b style="color:var(--ok)">运行中</b>${where} · 今日已搜 ${s.today ?? 0} 次${s.lastError ? ` · <span style="color:var(--err)">最近一次出错：${esc(s.lastError)}</span>` : ''}`;
   return `<div style="${style}">${rule}<br>适配器当前：${run}</div>`;
 }
 // 总览页队列侧栏里的搜索状态（开关打开时才占一行）
 function queueSearchText(s) {
+  const where = searchProviderName(s.provider);
   if (!s.usable) return `<span style="color:var(--err)">没生效 · ${esc(s.reason ?? '')}</span>`;
-  if (s.paused) return `<span style="color:var(--warn)">已暂停 · ${esc(String(s.pauseReason ?? '').replace(/^搜索已暂停到 /, '到 '))}</span>`;
-  return `可用 · 今日 ${s.today ?? 0} 次${s.lastError ? ' · <span style="color:var(--err)">最近一次出错</span>' : ''}`;
+  if (s.paused) return `${esc(where)} · <span style="color:var(--warn)">已暂停 · ${esc(String(s.pauseReason ?? '').replace(/^搜索已暂停到 /, '到 '))}</span>`;
+  return `${esc(where)} · 可用 · 今日 ${s.today ?? 0} 次${s.lastError ? ' · <span style="color:var(--err)">最近一次出错</span>' : ''}`;
 }
 // 唤醒记录上的搜索标记：这一轮带没带工具（searchGranted）、真的搜了几次（search）
 const searchBadge = (r) => (r.searchGranted
   ? `<span class="bdg search" title="${r.search ? `这一轮她搜了 ${r.search} 次` : '这一轮她可以搜索（主人触发），她没有用'}">${r.search ? `搜 ${r.search}` : '可搜'}</span>`
   : '');
 
-const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态
+const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null, searchProviders: {}, viewSearchProvider: null, searchKeyClear: false, searchEngineDraft: undefined }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态；searchProviders = 搜索供应商档案（/api/config 下发）；viewSearchProvider = 页面当前选的搜索服务商（null = 配置里的那个）；searchKeyClear = 换了密钥归属不同的一家后，密钥框被清空、要把"清空"一起提交；searchEngineDraft = 换过家之后引擎行显示的值（undefined = 按配置原值）
 // 各链路模式下聊天模型组、自检模型组、日记 ZCode 组的未应用修改（值 = 当时表单里的字符串）：切到另一条链路看一眼再切回来，不改丢。
 // 直连的聊天组按供应商各存一份（'direct:zhipu' / 'direct:deepseek' / 'direct:custom'）——各家的模型名不通用，不能跨家保留
 const modelDraft = { zcode: null, selfcheck: null, diary: null, learn: null };
@@ -1024,7 +1064,8 @@ function fieldInput(def, val, providerId) {
     return `<div class="tpick"><div class="seg">${opt('direct', '直连', keyOk, whyNoKey)}${opt('zcode', '经 ZCode', cliOk, 'config.json 的 patrol.cliPath 没填——经 ZCode 链路需要它')}</div><span class="t-now">适配器当前：${transportText(cfgState.patrol)}</span></div>`;
   }
   if (def.type === 'enum') {
-    return `<select ${name}>${def.values.map((x) => `<option value="${x}" ${x === v ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
+    // labels：选项的显示文案（值仍是原值）——搜索引擎这种值是英文标识的，给人看的是中文说明
+    return `<select ${name}>${def.values.map((x) => `<option value="${esc(x)}" ${x === v ? 'selected' : ''}>${esc(def.labels?.[x] ?? x)}</option>`).join('')}</select>`;
   }
   if (def.type === 'provider') {
     const opts = providerOptions(v);
@@ -1115,7 +1156,8 @@ function renderCard(gi) {
     <div class="cfg-body">${groupRows(gi).map((r) => renderRow(r)).join('')}</div>
   </div>`;
 }
-// 联网搜索卡：顶部说明 + 五行。引擎行单独放在槽位里——页面上换了供应商，引擎的可选值跟着变（switchProvider 重画它）
+// 联网搜索卡：顶部说明 + 开关、走哪家、密钥行、引擎行、三个额度。密钥行与引擎行各在自己的槽位里——换了搜索服务商、
+// 对话供应商或链路，这两行跟着变（refreshSearchRows 重画它们）
 function renderSearchCard() {
   const defs = searchDefs();
   return `<div class="cfg-card" id="cfg-card-search">
@@ -1123,10 +1165,12 @@ function renderSearchCard() {
     <div id="cfg-search-note-slot">${searchCardNote()}</div>
     <div class="cfg-body">
       ${renderRow([defs[0]])}
-      <div id="cfg-search-engine-slot">${renderRow([defs[1]])}</div>
-      ${renderRow([defs[2]])}
-      ${renderRow([defs[3]])}
+      ${renderRow([defs[1]])}
+      <div id="cfg-search-key-slot">${renderRow([defs[2]])}</div>
+      <div id="cfg-search-engine-slot">${renderRow([defs[3]])}</div>
       ${renderRow([defs[4]])}
+      ${renderRow([defs[5]])}
+      ${renderRow([defs[6]])}
     </div>
   </div>`;
 }
@@ -1199,6 +1243,11 @@ async function loadConfig(reload) {
   const d = r.data;
   const pv = d.directProviders;
   cfgState.providers = pv && typeof pv === 'object' && !Array.isArray(pv) ? pv : {};
+  const spv = d.searchProviders;
+  cfgState.searchProviders = spv && typeof spv === 'object' && !Array.isArray(spv) ? spv : {}; // 控制台比前端旧（没下发）时按空处理：下拉只剩"跟随"
+  cfgState.viewSearchProvider = null;
+  cfgState.searchKeyClear = false;
+  cfgState.searchEngineDraft = undefined;
   cfgState.fetched = null;
   cfgState.viewProvider = null;
   cfgState.switchedTo = null;
@@ -1222,10 +1271,46 @@ async function loadConfig(reload) {
   $('#cfg-sub').textContent = `两段式：改表单 → 预览 diff → 30 秒内确认应用（自动备份 10 份）· 基线 ${d.baseVersion.slice(-8)}`;
   if (reload) toast('已重载（未应用的修改已丢弃）');
 }
-// 联网搜索卡的引擎行按页面上当前的供应商重画（换供应商 / 换链路后各家的引擎不同；各家的引擎不通用，这行的修改不保留）
+// 联网搜索卡里随"走哪家"变的两行：密钥行与引擎行。换搜索服务商 / 换对话供应商 / 换链路之后各家的档案不同，重画它们
+function refreshSearchKeyRow() {
+  const slot = $('#cfg-search-key-slot');
+  if (!slot) return;
+  // 框里正在输入的内容先读出来再重画（重画会冲掉）；换了密钥归属不同的一家之后，框是清空的
+  const typed = document.querySelector('[data-path="search.apiKey"]')?.value?.trim();
+  const draft = cfgState.searchKeyClear ? { [SEARCH_KEY_PATH]: '' }
+    : typed && typed !== '****' ? { [SEARCH_KEY_PATH]: typed } : undefined;
+  slot.innerHTML = renderRow([searchDefs()[2]], draft);
+}
 function refreshSearchEngineRow() {
   const slot = $('#cfg-search-engine-slot');
-  if (slot) slot.innerHTML = renderRow([searchDefs()[1]]);
+  if (slot) slot.innerHTML = renderRow([searchDefs()[3]], cfgState.searchEngineDraft !== undefined ? { [SEARCH_ENGINE_PATH]: cfgState.searchEngineDraft } : undefined);
+}
+function refreshSearchRows() {
+  // 跟随对话供应商时档案随对话变：引擎换成新档案的默认（各家的引擎不通用，这行的修改不保留）
+  if (currentSearchProviderId() === SEARCH_FOLLOW) cfgState.searchEngineDraft = currentSearchProfile()?.engineDefault ?? '';
+  refreshSearchKeyRow();
+  refreshSearchEngineRow();
+}
+// 换搜索服务商（页面上，还没落盘）：引擎换成这家的默认。两家的搜索不共用一种密钥时（比如智谱 → DeepSeek），已存的
+// 搜索密钥是上一家的——框清空重画，并把"清空"一起提交（新家与对话同一家就回落到对话密钥；不同家则要填这家的，不填服务端会拦）
+function switchSearchProvider(id) {
+  if (id === currentSearchProviderId()) return;
+  const from = currentSearchProfile();
+  cfgState.viewSearchProvider = id;
+  cfgState.searchEngineDraft = currentSearchProfile()?.engineDefault ?? '';
+  if (from && !sameKeyFamily(from, currentSearchProfile())) cfgState.searchKeyClear = true;
+  refreshSearchKeyRow();
+  refreshSearchEngineRow();
+  collectPatch();
+}
+// 搜索密钥行右侧的状态字：打了字就说"将用新填的密钥"；换家后框被清空时说清楚提交的是"清空"
+function refreshSearchKeyStat() {
+  const el = document.querySelector('.frow[data-row="search.apiKey"] .kstat');
+  if (!el) return;
+  const typed = document.querySelector('[data-path="search.apiKey"]')?.value?.trim();
+  el.textContent = typed && typed !== '****' ? '将用新填的密钥'
+    : cfgState.searchKeyClear ? '将清空已存的搜索密钥（留空 = 回落到对话密钥）'
+      : cfgState.original?.search?.apiKey ? '已保存：保持 **** 即不改' : '未填';
 }
 
 // 切换唤醒链路（页面上，还没应用）：按链路走的行各自换到另一套——直连这边（供应商 / 地址、聊天 · 学习 · 日记）
@@ -1251,7 +1336,7 @@ function switchTransport(direct) {
   $('#cfg-learn-slot').innerHTML = direct ? '' : renderRow(LEARN_TRIO, modelDraft.learn);
   $('#cfg-diary-slot').innerHTML = direct ? '' : renderRow(DIARY_TRIO, modelDraft.diary);
   $('#cfg-selfcheck-slot').innerHTML = direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck);
-  refreshSearchEngineRow();
+  refreshSearchRows(); // 搜索卡跟着链路走：经 ZCode 时搜索用不了，但档案与引擎行仍按所选的那家画
   collectPatch();
 }
 
@@ -1271,7 +1356,7 @@ function switchProvider(id) {
   };
   $('#cfg-provider-slot').innerHTML = providerRows();
   $('#cfg-direct-chat-slot').innerHTML = renderRow(chatTrioDirect(), modelDraft[`direct:${id}`]);
-  refreshSearchEngineRow(); // 搜索引擎跟着供应商走（智谱有四个引擎可选，别家没有）
+  refreshSearchRows(); // 搜索卡跟着对话供应商走：跟随时档案与引擎随它变；另选一家时"是不是同一家"（密钥能不能留空）也随它变
   refreshKeyStat();
   // 换了供应商而密钥框里没有新填的：已保存的是上一家的密钥，「直连」重新变灰，直到填了这家的密钥
   refreshTransportRow();
@@ -1311,7 +1396,8 @@ function collectPatch() {
   const patch = {};
   let dirty = 0;
   const rowDirty = new Map(); // 一行里可能有几个字段（模型 + 档位）：任一个改了，整行就算改了
-  for (const f of cfgState.defs) {
+  // 搜索组的字段表按页面上当前选的搜索服务商现算（密钥行在"跟随"与"另选一家"之间是两种控件）
+  for (const f of [...cfgState.defs.filter((x) => x.group !== SEARCH_GROUP), ...searchDefs()]) {
     const el = f.type === 'transport'
       ? document.querySelector(`input[name="${CSS.escape(f.path)}"]:checked`)
       : document.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
@@ -1325,15 +1411,21 @@ function collectPatch() {
       if (el.value.trim() === '') continue; // 空输入不进 patch——未显式配置的字段保持用默认值（Number('')=0 会误判）
       v = Number(el.value);
     }
-    else if (f.type === 'secret' && f.veil) { // 密钥框留空 = 不改（服务端也不允许用页面清空密钥）
-      if (el.value.trim() === '') continue;
-      v = el.value.trim();
+    else if (f.type === 'secret' && f.veil) {
+      if (el.value.trim() === '') {
+        // 对话密钥留空 = 不改（服务端也不允许用页面清空密钥）。搜索密钥有一种例外：换了密钥归属不同的一家之后框被
+        // 清空，这时空值的意思是"清空已存的密钥"（回落到对话密钥），要提交；配置里本来就没存的没什么可清
+        if (!(f.path === SEARCH_KEY_PATH && cfgState.searchKeyClear && cfgState.original?.search?.apiKey)) continue;
+        v = '';
+      } else v = el.value.trim();
     }
     else v = el.value;
     const old = getPath(cfgState.original, f.path);
     // 原值缺省：列表类是 []，唤醒链路开关是 false，供应商是智谱（老配置没写 provider），其余是 ''
     const dflt = f.dflt !== undefined ? f.dflt : f.type === 'qq-list' || f.type === 'str-list' ? [] : f.type === 'transport' ? false : '';
-    const changed = JSON.stringify(old ?? dflt) !== JSON.stringify(v);
+    // search.provider 没写或空串都是"跟随对话供应商"，与 'chat' 等价——按等价比较，别凭空多出一条 diff
+    const oldCmp = f.path === SEARCH_PROVIDER_PATH ? (old || SEARCH_FOLLOW) : (old ?? dflt);
+    const changed = JSON.stringify(oldCmp) !== JSON.stringify(v);
     // 从输入元素向上找所属行（trio 聚合行没有独立 data-row，closest 通用）
     const row = el.closest('.frow');
     if (row) rowDirty.set(row, (rowDirty.get(row) ?? false) || changed);
@@ -1375,8 +1467,10 @@ function renderDiffModal(d) {
   const diarySub = patchWillDirect(cfgState.pending.patch)
     ? '<span class="sub">——测的是群聊唤醒这一路；写日记用同一组配置，点「写今日日记」时才真跑一遍</span>' : '';
   const probeLine = d.probe?.ok ? `<div class="w ok">✓ 直连实测通过：${esc(d.probe.model ?? '')}${d.probe.ms != null ? `，${d.probe.ms}ms` : ''}${diarySub}</div>` : '';
+  // 搜索实测：动了搜索服务商或搜索密钥时服务端真搜了一次。没通过的到不了这里——开关开着时服务端拒绝预览，关着时写进了 warnings
+  const searchProbeLine = d.searchProbe?.ok ? `<div class="w ok">✓ 搜索实测通过：${esc(searchProviderName(d.searchProbe.provider))}，搜到 ${d.searchProbe.n} 条${d.searchProbe.ms != null ? `，${d.searchProbe.ms}ms` : ''}<span class="sub">——用的是应用后的搜索服务商与密钥，这一次真实搜索花了不到一分钱</span></div>` : '';
   const warnLines = (d.warnings || []).map((w) => `<div class="w">⚠ ${esc(w)}</div>`).join('');
-  $('#cfg-warnings').innerHTML = probeLine || warnLines ? `<div class="warn-list">${probeLine}${warnLines}</div>` : '';
+  $('#cfg-warnings').innerHTML = probeLine || searchProbeLine || warnLines ? `<div class="warn-list">${probeLine}${searchProbeLine}${warnLines}</div>` : '';
   $('#cfg-modal').classList.remove('hidden');
   const t0 = Date.now();
   const tick = setInterval(() => {
@@ -1411,7 +1505,10 @@ async function applyConfig() {
     const route = willDirect ? `直连${directName(prov)}` : '经 ZCode';
     // 动了直连这一段：适配器要重启才换，但日记不用——日记任务每次运行时现读配置（server.mjs 的日记直连分支）
     const directTouched = switching !== undefined || Object.keys(patch).some((k) => k.startsWith('glmDirect.'));
-    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——适配器的配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching !== undefined || patch['glmDirect.provider'] !== undefined ? `<br>唤醒链路将在重启后是「${route}」。` : ''}${rekeyed ? '<br>直连密钥已更新。' : ''}${willDirect && directTouched ? '<br>写日记不用等重启：下次点「写今日日记」就按新配置走。' : ''}
+    // 动了搜索走哪家或搜索密钥：同样是重启后才换；搜索卡里显示的是配置里的值，适配器实际在跑的那家要等重启
+    const searchTouched = patch[SEARCH_PROVIDER_PATH] !== undefined || patch[SEARCH_KEY_PATH] !== undefined;
+    const searchNow = patch[SEARCH_PROVIDER_PATH] ?? cfgState.original?.search?.provider ?? SEARCH_FOLLOW;
+    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——适配器的配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching !== undefined || patch['glmDirect.provider'] !== undefined ? `<br>唤醒链路将在重启后是「${route}」。` : ''}${rekeyed ? '<br>直连密钥已更新。' : ''}${willDirect && directTouched ? '<br>写日记不用等重启：下次点「写今日日记」就按新配置走。' : ''}${searchTouched ? `<br>联网搜索将在重启后走${esc(searchProviderName(searchNow))}。` : ''}
       <button class="btn sm" id="cfg-restart" style="margin-left:10px">现在重启适配器</button>`;
     document.querySelector('#cfg-restart').addEventListener('click', () => doRestart());
     await loadConfig();
@@ -1443,6 +1540,11 @@ $('#cfg-forms').addEventListener('input', (e) => {
     const label = e.target.parentElement.querySelector('span');
     if (label) label.textContent = e.target.checked ? '开' : '关';
   }
+  // 搜索密钥框：换家后被清空的框里又打了字 → 提交的就是新填的这把，不再是"清空"
+  if (e.target?.dataset?.path === SEARCH_KEY_PATH) {
+    if (cfgState.searchKeyClear && e.target.value.trim()) cfgState.searchKeyClear = false;
+    refreshSearchKeyStat();
+  }
   collectPatch();
   if (e.target?.dataset?.path === KEY_DEF.path) { refreshTransportRow(); refreshKeyStat(); }
   // 接口地址记一份在页面上：之后重画供应商那一段（切供应商、切链路再切回）时不弹回配置里的值
@@ -1455,6 +1557,7 @@ $('#cfg-forms').addEventListener('change', (e) => {
   const changed = e.target.dataset?.path;
   if (changed === TRANSPORT_DEF.path) { switchTransport(e.target.value === 'direct'); return; } // 切换唤醒链路：聊天组、自检组换成另一套字段
   if (changed === PROVIDER_DEF.path) { switchProvider(e.target.value); return; } // 换直连供应商：地址换成它的默认，聊天组按它的档案重画
+  if (changed === SEARCH_PROVIDER_PATH) { switchSearchProvider(e.target.value); return; } // 换搜索服务商：引擎换成这家的默认，密钥行按"是不是同一种密钥"处理
   if (changed === 'glmDirect.model') { refreshEffortOptions(); collectPatch(); return; } // 换了直连的模型：档位下拉跟着换
   // 任意供应商下拉变化 → 联动刷新以它为 provPath 的模型下拉（G9 起三组模型各自独立联动）
   for (const f of cfgState.defs) {
@@ -1490,7 +1593,8 @@ async function openModeModal() {
   // 点了「上线」才报 "执行失败：Failed to fetch"；现在先探活，探不到就直说该怎么办，按钮也置灰
   const checks = [];
   let cfg = null;
-  try { cfg = (await api('/api/config')).data.config; } catch { /* 配置读不了 */ }
+  let searchProviders = {};
+  try { const r = await api('/api/config'); cfg = r.data.config; searchProviders = r.data.searchProviders ?? {}; } catch { /* 配置读不了 */ }
   let consoleUp = true;
   if (!cfg) { try { await api('/api/health'); } catch { consoleUp = false; } }
   if (consoleUp && target === 'online') {
@@ -1498,8 +1602,16 @@ async function openModeModal() {
     checks.push([Boolean(cfg?.allow?.private?.length), `私聊白名单非空（${cfg?.allow?.private?.length ?? 0} 人）`]);
     checks.push([Boolean(cfg?.patrol?.model?.modelId), `模型已配置（${cfg?.patrol?.model?.modelId ?? '未配'}）`]);
     checks.push([cfg?.patrol?.cliPath !== undefined, 'ZCode CLI 路径已配置（上线脚本自动拉起 NapCat/watchdog/适配器）']);
-    // 联网搜索开着时提一句：它靠 ownerQQ 认人，没填主人号开了也不生效
-    if (cfg?.search?.enabled === true) checks.push([Boolean(cfg?.ownerQQ), `联网搜索已开启${cfg?.ownerQQ ? '（只有主人的轮次能搜）' : '——但 ownerQQ 没填，搜索不会生效'}`]);
+    // 联网搜索开着时提一句：它靠 ownerQQ 认人，没填主人号开了也不生效；搜索与对话不是同一家时还得有搜索密钥
+    if (cfg?.search?.enabled === true) {
+      const sp = String(cfg.search?.provider ?? '') || SEARCH_FOLLOW;
+      const chatProv = String(cfg.glmDirect?.provider ?? 'zhipu');
+      const nameOf = (id) => (id === SEARCH_FOLLOW ? '跟随对话供应商' : searchProviders[id]?.label ?? id);
+      const keyFrom = sp === SEARCH_FOLLOW ? (cfgState.providers[chatProv]?.search ? [chatProv] : []) : (searchProviders[sp]?.keyFrom ?? []);
+      const keyOk = cfg.search?.apiKey === '****' || keyFrom.includes(chatProv);
+      const why = !cfg?.ownerQQ ? 'ownerQQ 没填' : !keyOk ? '搜索密钥没填' : '';
+      checks.push([Boolean(cfg?.ownerQQ) && keyOk, `联网搜索已开启（走${nameOf(sp)}）${why ? `——但${why}，搜索不会生效` : '，只有主人的轮次能搜'}`]);
+    }
   } else if (consoleUp && online) {
     try {
       const s = (await api('/api/health')).data.adapter;

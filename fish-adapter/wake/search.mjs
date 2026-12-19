@@ -10,12 +10,13 @@
 //   额度   每日 + 每轮上限（state/search-counters.json，原子写；文件损坏按已满额处理，与 wake-counters 同款）
 //   残余风险（如实）：查询词是她写的，拦得住有形态的东西（号码、密钥、路径），拦不住"把群里某人的昵称加事件写进
 //          查询词"——靠 prompt 层约束 + trace 留痕供事后核对，做不到零
-// 供应商接口形态见 wake/providers.mjs 的 search 子档案（智谱 / DeepSeek 各一份，同一个客户端）。
+// 供应商接口形态见 wake/providers.mjs 的 SEARCH_PROVIDERS（搜索走哪家、用哪把密钥由 search.provider / search.apiKey 决定，
+// 与对话供应商各自配置；判定在 resolveSearchProvider，适配器启动段与控制台共用）。
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { auditAlert, log, ROOT_DIR } from '../lib/util.mjs';
 import { BLOCK_RULES, PRIVATE_IP_RE, collectSecretValues } from '../lib/outbound.mjs';
-import { directProviderOf } from './providers.mjs';
+import { resolveSearchProvider } from './providers.mjs';
 
 // 模型能看到的全部：一个函数、一个参数。description 里把"什么该搜、查询词怎么写"说清楚
 export const SEARCH_TOOL_NAME = 'web_search';
@@ -53,6 +54,8 @@ const STATE_FILE = join(ROOT_DIR, 'state', 'search-counters.json');
 
 // 搜索失败的原因类别（2026-12-19 第一次真用就撞上：智谱回 429"余额不足或无可用资源包"——对话能跑是因为
 // 走的是资源包，搜索是单独计费的）。账户类与鉴权类会持续到主人去充值 / 开通为止，其余按瞬时抖动处理
+// 鉴权失败不一定带 401 / 403：智谱编码套餐的 MCP 网关缺鉴权时回的是 HTTP 200 加一段错误体，文案是"…无法进行身份验证"——
+// 所以词表里也收了鉴权类的字样
 export function classifyFailure(msg) {
   const s = String(msg ?? '');
   if (/search-http-40[13]\b/.test(s)) return 'auth';
@@ -60,7 +63,7 @@ export function classifyFailure(msg) {
   // 智谱：余额不足或无可用资源包也回 429；不带这些词的 429 多半是并发超限，瞬时的
   if (/search-http-429\b/.test(s)) return /余额|资源包|充值|欠费|insufficient|balance|quota|arrear/i.test(s) ? 'account' : 'transient';
   if (/余额|资源包|充值|欠费|insufficient balance/i.test(s)) return 'account';
-  if (/search-http-40[13]|invalid[\s_-]?(?:api[\s_-]?)?key|unauthori[sz]ed|无权限|没有权限|未开通/i.test(s)) return 'auth';
+  if (/search-http-40[13]|invalid[\s_-]?(?:api[\s_-]?)?key|unauthori[sz]ed|无权限|没有权限|未开通|鉴权|认证|身份验证|authorization/i.test(s)) return 'auth';
   return 'transient';
 }
 // 失败时喂回模型的文字：只说类别，不透传供应商的原始消息（那里面可能有任意文本）。
@@ -199,23 +202,55 @@ function saveCounters(c) {
   }
 }
 
-// 搜索客户端：run 是交给 direct.mjs 的工具执行器（模型每申请一次调一次），stats 给 /stats 用。
+// SSE 流（或直接是 JSON 的响应体）里找与这次调用对应的那条 JSON-RPC 响应：按 id。逐行取 data: 行；一条都没对上时
+// 把整个响应体当一条再试一次
+function rpcOf(text, id) {
+  let found = null;
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    try {
+      const j = JSON.parse(line.slice(5).trim());
+      if (j && j.id === id) found = j;
+    } catch { /* 不是 JSON 的数据行，跳过 */ }
+  }
+  if (found) return found;
+  try { const j = JSON.parse(String(text ?? '')); return j && j.id === id ? j : null; } catch { return null; }
+}
+
+// 搜索客户端：run 是交给 direct.mjs 的工具执行器（模型每申请一次调一次），stats 给 /stats 用，rawSearch 给控制台预览时实测用。
+// 搜索走哪家、用哪把密钥由 resolveSearchProvider 判定（config.search.provider / search.apiKey）。
 // opts.url / opts.fetchImpl / opts.searchTimeoutMs 给测试注入（指向假端点、缩短等待）；生产走档案里的官方地址与全局 fetch
 export function createSearchClient(cfg, opts = {}) {
-  const SP = directProviderOf(cfg).search;
+  const R = resolveSearchProvider(cfg);
+  if (R.bad) throw new Error(`search-unavailable: ${R.bad}`);
+  const SP = R.SP;
   if (!SP) throw new Error('search-unavailable: 这家供应商没有搜索接口');
+  if (R.keySource === 'none') throw new Error('search-unavailable: 搜索与对话不是同一家，又没填 config.search.apiKey');
   const { limits } = searchLimits(cfg); // 取值已在启动时校验（adapter.mjs 拒绝启动越界的配置）
-  const apiKey = String(cfg.glmDirect?.apiKey ?? '');
+  // 密钥：填了 search.apiKey 就用它；没填且这家搜索与对话是同一家，回落到对话密钥（判定在 resolveSearchProvider）
+  const chatKey = String(cfg.glmDirect?.apiKey ?? '');
+  const apiKey = R.keySource === 'search' ? String(cfg.search.apiKey).trim() : chatKey;
   // 地址：配置里写了 search.baseUrl 就用它（走中转 / 测试指向假端点——规则校验在 adapter.mjs 启动段），否则用档案里的官方地址
   const url = String(opts.url ?? cfg.search?.baseUrl ?? SP.url).trim();
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.searchTimeoutMs ?? SEARCH_TIMEOUT_MS;
+  // 引擎：没有引擎可选的档案（DeepSeek）不使用这个值——残留的旧值无害，启动段也只对有清单的档案校验
   const engine = String(cfg.search?.engine ?? SP.engineDefault ?? '');
-  // 对外错误消息：截断 + 抹掉 key（与 direct.mjs 同款纪律）
+  // 对外错误消息：截断 + 抹掉密钥（与 direct.mjs 同款纪律）。搜索密钥与对话密钥可能是两把，配置里其它密钥值一并抹——
+  // 长的先替，免得短的替换完把长的切坏
+  const secrets = [...new Set([chatKey, apiKey].filter(Boolean).concat(collectSecretValues(cfg)))].sort((a, b) => b.length - a.length);
   const redact = (s) => {
     let t = String(s ?? '');
-    if (apiKey && t.includes(apiKey)) t = t.split(apiKey).join('<redacted>');
+    for (const sec of secrets) if (t.includes(sec)) t = t.split(sec).join('<redacted>');
     return t.slice(0, 160);
+  };
+  // 网关层的错（智谱编码套餐的 MCP 网关）：HTTP 200 也会回，只能看响应体——{ code, msg, success: false }
+  const gateError = (text) => {
+    try {
+      const j = JSON.parse(String(text ?? ''));
+      if (j && typeof j === 'object' && j.success === false) return `search-gate-${j.code ?? 'unknown'}: ${redact(j.msg ?? j.message ?? '').slice(0, 120)}`;
+    } catch { /* 不是网关错误体 */ }
+    return null;
   };
 
   let counters = loadCounters(limits.maxPerDay);
@@ -230,39 +265,87 @@ export function createSearchClient(cfg, opts = {}) {
     return { ok: false, reason: `搜索已暂停到 ${new Date(blockedUntil).toTimeString().slice(0, 5)}：${BLOCK_WHY[lastKind] ?? '搜索接口拒绝了请求'}`, blockedUntil };
   }
 
-  async function callApi(query, parentSignal) {
+  // —— 两种协议共用的外壳：一个超时 + 跟随父信号，错误统一成 search-* 形态（脱敏、截断）。两种结局都不重试 ——
+  async function withGuard(fn, parentSignal) {
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     const onAbort = () => ac.abort();
     if (parentSignal?.aborted) ac.abort();
     else parentSignal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const res = await fetchImpl(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify(SP.buildBody({ query, count: limits.maxResults, engine })),
-        signal: ac.signal,
-      });
-      if (!res.ok) {
-        const rawText = await res.text().catch(() => '');
-        let msg = rawText;
-        try { msg = JSON.parse(rawText)?.error?.message ?? rawText; } catch { /* 非 JSON 错误体，原样截断 */ }
-        throw new Error(`search-http-${res.status}: ${redact(msg).slice(0, 120)}`);
-      }
-      const j = await res.json();
-      // 错误码一起带上（智谱 1701 并发超限 / 1702 无可用引擎 / 1703 无有效数据）——排障时要能分辨是哪一种
-      if (j?.error) throw new Error(`search-api-error: ${redact([j.error.code, j.error.message].filter(Boolean).join(' ') || 'unknown')}`);
-      return clipResults(SP.parse(j), limits);
+      return await fn(ac.signal);
     } catch (e) {
-      // 父信号先动 = 整轮唤醒超时或正在停机；否则是搜索自己超时 / 网络错。两种都不重试
+      // 父信号先动 = 整轮唤醒超时或正在停机；否则是搜索自己超时 / 网络错
       if (parentSignal?.aborted) throw new Error('search-aborted');
       if (ac.signal.aborted) throw new Error('search-timeout');
-      throw new Error(`search-fail: ${redact(e?.message ?? e)}`);
+      const err = new Error(`search-fail: ${redact(e?.message ?? e)}`);
+      if (typeof e?.sample === 'string') err.sample = redact(e.sample).slice(0, 200); // 解析不了的原始返回：只进 trace 供事后核对
+      throw err;
     } finally {
       clearTimeout(timer);
       parentSignal?.removeEventListener('abort', onAbort);
     }
   }
+
+  // kind 'rest'：一次 POST 拿 JSON（智谱普通接口、DeepSeek）
+  async function callRest(query, signal) {
+    const res = await fetchImpl(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(SP.buildBody({ query, count: limits.maxResults, engine })),
+      signal,
+    });
+    if (!res.ok) {
+      const rawText = await res.text().catch(() => '');
+      let msg = rawText;
+      try { msg = JSON.parse(rawText)?.error?.message ?? rawText; } catch { /* 非 JSON 错误体，原样截断 */ }
+      throw new Error(`search-http-${res.status}: ${redact(msg).slice(0, 120)}`);
+    }
+    const j = await res.json();
+    // 错误码一起带上（智谱 1701 并发超限 / 1702 无可用引擎 / 1703 无有效数据）——排障时要能分辨是哪一种
+    if (j?.error) throw new Error(`search-api-error: ${redact([j.error.code, j.error.message].filter(Boolean).join(' ') || 'unknown')}`);
+    return clipResults(SP.parse(j), limits);
+  }
+
+  // kind 'mcp'（智谱编码套餐）：一次搜索 = 握手 → 已初始化通知 → 工具调用，三个 POST 共用上面的超时。每次都重新握手、
+  // 不缓存会话——搜索频率低（每天几十次），握手实测约 0.1 秒，省掉一套会话过期的处理。响应是 SSE 流，data: 行里是
+  // JSON-RPC 消息。密钥只放请求头，不进地址
+  async function callMcp(query, signal) {
+    let session = null;
+    const post = async (payload) => {
+      const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${apiKey}` };
+      if (session) headers['Mcp-Session-Id'] = session;
+      const res = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(payload), signal });
+      const sid = res.headers?.get?.('mcp-session-id');
+      if (sid) session = sid;
+      return { status: res.status, text: await res.text() };
+    };
+    // 一步的结果：拿到与这次调用对应的响应就返回 result，否则翻成 search-* 错误。这个网关的报错形态反常，三种都要认：
+    // 非 2xx（欠费是 HTTP 500 + 纯文本）／JSON-RPC error／HTTP 200 的网关错误体（缺鉴权）
+    const step = (r, id, what) => {
+      if (r.status >= 400) throw new Error(`search-http-${r.status}: ${redact(r.text).slice(0, 120)}`);
+      const msg = rpcOf(r.text, id);
+      if (msg?.error) throw new Error(`search-rpc-${msg.error.code ?? 'unknown'}: ${redact(msg.error.message ?? msg.error.data ?? '').slice(0, 120)}`);
+      if (!msg?.result) throw new Error(gateError(r.text) ?? `search-mcp-bad-${what}: ${redact(r.text).slice(0, 120)}`);
+      return msg.result;
+    };
+    step(await post({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'fish-adapter', version: '1' } } }), 1, 'initialize');
+    await post({ jsonrpc: '2.0', method: 'notifications/initialized' }); // 通知没有回执，读完响应体就行
+    const result = step(await post({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: engine, arguments: SP.buildArgs({ query, count: limits.maxResults, engine }) } }), 2, 'toolcall');
+    const texts = (Array.isArray(result.content) ? result.content : []).filter((c) => c?.type === 'text' && typeof c.text === 'string').map((c) => c.text);
+    if (result.isError === true) throw new Error(`search-tool-error: ${redact(texts.join(' ')).slice(0, 120)}`);
+    // 成功的返回解不出结构化结果：当失败处理，原文不喂给模型——不然里面的链接就绕过了"模型看不到地址"。
+    // 原文留一小段进 trace（meta.sample），供事后照着修解析器
+    const lists = texts.map((t) => SP.parseText(t));
+    if (!texts.length || lists.some((l) => !l)) {
+      const e = new Error('search-mcp-unparsed: 搜索接口返回的内容解不出结构化结果，没有喂给模型');
+      e.sample = texts.join('\n').slice(0, 200);
+      throw e;
+    }
+    return clipResults(lists.flat(), limits);
+  }
+
+  const callApi = (query, parentSignal) => withGuard((signal) => (SP.kind === 'mcp' ? callMcp(query, signal) : callRest(query, signal)), parentSignal);
 
   // 模型申请一次搜索 → 这里执行。永不抛：所有结局都变成给模型看的一段文字（counted = 是否真的发出了一次搜索请求）
   // meta 进 wake-trace（本机留痕，供事后核对查了什么）；adapter.log 与 audit.log 里只有规则名、条数、耗时
@@ -318,9 +401,11 @@ export function createSearchClient(cfg, opts = {}) {
         counted = false;
       }
       log('search', `WARN 搜索失败（${kind}）：${msg}${kind !== 'transient' ? `——暂停搜索 ${Math.round(BLOCK_MS / 60000)} 分钟，期间按普通轮次处理` : '——这一轮她拿不到搜索结果'}`);
-      return { text: FAIL_TEXT[kind], counted, meta: { query: a.query, reason: 'error', category: kind, error: msg, ms: Date.now() - t0 } };
+      return { text: FAIL_TEXT[kind], counted, meta: { query: a.query, reason: 'error', category: kind, error: msg, ms: Date.now() - t0, ...(e?.sample ? { sample: e.sample } : {}) } };
     }
   }
 
-  return { limits, run, available, stats: () => ({ today: todayUsed(), lastError, lastKind, paused: paused(), blockedUntil }) };
+  // rawSearch：给控制台预览时的"搜索实测"用——拿应用后的配置真搜一次，返回条目或抛错。不走 run：不扣额度、不进留痕、
+  // 不动暂停状态。stats 里的 provider / keySource 只说"走哪家、密钥来自独立配置还是对话"，不带值
+  return { limits, run, available, rawSearch: callApi, stats: () => ({ provider: R.id, keySource: R.keySource, today: todayUsed(), lastError, lastKind, paused: paused(), blockedUntil }) };
 }

@@ -11,6 +11,8 @@
 //   · 换预置供应商时地址自动落成它档案里的默认；按所选供应商的档案校验档位；「拉取模型列表」接口不回保密钥
 // 阶段 H（2026-12-19）锁联网搜索配置：开关 / 引擎 / 额度进白名单、接口地址不进；引擎按供应商校验；环境不满足只警告；
 // 改搜索字段不触发直连实测；唤醒记录与统计透传搜索字段
+// 阶段 I（2026-12-19 晚）锁搜索与对话分家：search.provider / search.apiKey 进白名单、密钥打码、换家保护（上一家的密钥
+// 不能发给新供应商）、引擎收尾（修一个现存缺陷）、动了搜索服务商或密钥时落盘前真搜一次
 // 做法：临时包根里放假 config，起一份真的 server.mjs（只听 127.0.0.1:3201），直连地址指向测试进程里起的
 // 假端点（wake/fake-glm-server.mjs）——全程不出本机、不碰真密钥；供应商档案副本里预置的默认地址也换成假端点，
 // 否则"切到 DeepSeek 不带地址"这一步会打到真实供应商。3201 被占用（生产控制台在跑）时起不了隔离实例，
@@ -75,10 +77,13 @@ if (!(await portFree())) {
   const KEY2 = 'second-fake-key-ABCDEFGHIJKLMNOPQRSTUVWXYZ1'; // 阶段 D / E 换密钥用
   const WRONG = 'wrong-key-0000000000000000000000'; // 阶段 D 填错的密钥
   const DS_KEY = 'sk-fake-deepseek-0123456789abcdef0123456789'; // 阶段 E 的 DeepSeek 密钥（假值，长得像而已）
+  const SEARCH_KEY = 'fake-search-key-ABCDEFGHIJKLMNOPQRSTUVWXYZ'; // 阶段 I：搜索专用的密钥（假值）
+  const SEARCH_KEY2 = 'another-search-key-ABCDEFGHIJKLMNOPQRSTUVWXYZ';
   // 三个假端点：智谱风格的用量字段；DeepSeek 风格（用量字段名不同、模型名单不同）；"拒绝陌生参数"的严格端点
-  //（自定义档案必须只发 model / stream / messages）。密钥各自只认各自的——拿错家的密钥发过去就是 401
-  const fake = await startFakeGlm({ acceptKeys: [FAKE_KEY, KEY2], models: ['GLM-5.3-Flash', 'GLM-5.3'] });
-  const fakeDS = await startFakeGlm({ acceptKeys: [DS_KEY], models: ['deepseek-flash', 'deepseek-v4-pro'], usageStyle: 'deepseek' });
+  //（自定义档案必须只发 model / stream / messages）。密钥各自只认各自的——拿错家的密钥发过去就是 401。
+  // 前两个同时充当搜索端点：搜索密钥 SEARCH_KEY / SEARCH_KEY2 也认，阶段 I 的搜索实测才打得通
+  const fake = await startFakeGlm({ acceptKeys: [FAKE_KEY, KEY2, SEARCH_KEY], models: ['GLM-5.3-Flash', 'GLM-5.3'] });
+  const fakeDS = await startFakeGlm({ acceptKeys: [DS_KEY, SEARCH_KEY, SEARCH_KEY2], models: ['deepseek-flash', 'deepseek-v4-pro'], usageStyle: 'deepseek' });
   const fakeStrict = await startFakeGlm({ acceptKeys: [FAKE_KEY], rejectFields: ['thinking', 'reasoning_effort', 'stream_options'] });
   const baseCfg = (over = {}) => ({
     botName: '测试鱼',
@@ -130,22 +135,28 @@ if (!(await portFree())) {
     copyModules(join(HERE, '..', 'fish-adapter', 'lib'), join(root, 'fish-adapter', 'lib'));
     copyModules(join(HERE, '..', 'fish-adapter', 'wake'), join(root, 'fish-adapter', 'wake'));
     // 供应商档案副本：预置的默认地址换成测试进程里的假端点。"切到 DeepSeek 不带地址"时服务端会把地址落成
-    // 档案默认——不换的话这一步会拿着密钥打到真实供应商。替换是否生效由 CM16b 把关（没换掉就不往下跑）
+    // 档案默认——不换的话这一步会拿着密钥打到真实供应商。替换是否生效由 CM16b 把关（没换掉就不往下跑）。
+    // 搜索档案里的三个官方地址同理（2026-12-19 晚）：阶段 I 的搜索实测不带地址，走的就是档案默认
+    const zhipuOrigin = fake.baseUrl.replace(/\/v4$/, '');
+    const dsOrigin = fakeDS.baseUrl.replace(/\/v4$/, '');
     const provSrc = readFileSync(join(HERE, '..', 'fish-adapter', 'wake', 'providers.mjs'), 'utf8')
       .split("'https://open.bigmodel.cn/api/paas/v4'").join(JSON.stringify(fake.baseUrl))
-      .split("'https://api.deepseek.com'").join(JSON.stringify(fakeDS.baseUrl));
+      .split("'https://api.deepseek.com'").join(JSON.stringify(fakeDS.baseUrl))
+      .split("'https://open.bigmodel.cn/api/paas/v4/web_search'").join(JSON.stringify(zhipuOrigin + '/web_search'))
+      .split("'https://api.deepseek.com/v1/tools/search'").join(JSON.stringify(dsOrigin + '/tools/search'))
+      .split("'https://open.bigmodel.cn/api/mcp-broker/proxy/web-search/mcp'").join(JSON.stringify(zhipuOrigin + '/mcp'));
     writeFileSync(join(root, 'fish-adapter', 'wake', 'providers.mjs'), provSrc, 'utf8');
 
     // ── 阶段 A：密钥与 cliPath 都齐，直连已启用 ──
-    const data = await boot(baseCfg());
+    const data = await boot(baseCfg({ search: { apiKey: SEARCH_KEY } })); // 带一把搜索密钥：它和另外三把一样必须被打码
     const res = await fetch(`${BASE}/api/config`).catch(() => null);
     const raw = (await res?.text().catch(() => '')) ?? '';
     ok(res?.status === 200 && !!data?.config, 'CM2 隔离实例启动，/api/config 返回 200 与配置', `status=${res?.status} ${errText.slice(0, 200)}`);
     if (data?.config) {
       const c = data.config;
-      ok(['onebot.accessToken', 'console.token', 'glmDirect.apiKey'].every((p) => (data.maskedPaths ?? []).includes(p)), 'CM3 maskedPaths 列出三个密钥路径（含直连的 glmDirect.apiKey）', JSON.stringify(data.maskedPaths));
-      ok(c.onebot?.accessToken === MASK && c.console?.token === MASK && c.glmDirect?.apiKey === MASK, 'CM4 三个密钥字段在响应里都是掩码', JSON.stringify({ a: c.onebot?.accessToken, b: c.console?.token, g: c.glmDirect?.apiKey }));
-      ok(!raw.includes(S.access) && !raw.includes(S.console) && !raw.includes(FAKE_KEY), 'CM5 响应全文不含任何一个密钥的值');
+      ok(['onebot.accessToken', 'console.token', 'glmDirect.apiKey', 'search.apiKey'].every((p) => (data.maskedPaths ?? []).includes(p)), 'CM3 maskedPaths 列出四个密钥路径（含直连的 glmDirect.apiKey、搜索的 search.apiKey）', JSON.stringify(data.maskedPaths));
+      ok(c.onebot?.accessToken === MASK && c.console?.token === MASK && c.glmDirect?.apiKey === MASK && c.search?.apiKey === MASK, 'CM4 四个密钥字段在响应里都是掩码', JSON.stringify({ a: c.onebot?.accessToken, b: c.console?.token, g: c.glmDirect?.apiKey, s: c.search?.apiKey }));
+      ok(!raw.includes(S.access) && !raw.includes(S.console) && !raw.includes(FAKE_KEY) && !raw.includes(SEARCH_KEY), 'CM5 响应全文不含任何一个密钥的值');
       ok(c.botName === '测试鱼' && c.glmDirect?.enabled === true && c.glmDirect?.model === 'GLM-5.3-Flash' && c.glmDirect?.baseUrl === fake.baseUrl, 'CM6 非密钥字段原样返回（直连开关、模型、地址）', JSON.stringify(c.glmDirect));
       ok(leakedSecrets(c).length === 0, 'CM7 通用规则：响应里没有未打码的 token/key/secret 值', `泄露字段：${leakedSecrets(c).join(', ') || '无'}`);
 
@@ -229,11 +240,15 @@ if (!(await portFree())) {
     const dD = await boot(baseCfg());
     const PV = dD?.directProviders ?? {};
     ok(['zhipu', 'deepseek', 'custom'].every((id) => PV[id]?.id === id && Array.isArray(PV[id]?.models)) && PV.zhipu?.models?.some((m) => m.id === 'GLM-5.3-Flash' && Array.isArray(m.efforts) && m.efforts.includes('low')), 'CM16 /api/config 下发供应商档案（智谱 / DeepSeek / 自定义，各带模型清单与档位）', JSON.stringify(Object.keys(PV)));
-    // 档案副本里的预置默认地址必须已被换成假端点——否则后面"切到 DeepSeek 不带地址"会打到真实供应商
+    // 档案副本里的预置默认地址必须已被换成假端点——否则后面"切到 DeepSeek 不带地址"会打到真实供应商。
+    // 搜索档案里的地址同理（阶段 I 的搜索实测不带地址，走档案默认）
     if (!(String(PV.deepseek?.baseUrl ?? '').startsWith('http://127.0.0.1:') && String(PV.zhipu?.baseUrl ?? '').startsWith('http://127.0.0.1:'))) {
       throw new Error(`CM16b 档案里的默认地址没有被替换成假端点，停止：zhipu=${PV.zhipu?.baseUrl} deepseek=${PV.deepseek?.baseUrl}`);
     }
-    console.log('  ✓ CM16b 档案副本里的预置默认地址已换成假端点（后面的用例不会出本机）');
+    if (!(String(PV.zhipu?.search?.url ?? '').startsWith(zhipuOrigin) && String(PV.deepseek?.search?.url ?? '').startsWith(dsOrigin))) {
+      throw new Error(`CM16b 搜索档案里的地址没有被替换成假端点，停止：zhipu=${PV.zhipu?.search?.url} deepseek=${PV.deepseek?.search?.url}`);
+    }
+    console.log('  ✓ CM16b 档案副本里的预置默认地址（对话与搜索的）已换成假端点（后面的用例不会出本机）');
     // 不触直连字段的预览不发请求
     let n0 = sent();
     let r = await call('/config', 'PATCH', { patch: { botName: '测试鱼二号' }, baseVersion: dD.baseVersion });
@@ -361,7 +376,7 @@ if (!(await portFree())) {
       const PVH = dH?.directProviders ?? {};
       ok(Array.isArray(PVH.zhipu?.search?.engines) && PVH.zhipu.search.engines.includes('search_std') && PVH.zhipu.search.engineDefault === 'search_std'
         && Array.isArray(PVH.deepseek?.search?.engines) && PVH.deepseek.search.engines.length === 0 && PVH.custom?.search === undefined, 'CM60 /api/config 下发搜索子档案：智谱带引擎清单，DeepSeek 没有引擎选项，自定义端点没有搜索接口', JSON.stringify({ z: PVH.zhipu?.search?.engines, d: PVH.deepseek?.search?.engines, c: PVH.custom?.search }));
-      ok(['search.enabled', 'search.engine', 'search.maxPerDay', 'search.maxPerWake', 'search.maxResults'].every((k) => (dH?.schemaKeys ?? []).includes(k)) && !(dH?.schemaKeys ?? []).includes('search.baseUrl'), 'CM61 白名单：搜索的开关 / 引擎 / 额度可改，接口地址不在表里', JSON.stringify((dH?.schemaKeys ?? []).filter((k) => k.startsWith('search.'))));
+      ok(['search.enabled', 'search.engine', 'search.maxPerDay', 'search.maxPerWake', 'search.maxResults', 'search.provider', 'search.apiKey'].every((k) => (dH?.schemaKeys ?? []).includes(k)) && !(dH?.schemaKeys ?? []).includes('search.baseUrl'), 'CM61 白名单：搜索的开关 / 走哪家 / 密钥 / 引擎 / 额度可改，接口地址不在表里', JSON.stringify((dH?.schemaKeys ?? []).filter((k) => k.startsWith('search.'))));
       // 唤醒记录与统计透传搜索字段
       const rowsH = (await (await fetch(`${BASE}/api/wakes?date=${today()}`)).json())?.data?.wake?.rows ?? [];
       ok(rowsH.length === 3 && rowsH.filter((x) => x.searchGranted === true).length === 2 && rowsH.some((x) => x.searchGranted === false && x.search === 0) && rowsH.some((x) => x.search === 1) && rowsH.every((x) => typeof x.chat?.display === 'string'), 'CM62 唤醒列表透传搜索字段：授予 / 搜了几次；没授予的行是 false 与 0', JSON.stringify(rowsH.map((x) => [x.result, x.searchGranted, x.search])));
@@ -405,6 +420,84 @@ if (!(await portFree())) {
       ok(r4.status === 400 && r4.json.code === 'E_BAD_PARAM' && String(r4.json.message).includes('search.engine'), 'CM73 DeepSeek 没有引擎选项：配了智谱的引擎名 → 400，点名 search.engine', brief(r4));
       r4 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d4.baseVersion });
       ok(r4.status === 200 && noBlockWarn(r4.json.data?.warnings ?? []) && fakeReqs() === n4, 'CM73 DeepSeek 下只打开开关 → 200，没有"不会启用"的警告，不发实测', brief(r4));
+      await stop();
+    }
+
+    // ── 阶段 I：搜索与对话分家（2026-12-19 晚）——走哪家、用哪把密钥各自配置 ──
+    // search.provider / search.apiKey 进白名单；密钥回显掩码、掩码 = 不改、空串 = 清空；换到密钥归属不同的一家却没带
+    // 新密钥 → 400（上一家的密钥不能发给新供应商）；换了家把残留的旧引擎名换成新家的默认值（修一个现存缺陷）；
+    // 动了搜索服务商或密钥时落盘前真搜一次——开关开着而实测不过就拒绝，关着只警告。搜索地址都不填，走档案副本里
+    // 已换成假端点的默认地址（CM16b 把关）──
+    {
+      const restSearchReqs = () => fake.requests.filter((q) => /\/(?:web_search|tools\/search)$/.test(q.path));
+      const dsSearchReqs = () => fakeDS.requests.filter((q) => q.path.endsWith('/tools/search'));
+      const mcpReqs = () => fake.requests.filter((q) => q.path.endsWith('/mcp'));
+      const chatReqsI = () => fake.requests.filter((q) => q.path.endsWith('/chat/completions'));
+      // 对话智谱、搜索 DeepSeek、已存一把搜索密钥
+      const dI = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: true, provider: 'deepseek', apiKey: SEARCH_KEY } }));
+      const SPI = dI?.searchProviders ?? {};
+      ok(['zhipu', 'zhipu-mcp', 'deepseek'].every((id) => SPI[id]?.id === id) && SPI.zhipu?.kind === 'rest' && SPI['zhipu-mcp']?.kind === 'mcp'
+        && SPI['zhipu-mcp']?.engines?.length === 6 && SPI['zhipu-mcp']?.engineDefault === 'webSearchStd' && SPI.deepseek?.engines?.length === 0
+        && JSON.stringify(SPI.zhipu?.keyFrom) === '["zhipu"]' && JSON.stringify(SPI.deepseek?.keyFrom) === '["deepseek"]', 'CM74 /api/config 下发搜索供应商档案：三家、协议类型、引擎清单、密钥归属', JSON.stringify(Object.fromEntries(Object.entries(SPI).map(([k, v]) => [k, [v.kind, v.engines?.length, v.keyFrom]]))));
+      ok(!/buildBody|buildArgs|parseText|"parse"/.test(JSON.stringify(SPI)) && ['search.provider', 'search.apiKey'].every((k) => (dI?.schemaKeys ?? []).includes(k)), 'CM75 档案里不带函数；白名单多了 search.provider 与 search.apiKey', JSON.stringify((dI?.schemaKeys ?? []).filter((k) => k.startsWith('search.'))));
+      ok(dI?.config?.search?.apiKey === MASK && dI?.config?.search?.provider === 'deepseek' && (dI?.maskedPaths ?? []).includes('search.apiKey'), 'CM76 已存的搜索密钥在响应里是掩码；服务商原样返回', JSON.stringify(dI?.config?.search));
+      const nI = fakeReqs();
+      const chatBefore = chatReqsI().length; // 前面的阶段做过直连实测，这里只能比"没有新增"
+      let rI = await call('/config', 'PATCH', { patch: { 'search.apiKey': SEARCH_KEY2 }, baseVersion: dI.baseVersion });
+      ok(rI.status === 200 && rI.json.data?.searchProbe?.ok === true && rI.json.data?.searchProbe?.provider === 'deepseek'
+        && dsSearchReqs().length === 1 && dsSearchReqs()[0]?.auth === `Bearer ${SEARCH_KEY2}` && dsSearchReqs()[0]?.body?.query === '今日新闻' && dsSearchReqs()[0]?.body?.need_content === false, 'CM77 换搜索密钥：预览时真搜一次——请求发往 DeepSeek 形态的端点，带的是新密钥', brief(rI));
+      ok((rI.json.data?.diff ?? []).some((x) => x.path === 'search.apiKey' && x.from === MASK && x.to === MASK) && !leak(JSON.stringify(rI.json), SEARCH_KEY) && !leak(JSON.stringify(rI.json), SEARCH_KEY2)
+        && rI.json.data?.probe === null && chatReqsI().length === chatBefore, 'CM78 diff 里搜索密钥前后都是掩码，响应全文不含新旧密钥；不触发直连实测（对话请求没有新增）', JSON.stringify(rI.json.data?.diff));
+      rI = await call('/config', 'PATCH', { patch: { 'search.apiKey': MASK, 'search.maxPerDay': 30 }, baseVersion: dI.baseVersion });
+      ok(rI.status === 200 && !(rI.json.data?.diff ?? []).some((x) => x.path === 'search.apiKey') && (rI.json.data?.diff ?? []).some((x) => x.path === 'search.maxPerDay') && rI.json.data?.searchProbe === null && fakeReqs() === nI + 1, 'CM79 提交掩码 = 不改密钥；只改额度不发搜索实测', brief(rI));
+      rI = await call('/config', 'PATCH', { patch: { 'search.apiKey': 'has space in it' }, baseVersion: dI.baseVersion });
+      ok(rI.status === 400 && rI.json.code === 'E_BAD_PARAM' && String(rI.json.message).includes('search.apiKey') && !leak(JSON.stringify(rI.json), 'has space'), 'CM80 搜索密钥格式不对 → 400，点名 search.apiKey，不回显提交值', brief(rI));
+      rI = await call('/config', 'PATCH', { patch: { 'search.apiKey': '' }, baseVersion: dI.baseVersion });
+      ok(rI.status === 200 && (rI.json.data?.diff ?? []).some((x) => x.path === 'search.apiKey' && x.from === MASK && x.to === '')
+        && (rI.json.data?.warnings ?? []).some((w) => String(w).includes('没填它的密钥')) && rI.json.data?.searchProbe === null && fakeReqs() === nI + 1, 'CM81 清空搜索密钥：合法（对话智谱、搜索 DeepSeek → 没有可用密钥）→ 放行，但警告重启后不会启用；没有密钥就不发实测', brief(rI));
+      rI = await call('/config', 'PATCH', { patch: { 'search.provider': 'nope' }, baseVersion: dI.baseVersion });
+      ok(rI.status === 400 && rI.json.code === 'E_BAD_PARAM', 'CM82 search.provider 写了清单外的值 → 400', brief(rI));
+      rI = await call('/config', 'PATCH', { patch: { 'search.provider': 'zhipu' }, baseVersion: dI.baseVersion });
+      ok(rI.status === 400 && rI.json.code === 'E_BAD_PARAM' && String(rI.json.message).includes('上一家') && fakeReqs() === nI + 1, 'CM83 换到密钥归属不同的搜索服务商却没带新密钥 → 400，没有把已存的密钥发给新供应商', brief(rI));
+      const restBefore = restSearchReqs().length;
+      rI = await call('/config', 'PATCH', { patch: { 'search.provider': 'zhipu', 'search.apiKey': '' }, baseVersion: dI.baseVersion });
+      ok(rI.status === 200 && rI.json.data?.searchProbe?.ok === true && rI.json.data?.searchProbe?.provider === 'zhipu' && restSearchReqs().length === restBefore + 1
+        && restSearchReqs().at(-1)?.path === '/web_search' && restSearchReqs().at(-1)?.auth === `Bearer ${FAKE_KEY}` && noBlockWarn(rI.json.data?.warnings ?? []), 'CM84 连密钥一起清空 → 放行：回落到对话密钥，实测发往智谱形态的端点、带的是对话密钥', brief(rI));
+      await stop();
+      // 智谱普通接口 → 编码套餐：同一种密钥，换家不带密钥也放行；实测走 MCP 的握手、通知、调用三步
+      const dJ = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: true, provider: 'zhipu', apiKey: SEARCH_KEY } }));
+      const nJ = fakeReqs();
+      const rJ = await call('/config', 'PATCH', { patch: { 'search.provider': 'zhipu-mcp' }, baseVersion: dJ.baseVersion });
+      ok(rJ.status === 200 && rJ.json.data?.searchProbe?.ok === true && mcpReqs().length === 3 && mcpReqs().every((q) => q.auth === `Bearer ${SEARCH_KEY}`)
+        && !(rJ.json.data?.diff ?? []).some((x) => x.path === 'search.apiKey') && noBlockWarn(rJ.json.data?.warnings ?? []) && fakeReqs() === nJ + 3, 'CM85 智谱普通接口 → 编码套餐：同一种密钥，不带密钥也放行；实测走 MCP 三步', brief(rJ));
+      await stop();
+      // 实测没通过：编码套餐网关回"账户已欠费"（HTTP 500 + 纯文本）。开关开着 → 拒绝应用、不落盘；开关关着 → 只警告
+      const fakeNoBal = await startFakeGlm({ acceptKeys: [SEARCH_KEY, SEARCH_KEY2], searchScene: 'NOBALANCE' });
+      const noBalUrl = fakeNoBal.baseUrl.replace(/\/v4$/, '') + '/mcp';
+      const dK = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: true, provider: 'zhipu-mcp', apiKey: SEARCH_KEY, baseUrl: noBalUrl } }));
+      const rK = await call('/config', 'PATCH', { patch: { 'search.apiKey': SEARCH_KEY2 }, baseVersion: dK.baseVersion });
+      ok(rK.status === 400 && rK.json.code === 'E_PROBE_FAILED' && String(rK.json.message).includes('搜索实测没通过') && /500/.test(String(rK.json.message)) && !leak(JSON.stringify(rK.json), SEARCH_KEY2), 'CM86 搜索实测没通过且开关开着 → 拒绝应用，原因翻成人话，不带密钥', brief(rK));
+      ok(JSON.parse(readFileSync(CFG_FILE, 'utf8')).search?.apiKey === SEARCH_KEY, 'CM87 被拒绝的那一单没有落盘：文件里的搜索密钥还是原来那把');
+      await stop();
+      const dL = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: false, provider: 'zhipu-mcp', apiKey: SEARCH_KEY, baseUrl: noBalUrl } }));
+      const rL = await call('/config', 'PATCH', { patch: { 'search.apiKey': SEARCH_KEY2 }, baseVersion: dL.baseVersion });
+      ok(rL.status === 200 && (rL.json.data?.warnings ?? []).some((w) => String(w).includes('实测没通过') && String(w).includes('开关是关的')), 'CM88 同样没通过，但搜索开关是关的 → 放行，只警告', brief(rL));
+      await stop();
+      await fakeNoBal.close().catch(() => {});
+      // 引擎收尾（修一个现存缺陷）：配置里残留着智谱的引擎名（显式存过的 search_pro），换到编码套餐 → 自动换成编码套餐的
+      // 默认值并记进 diff，应用后文件里就是新值
+      const dM = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: true, engine: 'search_pro' } }));
+      const rM = await call('/config', 'PATCH', { patch: { 'search.provider': 'zhipu-mcp' }, baseVersion: dM.baseVersion });
+      ok(rM.status === 200 && (rM.json.data?.diff ?? []).some((x) => x.path === 'search.engine' && x.from === 'search_pro' && x.to === 'webSearchStd'), 'CM89 换到编码套餐：残留的智谱引擎名自动换成编码套餐的默认值，记进 diff', JSON.stringify(rM.json.data?.diff));
+      const aM = await call('/config/apply', 'POST', { applyToken: rM.json.data?.applyToken, patchHash: rM.json.data?.patchHash });
+      const diskM = JSON.parse(readFileSync(CFG_FILE, 'utf8'));
+      ok(aM.status === 200 && diskM.search?.provider === 'zhipu-mcp' && diskM.search?.engine === 'webSearchStd', 'CM90 应用后：文件里的服务商与引擎都是编码套餐的', JSON.stringify(diskM.search));
+      await stop();
+      // 同一个缺陷的另一头：对话供应商从智谱换成 DeepSeek（搜索跟随），残留的智谱引擎名以前不拦也不收尾，重启后适配器
+      // 会拒绝启动。现在 DeepSeek 没有引擎可选，残留值不使用——放行，也不产生搜索字段的无谓改动
+      const dN = await boot(baseCfg({ ownerQQ: '10001', search: { enabled: true, engine: 'search_pro' } }));
+      const rN = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'deepseek', 'glmDirect.apiKey': DS_KEY, 'glmDirect.model': 'deepseek-flash' }, baseVersion: dN.baseVersion });
+      ok(rN.status === 200 && rN.json.data?.probe?.ok === true && !(rN.json.data?.diff ?? []).some((x) => x.path.startsWith('search.')) && rN.json.data?.searchProbe === null && noBlockWarn(rN.json.data?.warnings ?? []), 'CM91 对话从智谱换成 DeepSeek（搜索跟随、残留智谱引擎名）→ 放行：残留值不使用，不产生搜索字段的无谓改动', brief(rN));
       await stop();
     }
   } finally {

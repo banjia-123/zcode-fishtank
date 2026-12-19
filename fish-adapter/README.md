@@ -55,7 +55,7 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 | `lib/peer.mjs` / `lib/sticky.mjs` | 攒批窗口（D9 排序/满 30 立即 flush）+ 便签注入 |
 | `lib/imgpool.mjs` | 按需复核图片池（图话题轮附带几分钟前的旧图） |
 | `wake/direct.mjs` | 直连客户端（所选供应商的 OpenAI 兼容接口，流式；缺省不带 tools，只有主人专属搜索授予的轮次带一个 `web_search`；与下一行同契约） |
-| `wake/providers.mjs` | 直连供应商档案（地址 / 思考参数 / 档位 / 模型清单 / 搜索子档案），适配器与控制台共用一份 |
+| `wake/providers.mjs` | 直连供应商档案（地址 / 思考参数 / 档位 / 模型清单）与搜索供应商档案 `SEARCH_PROVIDERS`（三家、两种协议、密钥归属），适配器与控制台共用一份 |
 | `wake/search.mjs` | 主人专属联网搜索：授权判定（按发送者号）/ 查询词审计 / 额度 / 调搜索接口 / 结果裁剪（见「联网搜索」节） |
 | `lib/rule-echo.mjs` | 设定回声拦截：回复里原样出现人格设定的要求句 → 打回重写（包在出站调用外面，出站模块不动） |
 | `wake/app-server.mjs` | ZCode app-server 客户端（DENY_ALL 零工具黑名单，崩溃退避重启；回退链路） |
@@ -222,41 +222,72 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
   按普通轮次处理（不带搜索规则与工具，省掉白走的两段请求）；到期再试一次，仍被拒就再暂停。喂回她的文字只说类别
   （"余额不足，要充值或开通"），不透传供应商的原始消息——她能直接转述给主人，而不是含糊的"网抽风了"。
   充值 / 开通后重启适配器立即恢复。状态在 `/stats.patrol.search` 的 `paused` 与 `pauseReason`
-- **代价**：搜了的那轮多一次模型请求（输入 token 约翻倍），慢几秒；不搜的轮次零额外成本。搜索本身智谱 0.01 元/次
-  （基础版）、DeepSeek 0.005 元/次，用对话的同一把密钥，不新增密钥
+- **代价**：搜了的那轮多一次模型请求（输入 token 约翻倍），慢几秒；不搜的轮次零额外成本。搜索本身按所选的那一家
+  计费（见下「搜索走哪家」），密钥可以是独立的一把，也可以沿用对话的
 - **留痕**：`wake.jsonl` 行带 `searchGranted`（这一轮的请求带了工具）与 `search`（真的搜了几次）；查了什么只进
   `wake-trace.jsonl`（`searchMeta`），控制台工作日志展开可看。`/stats.patrol.search` =
-  `{ enabled, usable, reason, today, lastError }`
+  `{ enabled, usable, reason, provider, keySource, today, lastError, lastKind, paused, blockedUntil, pauseReason }`
 
-**供应商**（`wake/providers.mjs` 的 `search` 子档案）：智谱 `POST /api/paas/v4/web_search`、DeepSeek `POST /v1/tools/search`，
-地址写死官方域名、不跟 `glmDirect.baseUrl` 走（那个可能是中转站，搜索请求与密钥不必发往它；走中转时搜索会 401，只是
-搜不了）。不用对话里内置的联网工具（智谱的 `web_search` 工具 / DeepSeek 的 `deepseek_web_search`）：那些由服务端执行，
-查了什么、搜了几次这边看不到。自定义端点没有搜索接口。
+**搜索走哪家**（2026-12-19 晚，搜索与对话分家；`wake/providers.mjs` 的 `SEARCH_PROVIDERS`）：`search.provider` 选一家，
+`search.apiKey` 是搜索专用的密钥——两家各自配置，互不牵连（起因：智谱的搜索要账户另有余额，对话走的资源包不覆盖）。
+地址都写死官方域名、不跟 `glmDirect.baseUrl` 走（那个可能是中转站，搜索请求与密钥不必发往它）。不用对话里内置的
+联网工具（智谱的 `web_search` 工具 / DeepSeek 的 `deepseek_web_search`）：那些由服务端执行，查了什么、搜了几次这边看不到。
 
-**配置**（`config.search`，改了要重启适配器；控制台配置页第六张卡「联网搜索」可改开关 / 引擎 / 额度）：
+| `search.provider` | 协议 | 引擎（`search.engine`，默认第一个） | 密钥 | 价格（以官网为准） |
+|---|---|---|---|---|
+| 不填 = 跟随对话供应商 | 同下 | 对话智谱 → 智谱普通接口；对话 DeepSeek → DeepSeek 搜索；自定义端点没有搜索接口 | 对话密钥 | — |
+| `zhipu` | REST | `search_std`（0.01 元/次）/ `search_pro`（0.03）/ `search_pro_sogou` / `search_pro_quark` | 智谱 | 按次计费，要账户余额或搜索资源包 |
+| `zhipu-mcp` | MCP | `webSearchStd` / `webSearchPro` / `webSearchBaidu` / `webSearchSogou` / `webSearchQuark` / `webSearchGlobal` | 智谱 | 编码套餐自带，每次扣 1.2 积分 |
+| `deepseek` | REST | 没有引擎选项 | DeepSeek | 每千次成功请求 5 元 |
+
+**密钥规则**（`resolveSearchProvider`，适配器启动段与控制台保存前是同一个判定）：填了 `search.apiKey` 就用它；没填而这家的
+搜索与对话是同一家（`zhipu` / `zhipu-mcp` 配智谱对话，`deepseek` 配 DeepSeek 对话），回落到对话密钥；没填又不同家 →
+搜索不启用。新密钥不另设机制，走现成的两道闸：控制台回显打码（`SECRET_PATHS`）；`collectSecretValues` 按键名收集，
+查询词里出现它 → 审计拦下，她的回复里出现它 → 出站闸整条丢弃（`test-search` S13 锁着）。日志只说"走哪家、密钥是独立
+配的还是沿用对话的"，不带值。换家的保护在控制台：换成密钥归属不同的一家（比如智谱 → DeepSeek）却没带新密钥 → 拒绝保存，
+不让上一家的密钥发往新供应商。
+
+**编码套餐的 MCP**（`kind: 'mcp'`）：一次搜索 = `initialize` → `notifications/initialized` → `tools/call` 三个 POST，
+共用一个 10 秒超时；每次都重新握手、不缓存会话（握手实测约 0.1 秒，搜索频率低，省掉一套会话过期的处理）。密钥只放
+`Authorization` 头，不进地址。六个工具 = 六个引擎，参数各不相同，按工具裁剪：搜狗的条数只认 10 的倍数 → 固定要 10 条；
+夸克没有条数参数；摘要长度只给认它的工具传。这个网关的报错形态反常，三种都要认：欠费回 **HTTP 500 + 纯文本**、缺鉴权回
+**HTTP 200 + 错误体**、以及通常的 JSON-RPC error / 工具结果 `isError`。结果文本解不出结构化内容时**判为失败、不把原文
+喂给模型**（不然里面的链接就绕过了"她看不到地址"），原文留 200 字进 trace 的 `searchMeta[].sample` 供事后照着修解析器。
+
+**未实测、只能上线后确认的**（如实）：编码套餐成功返回的结果格式——2026-12-19 接入时该账户欠费，没看到过一次成功
+返回，`parseText` 按二手资料写并做了宽容（JSON 数组，或带 `results` 的对象）；该网关的其它错误形态（只见过缺鉴权与欠费
+两种）；DeepSeek 搜索没有用真实密钥调过，以官方文档为准。智谱的两条搜索通道互不相通：普通接口要账户余额或搜索资源包，
+编码套餐的额度只管 MCP 这一条（官方 Coding Plan 概览页）。
+
+**配置**（`config.search`，改了要重启适配器；控制台配置页第六张卡「联网搜索」可改开关 / 走哪家 / 密钥 / 引擎 / 额度）：
 
 | 字段 | 缺省 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 总开关 |
-| `engine` | `search_std` | 智谱的引擎：`search_std`（0.01 元/次）/ `search_pro`（0.03）/ `search_pro_sogou` / `search_pro_quark`（以官网为准）；DeepSeek 没有引擎选项 |
+| `provider` | 不填 = 跟随对话供应商 | `zhipu` / `zhipu-mcp` / `deepseek`，见上表；写了不认识的值 → 拒绝启动 |
+| `apiKey` | 不填 | 搜索专用的密钥（密钥字段：控制台回显掩码；空串 = 清空）。规则见上「密钥规则」 |
+| `engine` | 各家的默认 | 按所选的一家校验；没有引擎选项的档案（DeepSeek）不校验、不使用，残留的旧值无害 |
 | `maxPerDay` | `20` | 每日搜索上限（1~500） |
 | `maxPerWake` | `1` | 每轮上限（1~3） |
 | `maxResults` | `5` | 每次取几条（1~10） |
 | `maxSnippetChars` | `400` | 每条摘要最多多少字（100~1000） |
-| `baseUrl` | 不填 | 一般不用填，走中转才改。必须 https（本机地址可以 http），适配器启动时校验；不在控制台白名单里 |
+| `baseUrl` | 不填 | 一般不用填，走中转才改，对两种协议同样适用。必须 https（本机地址可以 http），适配器启动时校验；不在控制台白名单里 |
 
-**启动判定**：`search.enabled=true` 但环境不满足（非直连链路 / 所选供应商没有搜索接口 / 没填 `ownerQQ`）→ **警告并禁用**，
-不拒绝启动（搜索是增量能力，禁用即安全，不该让她整个下线）；原因在 `/stats.patrol.search.reason` 与启动日志里。
-取值非法（额度越界、引擎不在清单里、`baseUrl` 不合规）→ 拒绝启动，与档位校验同款。
+**启动判定**：`search.enabled=true` 但环境不满足（非直连链路 / 所选的搜索服务商没有搜索档案——跟随对话而对话是自定义
+端点 / 没有可用的密钥 / 没填 `ownerQQ`）→ **警告并禁用**，不拒绝启动（搜索是增量能力，禁用即安全，不该让她整个下线）；
+原因在 `/stats.patrol.search.reason` 与启动日志里。取值非法（额度越界、服务商不认识、引擎不在有清单那家的清单里、
+`baseUrl` 不合规）→ 拒绝启动，与档位校验同款。
 
 **残余风险（如实）**：查询词是她写的，代码拦得住有形态的东西（号码、密钥、路径），拦不住"把群里某人的昵称加事件写进
 查询词"——靠 prompt 层约束 + trace 留痕供事后核对，做不到零。另有两点假端点测不出来：**她用的模型要支持函数调用**；
 思考模式下回填 `reasoning_content` 是否被供应商接受（DeepSeek 官方要求必须带）——失败表现是那一轮报错、她那轮不回，
 不影响其它轮。
 
-**验证**：`/stats.patrol.search.usable` 为 `true`；主人在私聊问一个需要搜的问题 → `wake.jsonl` 对应行带
-`searchGranted: true` 与 `search: 1`；群友 @ 她让搜 → 行里没有 `searchGranted`。回退：`search.enabled` 改 `false`
-重启适配器，请求体回到无工具形态。
+**验证**：`/stats.patrol.search.usable` 为 `true`、`provider` 是所选的那家；主人在私聊问一个需要搜的问题 → `wake.jsonl`
+对应行带 `searchGranted: true` 与 `search: 1`；群友 @ 她让搜 → 行里没有 `searchGranted`。换了搜索服务商或搜索密钥时，
+控制台预览会真搜一次（固定查询词，结果丢弃；不扣额度、不进留痕、不动暂停状态，花一次搜索的钱）：开关开着而实测不过
+就拒绝应用，关着只警告。回退：`search.enabled` 改 `false` 重启适配器，请求体回到无工具形态；或把 `search.provider`
+选回"跟随对话供应商"。
 
 **设定回声拦截**（`lib/rule-echo.mjs`，同日加）：上线后第一轮搜索就把人格设定里的一条输出风格要求（"按句分行，短即正义"）
 原样写进了回复的最后一行。历史留痕里 443 条回复从没出现过，只出现在工具循环的轮次——"申请搜索 → 拿着结果作答"
@@ -266,10 +297,11 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 的规则名与指纹。用真实人格文件回放 443 条历史回复：零误伤（唯一命中的就是出事那一条）。它包在出站调用外面，
 `outbound.mjs` 不动；读不到 persona 时这道闸不生效。
 
-**测试**：`test-search.mjs`（授权判定 / 审计 / 裁剪 / 额度 / 两家请求体 / 工具循环 / prompt / 账户被拒 / 设定回声）；
-`test-adapter.mjs` 的 AD8 起真适配器，用 `fake-napcat.mjs`（一个端口同时当 WS 服务端与 HTTP 端点的假 NapCat）把真消息
+**测试**：`test-search.mjs`（授权判定 / 审计 / 裁剪 / 额度 / 两家请求体 / 工具循环 / prompt / 账户被拒 / 设定回声 /
+服务商解析与密钥来源 / 独立密钥 / MCP 的三种报错形态与解析）；`test-adapter.mjs` 的 AD8 起真适配器，用 `fake-napcat.mjs`（一个端口同时当 WS 服务端与 HTTP 端点的假 NapCat）把真消息
 送进入口 → 攒批 → 唤醒全链路，断言"哪一轮的请求带工具"——群友的轮次即使供应商回了工具调用，搜索也一次都不发；
-另测余额不足后的暂停退化和设定回声的打回重写。
+另测余额不足后的暂停退化、设定回声的打回重写，以及换一份搜索配置（对话智谱 + 搜索 DeepSeek + 独立密钥、编码套餐 MCP）
+再走一遍全链路。假 MCP 端点在 `wake/fake-glm-server.mjs`（SSE 流、会话头、HTTP 200 错误体、HTTP 500 纯文本）。
 
 ## 开发与测试纪律（环境坑清单）
 
