@@ -7,7 +7,7 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, validateRule, validateRules, DEFAULT_RULES, judgeReply, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
+import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
 
 let pass = 0, fail = 0;
 function ok(cond, name, detail = '') {
@@ -154,6 +154,21 @@ console.log('RG8 出站包装');
   await process('辛苦啦', { chatId: 'g:2' });
   ok(sent.length === 1 && sent[0] === '辛苦啦', 'RG8a 判定后照常出站（logOnly 不拦）');
   ok(JSON.parse(readFileSync(join(STATE_ROOT, 'logs', 'reply-guard.jsonl'), 'utf8').split('\n').filter(Boolean).at(-1)).chat === 'g:2', 'RG8b extra 合并进留痕的 chat');
+}
+
+// ── RG9 入站占位回声剥除（12-22 泄漏事故回归）──
+console.log('RG9 入站占位回声剥除');
+{
+  const leaked = '[图片: 下载失败]\n\n图都加载不出来，让吾对着黑屏品鉴是吧🍉\n\n主人重发一张。';
+  const clean = stripInboundEcho(leaked);
+  ok(!clean.includes('图片') || !clean.includes('[图片'), 'RG9a 泄漏事故原文：标记剥掉', JSON.stringify(clean.slice(0, 60)));
+  ok(clean.startsWith('图都加载不出来'), 'RG9b 剥后从正文开头起（不留空行）', JSON.stringify(clean.slice(0, 30)));
+  ok(stripInboundEcho('看这个[图片： attachments/inbox/a.png]如何') === '看这个如何', 'RG9c 全角冒号与带路径的都剥');
+  ok(stripInboundEcho('[语音: 12]听听看') === '听听看', 'RG9d 语音占位也剥（出站只认纯数字 id，文本形式一律回声）');
+  ok(stripInboundEcho('[表情: 欸嘿嘿.jpg]来了').includes('[表情: 欸嘿嘿.jpg]'), 'RG9e 出站发图通道 [表情: …] 不剥');
+  ok(stripInboundEcho('笔记[1]与【全角】都在') === '笔记[1]与【全角】都在', 'RG9f 普通方括号与【】不受影响');
+  const judged = judge(leaked);
+  ok(!judged.hits.length, 'RG9g 剥后的泄漏原文过规则表全干净（无副作用误伤）');
 }
 
 console.log(`\n${fail ? '✗' : '✓'} test-reply-guard：${pass} 过 / ${fail} 挂`);

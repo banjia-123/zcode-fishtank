@@ -361,3 +361,16 @@ export function judgeReply(text, meta = {}) {
 export function stripFishMarks(text) {
   return String(text ?? '').replace(FISH_MARK_RE, ' ');
 }
+
+/**
+ * 剥掉她输出里的入站专用占位（2026-12-22 泄漏事故）：入站把 [图片: …]（含"下载失败"占位）写进
+ * prompt，她顺着吐槽时会模仿这个格式，以为自己在发图——出站只认 [表情: …]/[xxx.ext]/sticker 三种
+ * 出站格式，[图片: …] 没人处理，字面漏进群里。这类标记只属于入站侧，她的输出里出现就是回声，
+ * 出站前机械剥掉（与设定回声的"机械剥掉那一行"同一哲学）。[表情: …] 不在剥除范围：那是出站发图的
+ * 正规通道，剥它会把表情弄丢。
+ */
+const INBOUND_ECHO_RE = /\[(?:图片|语音)[:：][^\]\n]{0,80}\]/g;
+
+export function stripInboundEcho(text) {
+  return String(text ?? '').replace(INBOUND_ECHO_RE, '').replace(/^[ \t\r\n]+/, '');
+}

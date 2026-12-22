@@ -14,7 +14,7 @@ import { hotJson, loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
-import { judgeReply } from './wake/reply-guard.mjs';
+import { judgeReply, stripInboundEcho } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
@@ -409,11 +409,14 @@ const outbound = createOutbound(cfg, onebot, inbound.state);
 
 // 出口质量闸（2026-12-22，wake/reply-guard.mjs）：出站包装——进入出站链的整条回复先过一遍规则表，
 // 只判定只留痕（logs/reply-guard.jsonl），不改稿不改发送；judgeReply 内部永不抛错。首稿、打回重写版、
-// 延迟重试、/outbound/test 四条链路都从这一个包装走，判定口径一致
+// 延迟重试、/outbound/test 四条链路都从这一个包装走，判定口径一致。
+// 12-22 泄漏事故补丁：入站占位（[图片: 下载失败] 这类）被她模仿着输出、字面漏进群里——剥除后再判再发
+// （入站专用标记只属于入站侧，她的输出里出现就是回声；[表情: …] 是出站发图通道，不剥）
 const guardProcess = (baseMeta) => (text, extra) => {
   const meta = extra ? { ...baseMeta, ...extra } : baseMeta;
-  judgeReply(text, meta);
-  return outbound.processMessage({ text }, meta);
+  const clean = stripInboundEcho(text);
+  judgeReply(clean, meta);
+  return outbound.processMessage({ text: clean }, meta);
 };
 onebot.onEvent = (event) => inbound.handle(event);
 
