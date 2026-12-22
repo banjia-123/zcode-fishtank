@@ -123,5 +123,9 @@
     "enabled": true,
     "window": 5,
     "max": 2
+  },
+  "replyGuard": {
+    "_comment": "出口质量闸（2026-12-22）：她的回复在进出站链之前过一遍规则表，命中的只记进 logs/reply-guard.jsonl——只判定只留痕，不改稿不改发送；判定是纯正则，零 token。enabled 不写 = 开。规则表内置 10 条（人设雷点 / 烂梗 / 不发链接 / 长句上限 / 群管家 + 出厂保险 5 条，词表来自 persona.md 与历史回复试跑），想换整表就在 fish-adapter/reply-rules.json 写 { \"rules\": [...] }，校验通过即整表覆盖、保存后下一轮生效，不用重启；文件不存在或校验不过用内置默认。改了 enabled 或规则表都不用重启",
+    "enabled": true
   }
 }

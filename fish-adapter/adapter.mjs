@@ -14,6 +14,7 @@ import { hotJson, loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
+import { judgeReply } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
@@ -353,7 +354,7 @@ if (PATROL) {
     //    重写版还带就机械剥掉那一行。包在出站调用外面，出站模块本身不动
     const { out, finalText } = await deliverWithRecovery({
       process: wrapRuleEcho(
-        (text, extra) => outbound.processMessage({ text }, extra ? { ...outMeta, ...extra } : outMeta),
+        guardProcess(outMeta),
         () => rulesOfPersona(loadPersona(cfg, P_DIR)), // 每次取最新的 persona：热改即生效
         { chatKey },
       ),
@@ -382,7 +383,7 @@ if (PATROL) {
       // flush handler，timer 已 unref 不挂住进程退出。重试不带 rewriteable：这条链路里没人接 intercepted
       log('patrol', `batch=${info.batchId} 限额窗口满，已排入延迟重试`);
       scheduleDeferRetry({
-        process: (text) => outbound.processMessage({ text }, outMeta),
+        process: guardProcess(outMeta),
         text: finalText,
         log: (m) => log('patrol', m),
         tag: ` batch=${info.batchId}`,
@@ -405,6 +406,15 @@ if (PATROL) {
 
 const inbound = createInbound(cfg, onebot, patrolPeers);
 const outbound = createOutbound(cfg, onebot, inbound.state);
+
+// 出口质量闸（2026-12-22，wake/reply-guard.mjs）：出站包装——进入出站链的整条回复先过一遍规则表，
+// 只判定只留痕（logs/reply-guard.jsonl），不改稿不改发送；judgeReply 内部永不抛错。首稿、打回重写版、
+// 延迟重试、/outbound/test 四条链路都从这一个包装走，判定口径一致
+const guardProcess = (baseMeta) => (text, extra) => {
+  const meta = extra ? { ...baseMeta, ...extra } : baseMeta;
+  judgeReply(text, meta);
+  return outbound.processMessage({ text }, meta);
+};
 onebot.onEvent = (event) => inbound.handle(event);
 
 // —— HTTP 服务：接收 ZCode 出站回调 ——
@@ -489,13 +499,13 @@ const server = createServer((req, res) => {
           res.writeHead(400, { 'Content-Type': 'application/json' }).end('{"ok":false,"code":"E_BAD_PARAM","field":"text"}');
           return;
         }
-        const result = await outbound.processMessage({ text }, {
+        const result = await guardProcess({
           chatType: isGroup ? 'group' : 'private',
           chatId: isGroup ? numId : null,
           userId: isGroup ? null : numId,
           source: 'console-test',
           dryRun: tBody.dryRun !== false,
-        });
+        })(text);
         // reason 粗分桶（契约 §5.3 stage 枚举），控制台直接映射中文不解析文本
         const r = result.reason ?? '';
         const stage = /^audit/.test(r) ? 'audit'

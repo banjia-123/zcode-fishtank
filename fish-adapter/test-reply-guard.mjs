@@ -1,0 +1,160 @@
+// 出口质量闸离线测试（2026-12-22）：wake/reply-guard.mjs
+// 覆盖：切句 / 各默认规则的命中与不命中 / 频率规则（长句上限）/ 软规则的 attempt 语义 /
+//       占位标记豁免（[表情: …] / [SILENT] / [x.png]）/ 排除词 / 规则表校验 /
+//       reply-rules.json 覆盖内置表与坏文件回落 / enabled 开关 / 留痕文件 / judgeReply 永不抛错
+// 跑法：node test-reply-guard.mjs，退出码 0 = 全过
+import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, validateRule, validateRules, DEFAULT_RULES, judgeReply, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
+
+let pass = 0, fail = 0;
+function ok(cond, name, detail = '') {
+  if (cond) { pass++; console.log(`  ✓ ${name}`); }
+  else { fail++; console.log(`  ✗ ${name}${detail ? ' —— ' + detail : ''}`); }
+}
+const compiled = compileRules(DEFAULT_RULES);
+const judge = (text, attempt = 0) => evaluateRuleTable(stripFishMarks(text), compiled, { attempt });
+const hitIds = (text, attempt = 0) => judge(text, attempt).hits.map((h) => h.id);
+
+// ── RG1 切句 ──
+console.log('RG1 切句');
+{
+  const s = splitSentences('累了就睡，醒了接着累。');
+  ok(s.length === 1 && s[0].text === '累了就睡，醒了接着累' && s[0].tail === '。', 'RG1a 句号收尾：正文不含句号、标点进 tail', JSON.stringify(s));
+  const two = splitSentences('行。好啊~');
+  ok(two.length === 2 && two[0].text === '行' && two[1].text === '好啊', 'RG1b 两句');
+  const bang = splitSentences('真的！！');
+  ok(bang.length === 1 && bang[0].tail === '！！', 'RG1c 连续结束标志合并成一个 tail');
+  const ver = splitSentences('版本 2.5。好的');
+  ok(ver.length === 2 && ver[0].text.includes('2.5'), 'RG1d ASCII 句点后面没空白不切开（版本号）');
+  const nl = splitSentences('第一行\n第二行');
+  ok(nl.length === 2, 'RG1e 换行切句');
+  ok(splitSentences('   ').length === 0, 'RG1f 空白正文零句');
+}
+
+// ── RG2 各默认规则 ──
+console.log('RG2 默认规则的命中');
+{
+  ok(hitIds('辛苦啦，注意休息！').includes('persona-taboo'), 'RG2a 人设雷点：命中"辛苦啦"');
+  ok(!hitIds('累了就睡，醒了接着累。').includes('persona-taboo'), 'RG2b 人设负例那句话不命中');
+  ok(hitIds('这也太绝绝子了').includes('banned-memes'), 'RG2c 烂梗：命中"绝绝子"');
+  ok(!hitIds('面包的味道确实不错').includes('banned-memes'), 'RG2d 排除词放过："面包"');
+  ok(!hitIds('你背包的拉链开了').includes('banned-memes'), 'RG2e 排除词放过："背包"');
+  ok(hitIds('看这个 https://example.com/a').includes('no-link'), 'RG2f 链接：https 命中');
+  ok(hitIds('http://x.y 也行').includes('no-link'), 'RG2g 链接：http 命中');
+  ok(hitIds('作为一个AI，我认为').includes('self-id'), 'RG2h 自报身份命中');
+  ok(hitIds('作为一个 AI 试试').includes('self-id'), 'RG2i 自报身份（带空格）命中');
+  ok(!hitIds('作为你的老朋友').includes('self-id'), 'RG2j 自报身份不误伤"作为"的一般用法');
+  ok(hitIds('温馨提示：记得喝水').includes('warm-tip'), 'RG2k 客套提醒命中');
+  ok(hitIds('各有千秋吧').includes('hedge'), 'RG2l 端水命中');
+  ok(hitIds('总的来说还行').includes('conclude'), 'RG2m 总结腔命中');
+  ok(hitIds('这不是偷懒而是策略').includes('not-but'), 'RG2n 不是A而是B命中');
+  ok(!hitIds('不是吧').includes('not-but'), 'RG2o 没有"而是"就不命中');
+  ok(hitIds('@所有人 来开会').includes('group-manager'), 'RG2p @所有人命中');
+  ok(!hitIds('@某人 你看这个').includes('group-manager'), 'RG2q @单个群友不命中');
+}
+
+// ── RG3 长句频率 ──
+console.log('RG3 长句上限（频率规则）');
+{
+  const long = (n) => '甲'.repeat(n) + '。';
+  ok(!judge('短句。' + long(36)).dirty, 'RG3a 一句长句不判脏（上限 1 句）');
+  const two = judge('开头。' + long(36) + '再来一句垫底。' + long(40));
+  ok(two.dirty && two.hits.find((h) => h.id === 'long-sentence')?.count === 2, 'RG3b 两句长句判脏', JSON.stringify(two.hits.map((h) => [h.id, h.count])));
+  ok(!judge('开头。' + long(30) + '再来。' + long(30)).dirty, 'RG3c 两句 30 字不算长句（阈值 35）');
+  ok(judge(long(36)).sentences === 1 && !judge(long(36)).dirty, 'RG3d 整条回复只有一句长句时放过');
+  const retried = judge('开头。' + long(36) + '再来一句垫底。' + long(40), 1);
+  ok(!retried.dirty && retried.hits.find((h) => h.id === 'long-sentence')?.advisory === true, 'RG3e attempt≥1：长句软规则降为提醒、不再判脏');
+}
+
+// ── RG4 软规则 attempt 语义 ──
+console.log('RG4 软硬规则的改稿语义');
+{
+  const softOnly = judge('各有千秋吧', 1);
+  ok(!softOnly.dirty && softOnly.hits[0]?.advisory === true, 'RG4a attempt≥1：软规则不再判脏');
+  const hard = judge('作为一个AI哦', 1);
+  ok(hard.dirty && hard.hits.find((h) => h.id === 'self-id')?.must === true, 'RG4b attempt≥1：硬规则仍然必须改');
+}
+
+// ── RG5 占位标记豁免 ──
+console.log('RG5 占位标记豁免');
+{
+  ok(hitIds('[表情: 欸嘿嘿.jpg]辛苦啦').includes('persona-taboo'), 'RG5a 标记在句首：正文照判');
+  ok(!hitIds('[表情: 辛苦啦.jpg]').includes('persona-taboo'), 'RG5b 标记内部的话不算她说的');
+  ok(!hitIds('先看这个[SILENT]再说').includes('persona-taboo'), 'RG5c SILENT 标记摘除');
+  ok(!hitIds('一个[无语.png]而已').includes('persona-taboo'), 'RG5d 表情文件名标记摘除');
+  ok(hitIds('参考[1]的说法，作为一个AI认为').includes('self-id'), 'RG5e 普通方括号注记不摘（[1] 保留不影响判定）');
+  ok(stripFishMarks('【注意】这是全角') === '【注意】这是全角', 'RG5f 全角【】不受影响');
+}
+
+// ── RG6 校验与文案 ──
+console.log('RG6 规则表校验与文案');
+{
+  ok(validateRules(DEFAULT_RULES).ok, 'RG6a 内置 10 条校验通过');
+  ok(validateRules(DEFAULT_RULES).errors.length === 0, 'RG6b 校验无任何告警');
+  const badWordlist = { id: 'x', tag: 't', severity: 'red', hint: '', expr: { type: 'term', setting: { direction: 'include', position: 'anywhere', items: [{ kind: 'wordlist', words: [], label: '' }] } } };
+  ok(validateRule(badWordlist).length > 0, 'RG6c 空词表报错');
+  const dup = [...DEFAULT_RULES, DEFAULT_RULES[0]];
+  ok(validateRules(dup).errors.some((e) => e.errors.join().includes('重复')), 'RG6d id 重复报错');
+  const bare = { id: 't', tag: 't', severity: 'red', hint: '', expr: { type: 'term', setting: { direction: 'include', position: 'anywhere', items: [{ kind: 'wildcard', min: 5, max: 999 }] } } };
+  ok(validateRule(bare).length === 0, 'RG6e 长句判据（单通配符 + 全句）是合法写法');
+  ok(renderRuleLine(DEFAULT_RULES.find((r) => r.id === 'self-id')).includes('**自报身份**'), 'RG6f renderRuleLine 带标签');
+  ok(RULES_FOOTER.includes('banned[') && RULES_FOOTER.includes('按句分行'), 'RG6g 页脚含转义写法与排版约定');
+  ok(RULES_HEAD.includes('省略号'), 'RG6h 头部解释省略号');
+}
+
+// ── RG7 judgeReply：留痕 / 开关 / 规则文件覆盖 / 坏文件回落 ──
+console.log('RG7 judgeReply（真实读写，STATE_ROOT 隔离）');
+{
+  const logPath = join(STATE_ROOT, 'logs', 'reply-guard.jsonl');
+  const lines = () => (existsSync(logPath) ? readFileSync(logPath, 'utf8').split('\n').filter(Boolean) : []);
+  judgeReply('辛苦啦，注意休息！', { chatId: 'g:123456', source: 'patrol' });
+  ok(lines().length === 1, 'RG7a 判定写日志');
+  const first = JSON.parse(lines()[0]);
+  ok(first.dirty === true && first.hits[0]?.id === 'persona-taboo' && first.chat === 'g:123456' && first.source === 'patrol', 'RG7b 日志行结构（命中 id / 聊天 / 来源）', lines()[0].slice(0, 120));
+  judgeReply('行。');
+  ok(lines().length === 2 && JSON.parse(lines()[1]).dirty === false, 'RG7c 干净回复也留痕（观察期要的就是全量）');
+
+  const cfgPath = join(STATE_ROOT, 'config.json');
+  writeFileSync(cfgPath, JSON.stringify({ replyGuard: { enabled: false } }));
+  judgeReply('辛苦啦');
+  ok(lines().length === 2, 'RG7d enabled=false 不判定不写日志');
+  writeFileSync(cfgPath, JSON.stringify({ replyGuard: { enabled: true } }));
+  judgeReply('辛苦啦');
+  ok(lines().length === 3, 'RG7e 改回 true 恢复判定');
+
+  const rulesPath = join(STATE_ROOT, 'reply-rules.json');
+  writeFileSync(rulesPath, JSON.stringify({ rules: [{ id: 'test-rule', tag: '测试', severity: 'red', hint: '', expr: { type: 'term', setting: { direction: 'include', position: 'anywhere', items: [{ kind: 'wordlist', words: ['摸鱼'], label: '' }] } } }] }));
+  judgeReply('一起摸鱼呀');
+  const override = JSON.parse(lines().at(-1));
+  ok(override.hits[0]?.id === 'test-rule', 'RG7f reply-rules.json 整表覆盖内置默认', lines().at(-1).slice(0, 120));
+  rmSync(rulesPath);
+  judgeReply('辛苦啦');
+  ok(JSON.parse(lines().at(-1)).hits[0]?.id === 'persona-taboo', 'RG7g 删掉文件回落内置表');
+  writeFileSync(rulesPath, '{oops');
+  let threw = false;
+  try { judgeReply('辛苦啦'); } catch { threw = true; }
+  ok(!threw && JSON.parse(lines().at(-1)).hits[0]?.id === 'persona-taboo', 'RG7h 规则文件坏 JSON：不抛错、回落内置表');
+  rmSync(rulesPath);
+}
+
+// ── RG8 包装形态（adapter.mjs 的出站包装模式）──
+console.log('RG8 出站包装');
+{
+  let sent = [];
+  const fakeOutbound = async (text) => { sent.push(text); return { action: 'sent' }; };
+  const guardProcess = (baseMeta) => (text, extra) => {
+    const meta = extra ? { ...baseMeta, ...extra } : baseMeta;
+    judgeReply(text, meta);
+    return fakeOutbound(text);
+  };
+  const process = guardProcess({ chatId: 'g:1', source: 'patrol' });
+  await process('辛苦啦', { chatId: 'g:2' });
+  ok(sent.length === 1 && sent[0] === '辛苦啦', 'RG8a 判定后照常出站（logOnly 不拦）');
+  ok(JSON.parse(readFileSync(join(STATE_ROOT, 'logs', 'reply-guard.jsonl'), 'utf8').split('\n').filter(Boolean).at(-1)).chat === 'g:2', 'RG8b extra 合并进留痕的 chat');
+}
+
+console.log(`\n${fail ? '✗' : '✓'} test-reply-guard：${pass} 过 / ${fail} 挂`);
+process.exit(fail ? 1 : 0);
