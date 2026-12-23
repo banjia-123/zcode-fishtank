@@ -7,7 +7,7 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
+import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, guardStats, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
 
 let pass = 0, fail = 0;
 function ok(cond, name, detail = '') {
@@ -202,12 +202,14 @@ console.log('RG10 旁路改稿');
     ok(body.stream === false && body.response_format === undefined, 'RG10e 非流式纯文本（不带任务链路的 JSON 约定）');
     const line = lastLine();
     ok(line.phase === 'rewrite' && line.attempt === 1 && line.dirty === false && line.usage?.total_tokens === 50, 'RG10f 改稿留痕：attempt / 重判结果 / usage', JSON.stringify(line).slice(0, 160));
+    ok(line.before === '辛苦啦，注意休息！' && line.after === '累了就睡。', 'RG10f2 改稿留痕带正文：首稿（before）与改稿版（after）——看改得对不对要对着原文看', JSON.stringify([line.before, line.after]));
   }
   {
     const fetchImpl = mkFetch(['还是辛苦啦。', '累了就睡。']);
     const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl });
     ok(fetchImpl.calls.length === 2 && g.text === '累了就睡。', 'RG10g 第一遍仍脏：第二遍改干净', JSON.stringify(g.rewrite));
-    ok(lastLine().attempt === 2, 'RG10h 第二遍留痕');
+    const l2 = lastLine();
+    ok(l2.attempt === 2 && l2.before === undefined && l2.after === '累了就睡。', 'RG10h 第二遍留痕：只带这一遍的改稿版，首稿不重复记', JSON.stringify([l2.attempt, l2.before, l2.after]));
   }
   {
     const fetchImpl = mkFetch(['还是辛苦啦。', '仍然辛苦啦。']);
@@ -255,6 +257,32 @@ console.log('RG10 旁路改稿');
   }
   setCfg(undefined);
   rmSync(cfgPath);
+}
+
+// ── RG11 运行态（12-23：控制台配置页「出口质量闸」卡靠 /stats 里的它显示适配器此刻认的开关）──
+console.log('RG11 运行态 guardStats');
+{
+  const cfgPath = join(STATE_ROOT, 'config.json');
+  mkdirSync(join(STATE_ROOT, 'state'), { recursive: true });
+  const dayPath = join(STATE_ROOT, 'state', 'reply-guard-day.json');
+  const d = guardStats();
+  ok(d.enabled === true && d.rewrite.enabled === false && d.rewrite.maxAttempts === 2 && d.rewrite.maxPerDay === 50 && d.todayRewrites === 0, 'RG11a 没有配置：缺省是判定开、改稿关、2 遍、每日 50；今日 0 次', JSON.stringify(d));
+  writeFileSync(cfgPath, JSON.stringify({ replyGuard: { enabled: false, rewrite: { enabled: true, maxAttempts: 9 } } }));
+  const d2 = guardStats();
+  ok(d2.enabled === false && d2.rewrite.enabled === true && d2.rewrite.maxAttempts === 3 && d2.rewrite.maxPerDay === 50, 'RG11b 配置写了什么就报什么；遍数与改稿流程同一口径钳到 3', JSON.stringify(d2));
+  writeFileSync(dayPath, JSON.stringify({ day: new Date().toISOString().slice(0, 10), n: 7 }));
+  ok(guardStats().todayRewrites === 7, 'RG11c 当日的改稿计数照报');
+  writeFileSync(dayPath, JSON.stringify({ day: '2000-01-01', n: 7 }));
+  ok(guardStats().todayRewrites === 0, 'RG11d 别的日子的计数不算今天');
+  writeFileSync(dayPath, '{oops');
+  ok(guardStats().todayRewrites === 0, 'RG11e 计数文件坏了按 0 算，不抛');
+  writeFileSync(cfgPath, '{oops');
+  let threw = false;
+  let d3 = null;
+  try { d3 = guardStats(); } catch { threw = true; }
+  ok(!threw && d3?.enabled === true && d3.rewrite.enabled === false && d3.rewrite.maxAttempts === 2, 'RG11f 配置是坏 JSON：不抛，回落缺省', JSON.stringify(d3));
+  rmSync(cfgPath);
+  rmSync(dayPath);
 }
 
 console.log(`\n${fail ? '✗' : '✓'} test-reply-guard：${pass} 过 / ${fail} 挂`);

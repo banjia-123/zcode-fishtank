@@ -13,6 +13,8 @@
 // 改搜索字段不触发直连实测；唤醒记录与统计透传搜索字段
 // 阶段 I（2026-12-19 晚）锁搜索与对话分家：search.provider / search.apiKey 进白名单、密钥打码、换家保护（上一家的密钥
 // 不能发给新供应商）、引擎收尾（修一个现存缺陷）、动了搜索服务商或密钥时落盘前真搜一次
+// 阶段 J（2026-12-23）锁出口质量闸的开关：判定 / 旁路改稿 / 改稿遍数进白名单，应用后即时生效（提示"不用重启"、
+// 不发任何实测）；改稿开着时说清计费，判定关着时提醒改稿不会跑；只写改的那一项，不把缺省值补进文件
 // 做法：临时包根里放假 config，起一份真的 server.mjs（只听 127.0.0.1:3201），直连地址指向测试进程里起的
 // 假端点（wake/fake-glm-server.mjs）——全程不出本机、不碰真密钥；供应商档案副本里预置的默认地址也换成假端点，
 // 否则"切到 DeepSeek 不带地址"这一步会打到真实供应商。3201 被占用（生产控制台在跑）时起不了隔离实例，
@@ -499,6 +501,56 @@ if (!(await portFree())) {
       const rN = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'deepseek', 'glmDirect.apiKey': DS_KEY, 'glmDirect.model': 'deepseek-flash' }, baseVersion: dN.baseVersion });
       ok(rN.status === 200 && rN.json.data?.probe?.ok === true && !(rN.json.data?.diff ?? []).some((x) => x.path.startsWith('search.')) && rN.json.data?.searchProbe === null && noBlockWarn(rN.json.data?.warnings ?? []), 'CM91 对话从智谱换成 DeepSeek（搜索跟随、残留智谱引擎名）→ 放行：残留值不使用，不产生搜索字段的无谓改动', brief(rN));
       await stop();
+    }
+
+    // ── 阶段 J：出口质量闸的开关（2026-12-23）——判定 / 旁路改稿 / 改稿遍数进白名单，应用后即时生效 ──
+    // 这三项是适配器现读 config 的，与其余字段的"重启后生效"不同：预览要提醒"不用重启"、不发任何实测（直连实测与
+    // 搜索实测都不触）；改稿开着时把计费说清楚，判定关着时提醒改稿不会跑。老配置没有 replyGuard 段是常态——只写改的
+    // 那一项，不凭空把缺省值补进文件。适配器的 /stats 运行态在这里起不了真适配器（3200 上是生产的那只），只能静态看接线 ──
+    {
+      const nReq0 = fakeReqs();
+      const dP = await boot(baseCfg()); // 没有 replyGuard 段
+      ok(['replyGuard.enabled', 'replyGuard.rewrite.enabled', 'replyGuard.rewrite.maxAttempts'].every((k) => (dP?.schemaKeys ?? []).includes(k)) && dP?.config?.replyGuard === undefined, 'CM100 白名单多了三个质量闸字段；老配置没有 replyGuard 段时，/api/config 不凭空造出一段', JSON.stringify({ keys: (dP?.schemaKeys ?? []).filter((k) => k.startsWith('replyGuard.')), rg: dP?.config?.replyGuard }));
+      let rP = await call('/config', 'PATCH', { patch: { 'replyGuard.rewrite.enabled': true }, baseVersion: dP.baseVersion });
+      ok(rP.status === 200 && JSON.stringify(rP.json.data?.diff) === JSON.stringify([{ path: 'replyGuard.rewrite.enabled', to: true }]) && rP.json.data?.probe === null && rP.json.data?.searchProbe === null && fakeReqs() === nReq0, 'CM101 打开旁路改稿：放行，diff 只记这一条；不发直连实测、不发搜索实测', brief(rP));
+      const wP = rP.json.data?.warnings ?? [];
+      ok(wP.some((w) => String(w).includes('不用重启适配器')) && wP.some((w) => String(w).includes('按量计费') && String(w).includes('最多改 2 遍')) && !wP.some((w) => String(w).includes('重启适配器后生效')), 'CM102 提示：应用后即时生效、不用重启；改稿用她自己的内胆、按量计费、默认最多 2 遍', JSON.stringify(wP));
+      for (const [name, val] of [['4（上限 3）', 4], ['0', 0], ['2.5', 2.5], ['字母', 'abc']]) {
+        rP = await call('/config', 'PATCH', { patch: { 'replyGuard.rewrite.maxAttempts': val }, baseVersion: dP.baseVersion });
+        ok(rP.status === 400 && rP.json.code === 'E_BAD_PARAM' && String(rP.json.message).includes('replyGuard.rewrite.maxAttempts'), `CM103 改稿遍数是${name} → 400，点名 replyGuard.rewrite.maxAttempts`, brief(rP));
+      }
+      rP = await call('/config', 'PATCH', { patch: { 'replyGuard.rewrite.enabled': 'yes' }, baseVersion: dP.baseVersion });
+      ok(rP.status === 400 && rP.json.code === 'E_BAD_PARAM' && String(rP.json.message).includes('replyGuard.rewrite.enabled'), 'CM104 改稿开关不是布尔值 → 400，点名 replyGuard.rewrite.enabled', brief(rP));
+      rP = await call('/config', 'PATCH', { patch: { 'replyGuard.rewrite.enabled': true, 'replyGuard.rewrite.maxAttempts': 3 }, baseVersion: dP.baseVersion });
+      ok(rP.status === 200 && (rP.json.data?.warnings ?? []).some((w) => String(w).includes('最多改 3 遍')), 'CM105 改稿开关与遍数 3 一起提交：放行，提示里按 3 遍说', brief(rP));
+      const aP = await call('/config/apply', 'POST', { applyToken: rP.json.data?.applyToken, patchHash: rP.json.data?.patchHash });
+      const diskP = JSON.parse(readFileSync(CFG_FILE, 'utf8'));
+      ok(aP.status === 200 && diskP.replyGuard?.rewrite?.enabled === true && diskP.replyGuard?.rewrite?.maxAttempts === 3
+        && Object.keys(diskP.replyGuard ?? {}).length === 1 && diskP.replyGuard?.enabled === undefined && diskP.glmDirect?.apiKey === FAKE_KEY && diskP.botName === '测试鱼', 'CM106 应用后：文件里只长出改动的两项（没把判定的缺省值补进去），其它配置原样', JSON.stringify(diskP.replyGuard ?? null));
+      await stop();
+      // 配置里已经写了整段（判定开、改稿关、2 遍）：原样返回；提交全是现值 → 没有变更；关判定 / 判定关着开改稿 → 放行并提醒
+      const dQ = await boot(baseCfg({ replyGuard: { enabled: true, rewrite: { enabled: false, maxAttempts: 2 } } }));
+      ok(dQ?.config?.replyGuard?.enabled === true && dQ?.config?.replyGuard?.rewrite?.enabled === false && dQ?.config?.replyGuard?.rewrite?.maxAttempts === 2, 'CM107 已有的 replyGuard 段原样返回（三项都不是密钥）', JSON.stringify(dQ?.config?.replyGuard));
+      let rQ = await call('/config', 'PATCH', { patch: { 'replyGuard.enabled': true, 'replyGuard.rewrite.enabled': false, 'replyGuard.rewrite.maxAttempts': 2 }, baseVersion: dQ.baseVersion });
+      ok(rQ.status === 400 && String(rQ.json.message).includes('没有任何实际变更'), 'CM108 提交的三项都是现值 → 400，没有实际变更', brief(rQ));
+      rQ = await call('/config', 'PATCH', { patch: { 'replyGuard.enabled': false }, baseVersion: dQ.baseVersion });
+      const wQ = rQ.json.data?.warnings ?? [];
+      ok(rQ.status === 200 && wQ.some((w) => String(w).includes('不用重启适配器')) && !wQ.some((w) => String(w).includes('按量计费')), 'CM109 关判定：放行，提醒即时生效；改稿没开就不提计费', JSON.stringify(wQ));
+      rQ = await call('/config', 'PATCH', { patch: { 'replyGuard.enabled': false, 'replyGuard.rewrite.enabled': true }, baseVersion: dQ.baseVersion });
+      ok(rQ.status === 200 && (rQ.json.data?.warnings ?? []).some((w) => String(w).includes('判定留痕') && String(w).includes('不会改稿')), 'CM110 判定关着还开改稿：放行，但提醒这样开着也不会改稿', brief(rQ));
+      // 混着需重启的字段：两条都进 diff，质量闸那条"不用重启"的提示照给
+      rQ = await call('/config', 'PATCH', { patch: { 'replyGuard.rewrite.enabled': true, 'patrol.maxDailyWakes': 77 }, baseVersion: dQ.baseVersion });
+      ok(rQ.status === 200 && (rQ.json.data?.diff ?? []).length === 2 && (rQ.json.data?.diff ?? []).some((x) => x.path === 'patrol.maxDailyWakes' && x.to === 77) && (rQ.json.data?.warnings ?? []).some((w) => String(w).includes('不用重启适配器')), 'CM111 质量闸开关与需重启的字段一起提交：都进 diff，"不用重启"的提示只给质量闸', brief(rQ));
+      await stop();
+      // 接线（静态）：适配器 /stats 带 replyGuard、控制台原样转发、页面有第七张卡并按运行态显示"适配器当前"。
+      // 运行态本身的口径由 test-reply-guard.mjs 的 RG11 锁
+      const srcAdapter = readFileSync(join(HERE, '..', 'fish-adapter', 'adapter.mjs'), 'utf8');
+      const srcServer = readFileSync(join(HERE, 'server.mjs'), 'utf8');
+      const srcApp = readFileSync(join(HERE, 'app.js'), 'utf8');
+      ok(/replyGuard:\s*guardStats\(\)/.test(srcAdapter) && /import\s*\{[^}]*guardStats[^}]*\}\s*from\s*'\.\/wake\/reply-guard\.mjs'/.test(srcAdapter), 'CM112 适配器 /stats 带上 replyGuard 运行态（静态：接线在）');
+      ok(/patrol:\s*d\.patrol,[\s\S]{0,400}replyGuard:\s*d\.replyGuard/.test(srcServer), 'CM113 控制台 /api/health 把运行态原样转发给页面（静态）');
+      ok(srcApp.includes("'出口质量闸'") && ['replyGuard.enabled', 'replyGuard.rewrite.enabled', 'replyGuard.rewrite.maxAttempts'].every((k) => srcApp.includes(`path: '${k}'`))
+        && /adapter\?\.replyGuard/.test(srcApp) && /startsWith\('replyGuard\.'\)/.test(srcApp), 'CM114 页面有第七张卡、三个字段都在、运行态取自 /api/health、应用后的横幅认得这些字段（静态）');
     }
   } finally {
     child?.kill();

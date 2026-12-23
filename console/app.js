@@ -731,8 +731,8 @@ $('#mem-search').addEventListener('input', (e) => {
 });
 $('#mem-refresh').addEventListener('click', () => { loadMemoryPage().then(() => toast('已刷新')).catch((e) => toast(e.message)); });
 
-// ── 配置页（G6）：六组表单 + 两段式（PATCH 预览 → 30s applyToken → 落盘备份）──
-const GROUPS = ['白名单与人格', '说多少（限额）', '什么时候醒（作息）', '脑子（模型）', '卫生与门禁', '联网搜索（主人专属）'];
+// ── 配置页（G6）：七组表单 + 两段式（PATCH 预览 → 30s applyToken → 落盘备份）──
+const GROUPS = ['白名单与人格', '说多少（限额）', '什么时候醒（作息）', '脑子（模型）', '卫生与门禁', '联网搜索（主人专属）', '出口质量闸'];
 const BASE_DEFS = [
   { path: 'allow.groups', label: '群白名单', type: 'qq-list', group: 0, hint: '每行一个群号（5~12 位数字）' },
   { path: 'allow.private', label: '私聊白名单', type: 'qq-list', group: 0, hint: '每行一个 QQ 号，名单外私聊不回' },
@@ -841,10 +841,10 @@ function chatTrioDirect(P = currentProvider()) {
 }
 const chatTrio = (direct) => (direct ? chatTrioDirect() : CHAT_TRIO_ZCODE);
 // 当前唤醒链路模式下生效的字段表：直连多出供应商 / 地址两行，聊天组随模式换；学习 / 日记 / 自检的 ZCode 组只在经 ZCode 时有。
-// 联网搜索组两种模式下都在：它在经 ZCode 时用不了，但配置可以留着（切回直连并重启后生效）
+// 联网搜索组两种模式下都在：它在经 ZCode 时用不了，但配置可以留着（切回直连并重启后生效）。出口质量闸组与链路无关
 const fieldDefs = (direct) => (direct
-  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...searchDefs()]
-  : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO, ...searchDefs()]);
+  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...searchDefs(), ...guardDefs()]
+  : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO, ...searchDefs(), ...guardDefs()]);
 
 // ── 联网搜索组（第 6 张卡，2026-12-19 主人专属）：开关 / 搜索走哪家 / 搜索密钥 / 搜索引擎 / 额度 ──
 // 授权由适配器按发送者号判定（整批都是主人发的那一轮才带工具），页面上只管开关、走哪家、密钥与额度。
@@ -931,7 +931,49 @@ const searchBadge = (r) => (r.searchGranted
   ? `<span class="bdg search" title="${r.search ? `这一轮她搜了 ${r.search} 次` : '这一轮她可以搜索（主人触发），她没有用'}">${r.search ? `搜 ${r.search}` : '可搜'}</span>`
   : '');
 
-const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null, searchProviders: {}, viewSearchProvider: null, searchKeyClear: false, searchEngineDraft: undefined }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态；searchProviders = 搜索供应商档案（/api/config 下发）；viewSearchProvider = 页面当前选的搜索服务商（null = 配置里的那个）；searchKeyClear = 换了密钥归属不同的一家后，密钥框被清空、要把"清空"一起提交；searchEngineDraft = 换过家之后引擎行显示的值（undefined = 按配置原值）
+// ── 出口质量闸组（第 7 张卡，2026-12-23）：判定留痕 / 旁路改稿 / 最多改几遍 ──
+// 三项都是适配器现读配置的（wake/reply-guard.mjs）：应用后即时生效，不用重启——与其余字段的"重启后生效"不同，
+// 应用后的横幅与服务端的提示都按这个口径说（见 applyConfig 与 server.mjs 的 apiPatchConfig）。规则表本身不在这里改
+const GUARD_GROUP = 6;
+// 三项都带缺省值：老配置没写 replyGuard 段是常态（判定不写 = 开，改稿不写 = 关，遍数不写 = 2）——页面按缺省值画、
+// 也按缺省值比，不该凭空多出一条 diff；更不能把"判定（实际开着）"画成没勾
+function guardDefs() {
+  return [
+    { path: 'replyGuard.enabled', label: '判定留痕', type: 'bool', group: GUARD_GROUP, dflt: true,
+      hint: '回复发出前过一遍规则表（纯正则，零 token），命中只留痕、不改动回复。关了连改稿也不跑' },
+    { path: 'replyGuard.rewrite.enabled', label: '旁路改稿', type: 'bool', group: GUARD_GROUP, dflt: false,
+      hint: '命中规则的回复另发一次改稿请求（用她自己的内胆，按量计费，每日最多 50 次），改不动就原样发。应用后即时生效' },
+    { path: 'replyGuard.rewrite.maxAttempts', label: '最多改几遍', type: 'int', unit: '遍', group: GUARD_GROUP, dflt: 2,
+      hint: '1~3，不填按 2。每遍改完重新判定，改干净就停' },
+  ];
+}
+// 卡片顶部的说明：规则一句话 + 适配器此刻认的开关（/stats 里的 replyGuard，现读配置）。运行态是"开关真的生效了"的凭据：
+// 适配器在线却没有这个字段 = 跑的还是没带这次更新的代码，要先重启才认这里的开关
+function guardCardNote() {
+  const style = 'padding:8px 14px 0;font-size:10.5px;line-height:1.6;color:var(--mute)';
+  const rule = '她的回复发出去之前先过一遍规则表：人设雷点、烂梗、链接、长句、群管家腔，外加出厂保险 5 条。判定是纯正则、零 token，命中只留痕（fish-adapter/logs/reply-guard.jsonl），不改动回复。';
+  const g = cfgState.guard;
+  let run;
+  if (!g?.online) run = '适配器离线——连上后显示';
+  else if (!g.stats) run = '<b style="color:var(--warn)">适配器还没重启加载这次更新的代码</b>——这里的开关要重启适配器后才认';
+  else {
+    const s = g.stats;
+    const on = (v, text) => `<b style="color:${v ? 'var(--ok)' : 'var(--mute)'}">${text}</b>`;
+    run = `判定 ${on(s.enabled === true, s.enabled === true ? '开' : '关')} · 改稿 ${on(s.rewrite?.enabled === true, s.rewrite?.enabled === true ? `开（最多 ${s.rewrite.maxAttempts} 遍）` : '关')} · 今日已改稿 ${s.todayRewrites ?? 0} 次`;
+  }
+  return `<div style="${style}">${rule}<br>适配器当前：${run}</div>`;
+}
+function renderGuardCard() {
+  return `<div class="cfg-card" id="cfg-card-guard">
+    <div class="card-head"><h2>${GROUPS[GUARD_GROUP]}</h2></div>
+    <div>${guardCardNote()}</div>
+    <div class="cfg-body">
+      ${guardDefs().map((f) => renderRow([f], { [f.path]: getPath(cfgState.original, f.path) ?? f.dflt })).join('')}
+    </div>
+  </div>`;
+}
+
+const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null, searchProviders: {}, viewSearchProvider: null, searchKeyClear: false, searchEngineDraft: undefined, guard: null }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态；searchProviders = 搜索供应商档案（/api/config 下发）；viewSearchProvider = 页面当前选的搜索服务商（null = 配置里的那个）；searchKeyClear = 换了密钥归属不同的一家后，密钥框被清空、要把"清空"一起提交；searchEngineDraft = 换过家之后引擎行显示的值（undefined = 按配置原值）；guard = 适配器此刻认的出口质量闸开关（{ online, stats }，stats = /stats 的 replyGuard，适配器没带这次代码时为 null）
 // 各链路模式下聊天模型组、自检模型组、日记 ZCode 组的未应用修改（值 = 当时表单里的字符串）：切到另一条链路看一眼再切回来，不改丢。
 // 直连的聊天组按供应商各存一份（'direct:zhipu' / 'direct:deepseek' / 'direct:custom'）——各家的模型名不通用，不能跨家保留
 const modelDraft = { zcode: null, selfcheck: null, diary: null, learn: null };
@@ -1151,6 +1193,7 @@ function groupRows(gi) {
 }
 function renderCard(gi) {
   if (gi === SEARCH_GROUP) return renderSearchCard();
+  if (gi === GUARD_GROUP) return renderGuardCard();
   return `<div class="cfg-card">
     <div class="card-head"><h2>${GROUPS[gi]}</h2></div>
     <div class="cfg-body">${groupRows(gi).map((r) => renderRow(r)).join('')}</div>
@@ -1254,6 +1297,8 @@ async function loadConfig(reload) {
   cfgState.baseUrl = null;
   // 模型组按配置文件里的唤醒链路显示；适配器实际上报的 transport（cfgState.patrol）另存，两者不一致时卡片顶部提示
   cfgState.patrol = h?.data?.adapter?.patrol ?? null;
+  // 出口质量闸的运行态：适配器在线却没有 replyGuard 字段 = 还没重启加载这次更新的代码（卡片顶部照实说）
+  cfgState.guard = { online: h?.data?.adapter?.online === true, stats: h?.data?.adapter?.replyGuard ?? null };
   const direct = d.config.glmDirect?.enabled === true;
   cfgState.baseVersion = d.baseVersion;
   cfgState.original = d.config;
@@ -1508,9 +1553,22 @@ async function applyConfig() {
     // 动了搜索走哪家或搜索密钥：同样是重启后才换；搜索卡里显示的是配置里的值，适配器实际在跑的那家要等重启
     const searchTouched = patch[SEARCH_PROVIDER_PATH] !== undefined || patch[SEARCH_KEY_PATH] !== undefined;
     const searchNow = patch[SEARCH_PROVIDER_PATH] ?? cfgState.original?.search?.provider ?? SEARCH_FOLLOW;
-    b.innerHTML = `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——适配器的配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching !== undefined || patch['glmDirect.provider'] !== undefined ? `<br>唤醒链路将在重启后是「${route}」。` : ''}${rekeyed ? '<br>直连密钥已更新。' : ''}${willDirect && directTouched ? '<br>写日记不用等重启：下次点「写今日日记」就按新配置走。' : ''}${searchTouched ? `<br>联网搜索将在重启后走${esc(searchProviderName(searchNow))}。` : ''}
-      <button class="btn sm" id="cfg-restart" style="margin-left:10px">现在重启适配器</button>`;
-    document.querySelector('#cfg-restart').addEventListener('click', () => doRestart());
+    // 出口质量闸的字段是适配器现读的：应用后即时生效。只改了它就不提"重启后生效"，免得白重启一次；混着别的字段时
+    // 另补一句，免得让人以为它也要等重启。适配器还没带这次更新的代码时（重启后才带）照实说——开关先存着，重启后才认。
+    // 要在 loadConfig 刷新 cfgState.guard 之前算（重启不会发生在这两句之间，旧值有效）
+    const guardKeys = Object.keys(patch).filter((k) => k.startsWith('replyGuard.'));
+    const onlyGuard = guardKeys.length > 0 && guardKeys.length === Object.keys(patch).length;
+    const guardLoaded = cfgState.guard?.stats != null;
+    const guardHot = '出口质量闸的开关是适配器现读的配置';
+    const guardNote = !guardKeys.length ? ''
+      : guardLoaded
+        ? (onlyGuard ? `——${guardHot}，<b>已即时生效，不用重启</b>。` : `<br>${guardHot}，已即时生效，不用等重启。`)
+        : (onlyGuard ? `——${guardHot}，但适配器还没重启加载这次更新的代码，<b>重启适配器后才生效</b>。` : `<br>${guardHot}，但适配器还没加载这次更新的代码，重启后才认。`);
+    const restartBtn = onlyGuard && guardLoaded ? '' : '<button class="btn sm" id="cfg-restart" style="margin-left:10px">现在重启适配器</button>';
+    b.innerHTML = onlyGuard
+      ? `<b>已写入</b>（备份 ${esc(r.data.backupId)}）${guardNote}${restartBtn}`
+      : `<b>已写入</b>（备份 ${esc(r.data.backupId)}）——适配器的配置是启动时读一次的快照，<b>重启适配器后生效</b>。${switching !== undefined || patch['glmDirect.provider'] !== undefined ? `<br>唤醒链路将在重启后是「${route}」。` : ''}${rekeyed ? '<br>直连密钥已更新。' : ''}${willDirect && directTouched ? '<br>写日记不用等重启：下次点「写今日日记」就按新配置走。' : ''}${searchTouched ? `<br>联网搜索将在重启后走${esc(searchProviderName(searchNow))}。` : ''}${guardNote}${restartBtn}`;
+    document.querySelector('#cfg-restart')?.addEventListener('click', () => doRestart());
     await loadConfig();
   } catch (e) {
     toast('应用失败：' + e.message);

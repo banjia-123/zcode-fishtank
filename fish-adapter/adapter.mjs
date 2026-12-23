@@ -14,7 +14,7 @@ import { hotJson, loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
-import { guardedText } from './wake/reply-guard.mjs';
+import { guardStats, guardedText } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
@@ -462,6 +462,9 @@ const server = createServer((req, res) => {
             // usable=false 时 reason 说明差在哪；paused=true 时 pauseReason 说明为什么暂停、到几点
             search: { ...searchState, ...(searchClient ? { ...searchClient.stats(), pauseReason: searchClient.available().reason } : {}) },
           },
+          // 出口质量闸（2026-12-23）：{ enabled, rewrite: { enabled, maxAttempts, maxPerDay }, todayRewrites }——都是现读
+          // config 的，控制台配置页的「出口质量闸」卡靠它显示适配器此刻认的开关。挂在顶层：它是出站侧的，不归巡逻
+          replyGuard: guardStats(),
           quotas: {
             wakes: wakeStats ? wakeStats() : null, // { active, queued, dailyWakes, maxDailyWakes, privateWakes, privateMaxPerDay }
             says: outbound.stats(),                // { dailyCount, maxDailyTotal, roll }

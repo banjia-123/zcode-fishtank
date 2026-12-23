@@ -434,6 +434,21 @@ function readRewriteCfg() {
   } catch { return { enabled: false, maxAttempts: 2, maxPerDay: 50 }; }
 }
 
+/**
+ * 给控制台 /stats 用的运行态（现读配置，不缓存；永不抛）：页面靠它显示"适配器进程此刻认的开关"，
+ * 也是"开关真的生效了"的凭据。没带这段代码的适配器 /stats 里没有 replyGuard 字段，页面据此提示要先重启。
+ * todayRewrites = 当日已发的改稿请求数（每日保险用的那个计数，与 bumpDay 同口径：按 UTC 日期，跨日清零）。
+ */
+export function guardStats() {
+  const rc = readRewriteCfg();
+  let todayRewrites = 0;
+  try {
+    const j = JSON.parse(readFileSync(DAY_FILE, 'utf8'));
+    if (j?.day === new Date().toISOString().slice(0, 10)) todayRewrites = Number(j.n) || 0;
+  } catch { /* 没有计数文件 = 今天还没改过稿 */ }
+  return { enabled: enabledOf(), rewrite: { ...rc }, todayRewrites };
+}
+
 function appendLine(obj) {
   try { appendFileSync(GUARD_LOG, JSON.stringify(obj) + '\n'); } catch { /* 留痕失败不影响主流程 */ }
 }
@@ -462,7 +477,9 @@ export async function guardedText({ text, meta = {}, cfg, fetchImpl }) {
       const rep2 = evaluateRuleTable(stripFishMarks(cand), compiledOf(), { attempt });
       cur = cand;
       curRep = rep2;
-      appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite', attempt, dirty: rep2.dirty, hits: rep2.hits.map((h) => ({ id: h.id, n: h.count })), usage: rr.usage, ms: Date.now() - t0 });
+      // 留痕带正文：before 只在第一遍记（那是首稿），after 是这一遍的改稿版——看改稿改得对不对、有没有改过头，
+      // 得对着原文看；光有"命中哪条 / 改了几遍 / 耗时用量"看不出来（2026-12-23 控制台加开关时补）
+      appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite', attempt, before: attempt === 1 ? clean : undefined, after: cand, dirty: rep2.dirty, hits: rep2.hits.map((h) => ({ id: h.id, n: h.count })), usage: rr.usage, ms: Date.now() - t0 });
       base.rewrite.push({ attempt, dirty: rep2.dirty, ms: Date.now() - t0 });
       if (!rep2.dirty) break;
     } catch (e) {

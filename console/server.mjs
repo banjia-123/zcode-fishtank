@@ -169,12 +169,15 @@ async function apiHealth() {
   const stats = await fetchAdapter('/stats', 2500);
   if (stats && stats.status === 200 && stats.body && stats.body.ok) {
     const d = stats.body;
-    return {
-      adapter: {
-        online: true, ms: Date.now() - t0, pid: d.pid, uptimeMs: d.uptimeMs, mode: d.mode,
-        patrol: d.patrol, quotas: d.quotas, health: d.health,
-      },
-    };
+      return {
+        adapter: {
+          online: true, ms: Date.now() - t0, pid: d.pid, uptimeMs: d.uptimeMs, mode: d.mode,
+          patrol: d.patrol, quotas: d.quotas, health: d.health,
+          // 出口质量闸的运行态（适配器现读的开关 + 今日改稿数）。没带这段代码的适配器没有这个字段 → undefined，
+          // 序列化时自动消失，页面据此提示"要先重启适配器"
+          replyGuard: d.replyGuard,
+        },
+      };
   }
   const h = await fetchAdapter('/health', 1500);
   return { adapter: { online: Boolean(h && h.status === 200 && String(h.body).trim() === 'ok'), ms: Date.now() - t0 } };
@@ -483,7 +486,8 @@ function apiSendSessions() {
 }
 // 字段白名单（v2 §8.1）：不在表里的 PATCH 一律 403 E_FORBIDDEN_POLICY——顺带挡住
 // "改零工具黑名单/allowAllWhenEmpty/bridge.mode" 等红线字段（它们根本不进表）。
-// 除 secret 外全部需重启生效（适配器是启动读一次的快照）。
+// 除 secret 外全部需重启生效（适配器是启动读一次的快照）——唯一的例外是出口质量闸（replyGuard.*）：
+// 适配器现读 config，应用后下一轮回复就按新设置走（见下）。
 const SCHEMA = {
   'botName': { type: 'string', max: 20 },
   'ownerQQ': { type: 'string', max: 20 },
@@ -533,6 +537,12 @@ const SCHEMA = {
   'search.maxPerWake': { type: 'int', min: 1, max: 3 },
   'search.maxResults': { type: 'int', min: 1, max: 10 },
   'search.maxSnippetChars': { type: 'int', min: 100, max: 1000 },
+  // 出口质量闸（2026-12-22 判定留痕，12-23 旁路改稿）：判定开关 / 改稿开关 / 改稿遍数可在页面上改。这三项是适配器
+  // 现读 config 的（wake/reply-guard.mjs），应用后即时生效、不用重启——与其它字段的"重启后生效"不同，提示见 apiPatchConfig。
+  // enabled 不写 = 开；rewrite.enabled 不写 = 关（改稿要主人看观察期数据后拍板）；遍数与适配器同一口径 1~3
+  'replyGuard.enabled': { type: 'bool' },
+  'replyGuard.rewrite.enabled': { type: 'bool' },
+  'replyGuard.rewrite.maxAttempts': { type: 'int', min: 1, max: 3 },
   'private.maxPerDay': { type: 'int', min: 1, max: 200 },
   'maintenance.pruneAfterMin': { type: 'int', min: 5, max: 1440 },
   'maintenance.activeGraceMin': { type: 'int', min: 1, max: 120 },
@@ -801,6 +811,21 @@ async function apiPatchConfig(body) {
     if (!probe.ok) {
       if (after('glmDirect.enabled') === true) throw httpErr(400, 'E_PROBE_FAILED', `直连实测没通过，没有应用：${probe.error}`);
       warnings.push(`直连密钥 / 模型实测没通过（${probe.error}）——现在走的是经 ZCode，不影响运行；切到直连之前请先检查`);
+    }
+  }
+  // —— 出口质量闸（2026-12-23 控制台开关）：判定 / 改稿 / 遍数是适配器现读 config 的，应用后下一轮回复就按新设置走——
+  // 这一段不套"重启适配器后生效"的口径，说清楚免得白重启。改稿以判定命中为前提：判定关着，改稿开着也不会跑。
+  // 改稿请求按直连那一组（glmDirect 的供应商 / 密钥 / 模型）发：没填时改稿会失败并原样发出，所以提醒，不拦
+  if (diff.some((d) => d.path.startsWith('replyGuard.'))) {
+    warnings.push('出口质量闸的开关是适配器现读的配置：应用后下一轮回复就按新设置走，不用重启适配器');
+    if (applied('replyGuard.rewrite.enabled') === true) {
+      if (applied('replyGuard.enabled') === false) {
+        warnings.push('判定留痕是关的：改稿以判定命中为前提，这样开着也不会改稿——把「判定留痕」一起打开才生效');
+      } else {
+        const tries = Math.min(3, Math.max(1, Number(applied('replyGuard.rewrite.maxAttempts')) || 2));
+        warnings.push(`旁路改稿用她自己的内胆（与唤醒同一组供应商 / 密钥 / 模型），按量计费：每条命中的回复最多改 ${tries} 遍，每日最多 50 次；每一遍的耗时与用量记在 fish-adapter/logs/reply-guard.jsonl`);
+        if (!filled(applied('glmDirect.apiKey')) || !filled(applied('glmDirect.model'))) warnings.push('改稿请求按直连那一组的配置发：glmDirect 的密钥或模型没填，改稿会失败并原样发出（等于没开）');
+      }
     }
   }
   if (after('patrol.maxDailyWakes') > 300) warnings.push(`思考额度 ${after('patrol.maxDailyWakes')}/天 偏高——按当前单价每天成本可能明显上升`);
