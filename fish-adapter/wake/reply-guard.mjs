@@ -12,13 +12,15 @@
 //   （{ rules: [...] }，控制台编辑写的就是它），按内容缓存热读，保存后下一轮生效。
 // 豁免：模型输出里的适配器占位标记（[表情: xxx.jpg]、[无语.png]、[SILENT]、[图片: …]）先摘再判
 //   ——那是适配器与协议的话，不是她说的；正文里的普通中文方括号不受影响。
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hotJson, log, ROOT_DIR } from '../lib/util.mjs';
+import { directBaseUrlOf, directProviderOf } from './providers.mjs';
 
 const CONFIG_FILE = join(ROOT_DIR, 'config.json'); // 与 outbound 的 emojiGate/typing 同源
 const RULES_FILE = join(ROOT_DIR, 'reply-rules.json');
 const GUARD_LOG = join(ROOT_DIR, 'logs', 'reply-guard.jsonl');
+const DAY_FILE = join(ROOT_DIR, 'state', 'reply-guard-day.json');
 
 /** 判定位置。全句 / 句首 / 句尾 / 词边界（标点与空白）。 */
 export const POSITION = { anywhere: 'anywhere', sentenceHead: 'sentenceHead', sentenceTail: 'sentenceTail', boundary: 'boundary' };
@@ -314,6 +316,59 @@ export function renderRuleLine(r) {
   return '**' + (r.tag || r.id) + '**：' + (r.hint || '') + (need ? '。' + need : '') + ex;
 }
 
+/** 退稿说明：每条命中念一行（硬规则在前），频率与次数规则不给例子，免得模型只改被点名的句子。 */
+function hitNotes(report) {
+  const lines = [];
+  for (const h of report.hits) {
+    let text = '· [' + (h.severity === 'red' ? '硬规则' : '软规则') + '] ' + renderRuleLine(h.rule);
+    if (!h.rule?.rate && Array.isArray(h.examples) && h.examples.length) {
+      text += ' 命中 ' + h.count + ' 处：' + h.examples.map((s) => '「' + s + '」').join('、');
+    }
+    lines.push(text);
+  }
+  return lines.join('\n');
+}
+
+const REWRITE_LEAD = [
+  '你刚要说出去的话被出口检查拦下来了，还没发出去。本次只改表达，不改原意：',
+  '保持人设（冷淡底色，吐槽习惯，自称吾，按句分行，短即正义），',
+  '禁止加"喵/捏/嗷"这类语气词，禁止温情客套，禁止总结收尾。软规则=建议改，硬规则=必须改，不改就还会被退回来。',
+].join('\n');
+const REWRITE_TAIL = [
+  '【例外】必须提到禁用词本身时用 banned[词] 包上，出口检查会整段摘掉再判，不会误伤；只许用于引用禁用词。',
+  '【排版】按句分行，短即正义。不用 markdown 标题、列表、加粗；表情占位标记（[表情: …]）照原样保留。',
+  '只输出改后的正文，不要解释，不要输出任何别的标记。',
+].join('\n');
+
+function buildRewritePrompt(text, report) {
+  return REWRITE_LEAD + '\n命中的规则：\n' + hitNotes(report) + '\n\n' + REWRITE_TAIL + '\n待改的正文：\n' + text;
+}
+
+/**
+ * 改稿的一次模型调用：按 glmDirect 档案拼 OpenAI 兼容请求（与 wake/direct.mjs 同一套档案规则），
+ * 非流式、纯文本输出——不发 response_format（那是任务链路的 JSON 约定），改稿要的就是正文本身。
+ * 自带 60 秒超时；失败原样抛出，fail-open 归调用方。
+ */
+export async function rewriteCall({ prompt, cfg, fetchImpl }) {
+  const doFetch = fetchImpl ?? fetch;
+  const g = cfg?.glmDirect ?? {};
+  const P = directProviderOf(cfg);
+  const body = { model: g.model ?? '', stream: false, messages: [{ role: 'user', content: prompt }] };
+  if (P.thinking) body.thinking = P.thinking;
+  if (P.effortParam && (g.reasoningEffort || P.effortDefault)) body[P.effortParam] = g.reasoningEffort || P.effortDefault;
+  const res = await doFetch(directBaseUrlOf(cfg).replace(/\/+$/, '') + '/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${String(g.apiKey ?? '')}` },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status + '：' + (await res.text()).slice(0, 160));
+  const j = await res.json();
+  const reply = String(j?.choices?.[0]?.message?.content ?? '').trim();
+  if (!reply) throw new Error('改稿返回空正文');
+  return { reply, usage: j?.usage ?? null };
+}
+
 // ── 规则表加载：reply-rules.json 存在且校验通过则整表覆盖，否则用内置默认 ──
 // 缓存挂在 readCached 的内容缓存上：文件内容没变时 hotJson 返回同一份解析对象，引用没变就不重编译；
 // 文件一改，新引用触发重编译——控制台保存后下一轮生效，不用重启
@@ -335,13 +390,14 @@ function enabledOf() {
 }
 
 /**
- * 出口判定（logOnly）：永不抛错、永不拦截。判定对象是进入出站链的整条回复（占位标记已摘）。
- * 首稿、打回重写版、延迟重试、试聊台四条链路都从 adapter.mjs 的出站包装走这里。
+ * 出口判定：永不抛错。判定对象是进入出站链的整条回复（占位标记已摘）。
+ * 首稿、打回重写版、延迟重试、试聊台四条链路都从 guardedText 走这里。
+ * @returns {{ report: object, dirty: boolean } | null} enabled=false / 空文本 / 判定失败时返回 null
  */
 export function judgeReply(text, meta = {}) {
   try {
-    if (!enabledOf()) return;
-    if (typeof text !== 'string' || !text.trim()) return;
+    if (!enabledOf()) return null;
+    if (typeof text !== 'string' || !text.trim()) return null;
     const report = evaluateRuleTable(stripFishMarks(text), compiledOf());
     const line = {
       ts: new Date().toISOString(),
@@ -352,9 +408,72 @@ export function judgeReply(text, meta = {}) {
       hits: report.hits.map((h) => ({ id: h.id, tag: h.label, sev: h.severity, n: h.count, ex: h.examples })),
     };
     appendFileSync(GUARD_LOG, JSON.stringify(line) + '\n');
+    return { report, dirty: report.dirty };
   } catch (e) {
     try { log('reply-guard', 'WARN 判定失败（不影响发送）：' + String(e.message ?? e).slice(0, 120)); } catch { /* 连日志都写不了就算了 */ }
+    return null;
   }
+}
+
+/** 每日改稿次数保险（防误伤风暴时改稿请求×3）：当日计数满就不再发改稿请求，fail-open。 */
+function bumpDay() {
+  const day = new Date().toISOString().slice(0, 10);
+  let n = 0;
+  try { const j = JSON.parse(readFileSync(DAY_FILE, 'utf8')); if (j.day === day) n = j.n; } catch { /* 新的一天或没有文件 */ }
+  n++;
+  try { writeFileSync(DAY_FILE, JSON.stringify({ day, n })); } catch { /* 计数写失败不影响本次改稿 */ }
+  return n;
+}
+
+/** 改稿开关（缺省关——第 5 天的约定：实现不等于启用，启用要主人看观察期数据后拍板）。 */
+function readRewriteCfg() {
+  try {
+    const d = hotJson(CONFIG_FILE, (r) => r.replyGuard?.rewrite) ?? {};
+    const n = Number(d.maxAttempts);
+    return { enabled: d.enabled === true, maxAttempts: Number.isFinite(n) ? Math.min(3, Math.max(1, n)) : 2, maxPerDay: 50 };
+  } catch { return { enabled: false, maxAttempts: 2, maxPerDay: 50 }; }
+}
+
+function appendLine(obj) {
+  try { appendFileSync(GUARD_LOG, JSON.stringify(obj) + '\n'); } catch { /* 留痕失败不影响主流程 */ }
+}
+
+/**
+ * 出站包装的完整流程（2026-12-23 第 5 天）：剥入站占位 → 判定留痕 → dirty 且改稿开着 → 旁路改稿
+ * （另发一次模型请求，最多 maxAttempts 遍，每遍重判——软规则在改稿稿里退化为提醒，防死循环）→
+ * 无论改没改成都返回要发的文本（fail-open：改稿失败/超时/空正文，用首稿或上一遍的稿）。
+ * 改稿不占唤醒额度、不进会话历史；每日次数有保险（maxPerDay=50）。
+ */
+export async function guardedText({ text, meta = {}, cfg, fetchImpl }) {
+  const clean = stripInboundEcho(text);
+  const rep = judgeReply(clean, meta);
+  const base = { text: clean, report: rep ? rep.report : null, rewrite: [] };
+  if (!rep?.dirty) return base;
+  const rc = readRewriteCfg();
+  if (!rc.enabled) return base;
+  let cur = clean;
+  let curRep = rep.report; // 引擎口径（hits/sentences/dirty）：改稿说明与重判都用它
+  for (let attempt = 1; attempt <= rc.maxAttempts; attempt++) {
+    if (bumpDay() > rc.maxPerDay) { appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite-skip', why: '当日改稿次数已满' }); break; }
+    const t0 = Date.now();
+    try {
+      const rr = await rewriteCall({ prompt: buildRewritePrompt(cur, curRep), cfg, fetchImpl });
+      const cand = stripInboundEcho(rr.reply);
+      const rep2 = evaluateRuleTable(stripFishMarks(cand), compiledOf(), { attempt });
+      cur = cand;
+      curRep = rep2;
+      appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite', attempt, dirty: rep2.dirty, hits: rep2.hits.map((h) => ({ id: h.id, n: h.count })), usage: rr.usage, ms: Date.now() - t0 });
+      base.rewrite.push({ attempt, dirty: rep2.dirty, ms: Date.now() - t0 });
+      if (!rep2.dirty) break;
+    } catch (e) {
+      appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite-error', attempt, why: String(e.message ?? e).slice(0, 160) });
+      base.rewrite.push({ attempt, error: String(e.message ?? e).slice(0, 120) });
+      break; // fail-open：改不动就用当前稿（首稿或上一遍）
+    }
+  }
+  base.text = cur;
+  base.report = curRep;
+  return base;
 }
 
 /** 摘掉适配器占位标记：那不是她说的正文。普通中文方括号与【】不受影响。 */

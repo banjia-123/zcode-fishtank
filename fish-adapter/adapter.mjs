@@ -14,7 +14,7 @@ import { hotJson, loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
-import { judgeReply, stripInboundEcho } from './wake/reply-guard.mjs';
+import { guardedText } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
@@ -407,17 +407,19 @@ if (PATROL) {
 const inbound = createInbound(cfg, onebot, patrolPeers);
 const outbound = createOutbound(cfg, onebot, inbound.state);
 
-// 出口质量闸（2026-12-22，wake/reply-guard.mjs）：出站包装——进入出站链的整条回复先过一遍规则表，
-// 只判定只留痕（logs/reply-guard.jsonl），不改稿不改发送；judgeReply 内部永不抛错。首稿、打回重写版、
-// 延迟重试、/outbound/test 四条链路都从这一个包装走，判定口径一致。
+// 出口质量闸（2026-12-22，wake/reply-guard.mjs）：出站包装——进入出站链的整条回复先剥入站占位回声，
+// 再过规则表（判定留痕 logs/reply-guard.jsonl）。首稿、打回重写版、延迟重试、/outbound/test 四条链路
+// 都从这一个包装走，判定口径一致。
 // 12-22 泄漏事故补丁：入站占位（[图片: 下载失败] 这类）被她模仿着输出、字面漏进群里——剥除后再判再发
-// （入站专用标记只属于入站侧，她的输出里出现就是回声；[表情: …] 是出站发图通道，不剥）
-const guardProcess = (baseMeta) => (text, extra) => {
+// （入站专用标记只属于入站侧，她的输出里出现就是回声；[表情: …] 是出站发图通道，不剥）。
+// 12-23 旁路改稿：dirty 且开关开着时另发一次改稿请求（用她自己的内胆），改后重判，最多 2 遍，
+// 改不动就发当前稿（fail-open）。开关默认关——启用等观察期数据，主人拍板（config.replyGuard.rewrite.enabled）
+const guardProcess = (baseMeta) => async (text, extra) => {
   const meta = extra ? { ...baseMeta, ...extra } : baseMeta;
-  const clean = stripInboundEcho(text);
-  judgeReply(clean, meta);
-  return outbound.processMessage({ text: clean }, meta);
+  const g = await guardedText({ text, meta, cfg });
+  return outbound.processMessage({ text: g.text }, meta);
 };
+log('boot', '出口质量闸已挂：判定留痕 logOnly；旁路改稿开关默认关（config.replyGuard.rewrite.enabled，改配置不用重启）');
 onebot.onEvent = (event) => inbound.handle(event);
 
 // —— HTTP 服务：接收 ZCode 出站回调 ——

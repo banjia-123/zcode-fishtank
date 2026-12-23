@@ -4,10 +4,10 @@
 //       reply-rules.json 覆盖内置表与坏文件回落 / enabled 开关 / 留痕文件 / judgeReply 永不抛错
 // 跑法：node test-reply-guard.mjs，退出码 0 = 全过
 import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
+import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
 
 let pass = 0, fail = 0;
 function ok(cond, name, detail = '') {
@@ -169,6 +169,92 @@ console.log('RG9 入站占位回声剥除');
   ok(stripInboundEcho('笔记[1]与【全角】都在') === '笔记[1]与【全角】都在', 'RG9f 普通方括号与【】不受影响');
   const judged = judge(leaked);
   ok(!judged.hits.length, 'RG9g 剥后的泄漏原文过规则表全干净（无副作用误伤）');
+}
+
+// ── RG10 旁路改稿（12-23 第 5 天；开关默认关，本组显式打开；模型端点是测试假体，不出本机）──
+console.log('RG10 旁路改稿');
+{
+  const cfg = { glmDirect: { provider: 'zhipu', apiKey: 'sk-test-guard', model: 'glm-test', reasoningEffort: 'low' } };
+  const cfgPath = join(STATE_ROOT, 'config.json');
+  const setCfg = (rewrite) => writeFileSync(cfgPath, JSON.stringify({ replyGuard: { enabled: true, rewrite } }));
+  const dayPath = join(STATE_ROOT, 'state', 'reply-guard-day.json');
+  const mkFetch = (bodies) => {
+    const calls = [];
+    const impl = async (url, init) => {
+      calls.push({ url: String(url), body: JSON.parse(init.body), auth: init.headers.Authorization });
+      const content = bodies[Math.min(calls.length - 1, bodies.length - 1)];
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content } }], usage: { total_tokens: 50 } }), text: async () => '' };
+    };
+    impl.calls = calls;
+    return impl;
+  };
+  const lastLine = () => JSON.parse(readFileSync(join(STATE_ROOT, 'logs', 'reply-guard.jsonl'), 'utf8').split('\n').filter(Boolean).at(-1));
+
+  setCfg({ enabled: true });
+  {
+    const fetchImpl = mkFetch(['累了就睡。']);
+    const g = await guardedText({ text: '辛苦啦，注意休息！', meta: { chatId: 'g:777', source: 'patrol' }, cfg, fetchImpl });
+    ok(g.text === '累了就睡。', 'RG10a 触发改稿：发出的是改稿版', JSON.stringify(g).slice(0, 120));
+    ok(fetchImpl.calls.length === 1, 'RG10b 一次改稿请求');
+    const body = fetchImpl.calls[0].body;
+    ok(fetchImpl.calls[0].url.includes('chat/completions') && body.model === 'glm-test' && body.messages[0].content.includes('人设雷点') && body.messages[0].content.includes('待改的正文'), 'RG10c 请求：档案端点 + 命中说明 + 待改正文');
+    ok(fetchImpl.calls[0].auth === 'Bearer sk-test-guard', 'RG10d 密钥走请求头（假体拦在本地）');
+    ok(body.stream === false && body.response_format === undefined, 'RG10e 非流式纯文本（不带任务链路的 JSON 约定）');
+    const line = lastLine();
+    ok(line.phase === 'rewrite' && line.attempt === 1 && line.dirty === false && line.usage?.total_tokens === 50, 'RG10f 改稿留痕：attempt / 重判结果 / usage', JSON.stringify(line).slice(0, 160));
+  }
+  {
+    const fetchImpl = mkFetch(['还是辛苦啦。', '累了就睡。']);
+    const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl });
+    ok(fetchImpl.calls.length === 2 && g.text === '累了就睡。', 'RG10g 第一遍仍脏：第二遍改干净', JSON.stringify(g.rewrite));
+    ok(lastLine().attempt === 2, 'RG10h 第二遍留痕');
+  }
+  {
+    const fetchImpl = mkFetch(['还是辛苦啦。', '仍然辛苦啦。']);
+    const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl });
+    ok(fetchImpl.calls.length === 2 && g.text === '仍然辛苦啦。', 'RG10i 两遍上限：发最后一版（fail-open）');
+  }
+  {
+    const boom = async () => { throw new Error('超时'); };
+    const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl: boom });
+    ok(g.text === '辛苦啦' && g.rewrite[0]?.error, 'RG10j 改稿请求失败：fail-open 发首稿', JSON.stringify(g.rewrite));
+    ok(lastLine().phase === 'rewrite-error', 'RG10k 失败留痕');
+  }
+  {
+    const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl: mkFetch(['   ']) });
+    ok(g.text === '辛苦啦', 'RG10l 改稿返回空正文：fail-open');
+  }
+  {
+    setCfg(undefined);
+    let called = 0;
+    const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl: async () => { called++; return { ok: true, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
+    ok(called === 0 && g.text === '辛苦啦', 'RG10m 改稿开关缺省关：不调模型');
+    setCfg({ enabled: true, maxAttempts: 99 });
+    const fetchImpl = mkFetch(['还是辛苦啦。', '仍旧辛苦啦。', '依旧辛苦啦。']);
+    const g2 = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl });
+    ok(fetchImpl.calls.length === 3, 'RG10n maxAttempts 钳到 3：三遍后停');
+  }
+  {
+    const fetchImpl = mkFetch(['各有千秋吧。']);
+    const g = await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl });
+    ok(g.text === '各有千秋吧。' && !g.report.dirty, 'RG10o 改稿版只剩软命中：attempt≥1 不判脏，就此停住');
+  }
+  {
+    mkdirSync(join(STATE_ROOT, 'state'), { recursive: true });
+    writeFileSync(dayPath, JSON.stringify({ day: new Date().toISOString().slice(0, 10), n: 50 }));
+    let called = 0;
+    await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl: async () => { called++; return { ok: true, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
+    ok(called === 0, 'RG10p 当日改稿次数满：不再请求（保险）');
+    ok(lastLine().phase === 'rewrite-skip', 'RG10q 跳过留痕');
+    rmSync(dayPath);
+  }
+  {
+    let called = 0;
+    const g = await guardedText({ text: '[图片: 下载失败]图都加载不出来', meta: {}, cfg, fetchImpl: async () => { called++; return { ok: true, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
+    ok(called === 0 && !g.text.includes('[图片'), 'RG10r 占位先剥再判：干净的剥后文本不触发改稿');
+  }
+  setCfg(undefined);
+  rmSync(cfgPath);
 }
 
 console.log(`\n${fail ? '✗' : '✓'} test-reply-guard：${pass} 过 / ${fail} 挂`);
