@@ -270,10 +270,12 @@ function renderOverview() {
     for (let h = 0; h < 24; h++) {
       const inNight = ss >= 0 && (ss <= se ? (h >= ss && h < se) : (h >= ss || h < se));
       const pct = (hours[h] / maxH) * 100;
-      // 柱高用像素内联（150px 容器，1%=1.5px；有数据至少 3px 可见）——
-      // 百分比高度在 grid 行高 auto + align-items:end 下会塌陷为 0（实测柱子全不可见的根因）
-      const px = Math.max(hours[h] > 0 ? 3 : 0, Math.round((hours[h] / maxH) * 150));
-      bars += `<div class="bar ${inNight ? 'night-bar' : ''} ${hours[h] === 0 ? 'zero' : ''}" title="${hhmm(h)} · ${hours[h]} 次唤醒"><i style="height:${px}px"></i></div>`;
+      // 柱高用 calc(var(--bar-h) * 比例) 内联（--bar-h 挂在 .chart 上；2026-12-23 第二轮把图框从写死的 150px 抬到 280px，
+      // 并让左卡把富余高度给图表区，柱子跟着 --bar-h 一起长高）。不用百分比高度——那在 grid 行高 auto + align-items:end 下
+      // 会塌陷为 0（实测柱子全不可见的根因）；有数据的柱子至少 3px 可见
+      const ratio = Math.round((hours[h] / maxH) * 1000) / 1000;
+      const hCss = hours[h] > 0 ? `max(3px,calc(var(--bar-h) * ${ratio}))` : '0';
+      bars += `<div class="bar ${inNight ? 'night-bar' : ''} ${hours[h] === 0 ? 'zero' : ''}" title="${hhmm(h)} · ${hours[h]} 次唤醒"><i style="height:${hCss}"></i></div>`;
     }
     $('#chart').innerHTML = (ss >= 0
       ? `<div class="night" style="left:calc(26px + ${(ss <= se ? ss : 0) / 24} * (100% - 26px)); width:calc(${(ss <= se ? se - ss : 24 - ss + se) / 24} * (100% - 26px))"></div>`
@@ -1276,6 +1278,89 @@ function switchedNote() {
   return `<div style="${style}">已换成「${esc(directName(id))}」：接口地址换成它的默认，聊天 · 日记的模型换成它清单里的（可以再选）。<b>密钥必须换成这家的</b>——上一家保存的密钥不会发给新供应商，没填新密钥之前「直连」是灰的。应用后要点「现在重启适配器」才生效。</div>`;
 }
 
+// ── 配置页分列（2026-12-23 第二轮）──
+// 原来靠 CSS columns:2 瀑布流：卡高随内容和视口变、按顺序填，短的那一列下面会留一大块空洞（实测左列比右列短 318px）。
+// 改成脚本分列：渲染之后量每张卡在"一列宽"下的实际高度，再挑两列高度差最小的分法（卡只有七八张，直接枚举 2^n 种；
+// 超过 12 张退回贪心）。每列内部仍按原有顺序排。
+// 只决定"卡放在哪一列"——卡内部的 DOM、data-path、槽位 id 一律不动，表单收集（collectPatch）/ 预览 / 应用都不受影响；
+// 卡片只做 appendChild / insertBefore 搬家、不重建，卡里已填的值与已展开的状态都留着。
+let cfgCardOrder = []; // 卡片的原始顺序（loadConfig 整块重画后按 DOM 顺序重记）
+const CFG_TWO_COL = '(min-width:1101px)'; // 与 style.css 的 @media (max-width:1100px) 是同一个断点
+// 把一列里的卡片摆成给定顺序：已经在位的卡片不动（少动 DOM，正在输入的控件不丢焦点）
+function placeCfgCards(col, want) {
+  let node = col.firstElementChild;
+  for (const c of want) {
+    if (node === c) { node = node.nextElementSibling; continue; }
+    col.insertBefore(c, node);
+  }
+}
+// 搬家会把焦点所在的那张卡一起移走——搬完把焦点还给原控件（控件已被重画掉就不管）
+function restoreCfgFocus(el) {
+  if (!el || !el.isConnected || document.activeElement === el) return;
+  try { el.focus({ preventScroll: true }); } catch { /* 控件已不在页面里 */ }
+}
+function layoutCfgColumns() {
+  const grid = $('#cfg-forms');
+  if (!grid || !grid.clientWidth) return; // 配置页没显示（display:none）时量不到高度，先不动
+  const flat = [...grid.children].filter((el) => el.classList.contains('cfg-card'));
+  if (flat.length) cfgCardOrder = flat; // 刚整块重画、还没分列：DOM 顺序就是原始顺序
+  const cards = cfgCardOrder.filter((c) => grid.contains(c));
+  if (!cards.length) return;
+  let cols = [...grid.children].filter((el) => el.classList.contains('cfg-col'));
+  while (cols.length < 2) {
+    const col = document.createElement('div');
+    col.className = 'cfg-col';
+    grid.appendChild(col);
+    cols.push(col);
+  }
+  const active = document.activeElement;
+  const keep = active && active !== document.body && grid.contains(active) ? active : null;
+  // 窄屏单列：全部按原有顺序放回第一列（不是"第 1、3、5 张在前"的分列顺序）
+  if (!window.matchMedia(CFG_TWO_COL).matches) {
+    placeCfgCards(cols[0], cards);
+    restoreCfgFocus(keep);
+    return;
+  }
+  // 量高度前先让每张卡都待在一列宽的容器里：两列等宽，卡高与它落在哪一列无关
+  if (cards.some((c) => c.parentElement === grid)) placeCfgCards(cols[0], cards);
+  const hs = cards.map((c) => c.getBoundingClientRect().height);
+  const n = cards.length;
+  let pick;
+  if (n <= 12) {
+    // 卡只有七八张：直接枚举所有分法（每张卡放左或放右，共 2^n 种），取两列高度差最小的。
+    // 列高 = 卡高之和 + (张数 − 1) × 12；每列内部仍按原有顺序排。
+    // 贪心（按顺序逐张放进较矮的一列）在"脑子（模型）"卡变高时会失手：轮到它时左列已经堆高，结果 1590 / 1698、差 108px。
+    // 一样接近时取左列更高的那种（实测直连 1590 / 1577、经 ZCode 1651 / 1636 都落在这一档）
+    let bestDiff = Infinity, bestLeft = -1, bestMask = 0;
+    for (let mask = 0; mask < (1 << n); mask++) {
+      let l = 0, r = 0, lc = 0, rc = 0;
+      for (let i = 0; i < n; i++) {
+        if (mask & (1 << i)) { r += hs[i]; rc++; } else { l += hs[i]; lc++; } // 置位 = 放右列
+      }
+      const lh = l + Math.max(0, lc - 1) * 12;
+      const rh = r + Math.max(0, rc - 1) * 12;
+      const diff = Math.abs(lh - rh);
+      if (diff < bestDiff - 0.5 || (Math.abs(diff - bestDiff) <= 0.5 && lh > bestLeft)) {
+        bestDiff = Math.min(bestDiff, diff); bestLeft = lh; bestMask = mask;
+      }
+    }
+    pick = cards.map((_, i) => (bestMask & (1 << i) ? 1 : 0));
+  } else {
+    // 卡太多（>12 张）枚举不动，退回贪心：按原有顺序逐张放进当前较矮的一列
+    const sums = [0, 0];
+    pick = cards.map((_, i) => { const k = sums[0] <= sums[1] ? 0 : 1; sums[k] += hs[i] + 12; return k; });
+  }
+  placeCfgCards(cols[0], cards.filter((_, i) => pick[i] === 0));
+  placeCfgCards(cols[1], cards.filter((_, i) => pick[i] === 1));
+  restoreCfgFocus(keep);
+}
+// 窗口缩放跨过断点（或列宽变了、卡高跟着变）时重新分列；120ms 去抖，只在停下时排一次
+let cfgLayoutTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(cfgLayoutTimer);
+  cfgLayoutTimer = setTimeout(layoutCfgColumns, 120);
+});
+
 async function loadConfig(reload) {
   const [r, m, h] = await Promise.all([
     api('/api/config'),
@@ -1313,6 +1398,7 @@ async function loadConfig(reload) {
   modelDraft.zcode = modelDraft.selfcheck = modelDraft.diary = modelDraft.learn = null;
   for (const k of Object.keys(modelDraft)) if (k.startsWith('direct:')) delete modelDraft[k];
   $('#cfg-forms').innerHTML = GROUPS.map((_, gi) => (gi === 3 ? renderModelCard(direct) : renderCard(gi))).join('');
+  layoutCfgColumns(); // 七张卡刚画完：量高度、分两列（见上面的 layoutCfgColumns）
   $('#cfg-sub').textContent = `两段式：改表单 → 预览 diff → 30 秒内确认应用（自动备份 10 份）· 基线 ${d.baseVersion.slice(-8)}`;
   if (reload) toast('已重载（未应用的修改已丢弃）');
 }
@@ -1347,6 +1433,7 @@ function switchSearchProvider(id) {
   refreshSearchKeyRow();
   refreshSearchEngineRow();
   collectPatch();
+  layoutCfgColumns(); // 搜索卡的密钥行 / 引擎行换了控件，卡高可能变：重新分列
 }
 // 搜索密钥行右侧的状态字：打了字就说"将用新填的密钥"；换家后框被清空时说清楚提交的是"清空"
 function refreshSearchKeyStat() {
@@ -1383,6 +1470,7 @@ function switchTransport(direct) {
   $('#cfg-selfcheck-slot').innerHTML = direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck);
   refreshSearchRows(); // 搜索卡跟着链路走：经 ZCode 时搜索用不了，但档案与引擎行仍按所选的那家画
   collectPatch();
+  layoutCfgColumns(); // 换了一整套行，卡高变了：重新分列
 }
 
 // 换直连供应商（页面上，还没落盘）：地址换成新档案的默认；聊天组按新档案重画——模型取这家上次在本页的草稿，
@@ -1406,6 +1494,7 @@ function switchProvider(id) {
   // 换了供应商而密钥框里没有新填的：已保存的是上一家的密钥，「直连」重新变灰，直到填了这家的密钥
   refreshTransportRow();
   collectPatch();
+  layoutCfgColumns(); // 模型卡的行重画了，卡高变了：重新分列
 }
 
 // 「拉取模型列表」：让服务端向接口要这家的模型清单（密钥用密钥框里新填的，没填就用已保存的那把——页面不经手
@@ -1427,6 +1516,7 @@ async function fetchDirectModels() {
     cfgState.fetched = { provider: P.id, models };
     $('#cfg-direct-chat-slot').innerHTML = renderRow(chatTrioDirect(), readDraft(chatTrioDirect())); // 只换直连的聊天 · 日记行：模型格换成新清单，当前选择保留
     collectPatch();
+    layoutCfgColumns(); // 模型行可能从下拉变成手填框，卡高变了：重新分列
     toast(`向${directName(P.id)}拉到 ${models.length} 个模型`);
   } catch (err) {
     toast('拉取模型列表失败：' + err.message);
@@ -1921,6 +2011,61 @@ $('#chattest-text')?.addEventListener('keydown', (e) => {
 // ── 表情包页（G7/A10）：浏览/搜索/排序 + 上传（六道校验+补索引）+ 删除进回收站 ──
 const emState = { q: '', sort: 'usage' };
 
+// ── 表情包页算列数（2026-12-23 第二轮 · 第二版）──
+// 第一版用 flex-wrap + flex-grow，实测末行落单的几张被拉得比上面大一圈（前两行 201 宽、末行 320 宽封顶、右边还空 367px），
+// 格子忽大忽小；竖图还把图片区顶成了非正方形。改成脚本算列数：格子等宽（repeat(k, 1fr)），
+// k 由"尽量塞满可视高度、末行少空位"打分选出。只设列数（张数很少时再限宽居中），不动格子内部的 DOM。
+const EMO_GAP = 10; // .emoji-grid 的 gap
+const EMO_CAP = 300; // 格子宽度上限
+function layoutEmojiGrid() {
+  const grid = $('#emoji-grid');
+  if (!grid) return;
+  const items = [...grid.children].filter((el) => el.classList.contains('emo'));
+  const n = items.length;
+  // 先清掉上一次设的列数 / 限宽再量宽度——否则"张数很少"那一档留下的 max-width 会把这一次的测量带偏
+  grid.style.gridTemplateColumns = '';
+  grid.style.maxWidth = '';
+  grid.style.margin = '';
+  if (!n) return; // 没有格子（库没建 / 搜索没命中）：回落 CSS 的 auto-fill
+  const W = grid.clientWidth;
+  const main = grid.closest('.main');
+  if (!W || !main) return; // 表情页没显示（display:none）时量不到宽度，先不动——回落 CSS 的 auto-fill
+  // 可用高度 = 主区可视高度 − 网格顶部相对主区内容顶的偏移 − 主区底部内边距。
+  // 不用网格自己的 clientHeight：内容多时那是内容高，会把"已经溢出"当成"刚好填满"
+  const padB = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+  const H = main.clientHeight - (grid.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop) - padB;
+  const info = items[0].querySelector('.emo-info');
+  const infoH = (info ? info.getBoundingClientRect().height : 40) + 2; // +2 = 格子上下边框
+  const kMin = Math.max(1, Math.ceil((W + EMO_GAP) / (EMO_CAP + EMO_GAP))); // 格子宽不超过上限的最少列数
+  let best = null;
+  for (let k = kMin; k <= n; k++) {
+    const w = (W - EMO_GAP * (k - 1)) / k;
+    const rows = Math.ceil(n / k);
+    const total = rows * (w + infoH) + EMO_GAP * (rows - 1);
+    const over = total - H;
+    const last = n - (rows - 1) * k;
+    // 溢出多少记多少；留白比轻微滚动更不可取，所以富余的高度按 1.5 倍记；末行空位再按面积 × 0.25 记
+    const score = (over > 0 ? over : -over * 1.5) + (k - last) * w * 0.25;
+    if (!best || score < best.score) best = { k, w, score };
+  }
+  if (!best) {
+    // 张数很少：连一行都排不满（n < kMin）——格子按上限宽，网格限宽居中，不偏在左边
+    grid.style.gridTemplateColumns = `repeat(${n}, ${EMO_CAP}px)`;
+    grid.style.maxWidth = (n * EMO_CAP + EMO_GAP * (n - 1)) + 'px';
+    grid.style.margin = '0 auto';
+    return;
+  }
+  grid.style.gridTemplateColumns = `repeat(${best.k}, 1fr)`;
+  grid.style.maxWidth = '';
+  grid.style.margin = '';
+}
+// 窗口缩放后重新算列数（120ms 去抖，只在停下时算一次）
+let emLayoutTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(emLayoutTimer);
+  emLayoutTimer = setTimeout(layoutEmojiGrid, 120);
+});
+
 async function loadEmoji() {
   const qs = new URLSearchParams({ sort: emState.sort, ...(emState.q ? { q: emState.q } : {}) });
   const [r, g] = await Promise.all([
@@ -1942,6 +2087,7 @@ async function loadEmoji() {
   if (d.state !== 'ready') {
     $('#em-strip').innerHTML = '';
     $('#emoji-grid').innerHTML = `<div class="wempty" style="grid-column:1/-1"><div class="na-box"><div class="t">表情库还没建</div><div class="d">fishpond/emojis 目录不存在或读不了。上传第一张也会自动建目录。</div></div></div>`;
+    layoutEmojiGrid(); // 清掉上一次设的列数 / 限宽，回到 CSS 的 auto-fill
     $('#em-sub').textContent = '尚未启用';
     return;
   }
@@ -1957,6 +2103,7 @@ async function loadEmoji() {
     </div>
   </div>`).join('') || '<div class="wempty" style="grid-column:1/-1">没有匹配的表情</div>';
   $('#emoji-foot').innerHTML = `悬停图片右上角 ✎ 改名 / × 删除（进回收站可捞回）· 描述空着的图（半透明）鱼不太知道什么时候用`;
+  layoutEmojiGrid(); // 网格刚重画（搜索 / 排序 / 上传 / 删除后张数都变了）：按当前张数与视口重新算列数
 }
 
 $('#em-search').addEventListener('input', (e) => { emState.q = e.target.value.trim(); loadEmoji().catch(() => {}); });
@@ -2063,9 +2210,18 @@ async function loadOps() {
       ['工具面自检', h.patrol?.transport === 'direct' ? '直连（无工具面）' : `${h.patrol?.toolsOk === false ? '✗ 熔断中' : '✓ 正常'} · ${h.patrol?.selfCheckModel ? `${h.patrol.selfCheckModel.modelId}/${h.patrol.selfCheckModel.reasoningLevel ?? '默认档'}` : '跟随聊天'}`],
     ].map(([k, v]) => `<div class="side-card-row" style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px;border-bottom:1px solid var(--line)"><span class="k" style="color:var(--dim)">${k}</span><span style="font-family:var(--mono);font-size:11px;color:#b9c9d1">${v}</span></div>`).join('');
     const w = h.quotas?.wakes, s = h.quotas?.says;
+    // 每行带一条用量进度条（2026-12-23 第二轮）：左卡「进程」七行、这张卡只有三行文字，并排等高时下半张是空的。
+    // 与其把三行拉开，不如让每行多一条水色进度条——填满了卡，也多给了一个信息（用了几成）。超八成转警示色
     $('#ops-quota').innerHTML = w && s
-      ? [['思考', `${w.dailyWakes}/${w.maxDailyWakes}`], ['说话', `${s.dailyCount}/${s.maxDailyTotal}`], ['私聊', `${w.privateWakes}/${w.privateMaxPerDay}`]]
-        .map(([k, v]) => `<div style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px"><span style="color:var(--dim)">${k}</span><span class="mono" style="color:#b9c9d1">${v}</span></div>`).join('')
+      ? [
+        ['思考（唤醒）', w.dailyWakes, w.maxDailyWakes],
+        ['说话（出站）', s.dailyCount, s.maxDailyTotal],
+        ['私聊（独立）', w.privateWakes, w.privateMaxPerDay],
+      ].map(([k, used, max]) => {
+        const r = max > 0 ? used / max : 0;
+        const warn = r > 0.8 ? 'warn' : '';
+        return `<div class="quota-row"><div class="quota-top"><span class="k">${k}</span><span class="v ${warn}">${used} / ${max}</span></div><div class="meter ${warn}"><i style="width:${Math.min(100, Math.round(r * 1000) / 10)}%"></i></div></div>`;
+      }).join('')
       : '';
   } else {
     $('#ops-proc').innerHTML = '<div class="na-box"><div class="t">适配器离线</div><div class="d">顶栏开关可上线。</div></div>';

@@ -18,6 +18,8 @@
   --ok:#5fc58f; --warn:#e3b253; --err:#e8766e; --info:#7fb0e6;
   /* 2026-12-19 润饰用：水面高光 / 数值光晕 / 气泡描边。全部是半透明叠加，不新增实色 */
   --sheen:rgba(255,255,255,.09); --aqua-glow:rgba(102,198,255,.34); --bubble:rgba(196,232,255,.55); --bubble-edge:rgba(228,243,255,.36);
+  /* 2026-12-23 第二轮润饰：可点卡片统一的浮起量、输入框聚焦时那一圈水色光环（都是半透明叠加，不新增实色） */
+  --lift:-1px; --focus-ring:0 0 0 2px rgba(102,198,255,.14);
   --nav-w:180px; --top-h:48px;
   --mono: ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 }
@@ -164,9 +166,12 @@ body.fish-off .tank .night{opacity:1}
 .nav-foot code{font-family:var(--mono);color:#8aa3bd;font-size:10.5px}
 
 .main{overflow-y:auto;overflow-x:hidden;padding:20px 24px 48px}
-/* 宽屏用得上：1440 → 1600（A 视口下 .page 两侧各 145px 的空档收到约 65px）；配置页是表单，宽度保持舒适一点（1480） */
-.page{max-width:1600px;min-height:calc(100vh - var(--top-h) - 68px)}
-#page-config{max-width:1480px}
+/* 宽屏用得上（2026-12-23 第二轮再放宽一档）：A 视口下 .main 内容区约 1692px，.page 放到 1680，两侧空档基本收掉；
+   配置页是表单——两列时单张卡 = (1590 - 12) / 2 ≈ 789px，卡在 800 以内，一行文字不至于长到难读；
+   工作日志页保持 1600：那一页的列宽是手工调好的固定值，再放宽只会让耗时条右边多出一截空 */
+.page{max-width:1680px;min-height:calc(100vh - var(--top-h) - 68px)}
+#page-config{max-width:1590px}
+#page-wakes{max-width:1600px}
 .page-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:16px}
 .page-head h1{margin:0;font-size:19px;font-weight:600;color:#f0f7ff;text-shadow:0 1px 12px rgba(4,16,38,.5)}
 /* 标题旁一串极小的气泡（2026-12-19 润饰）：纯 CSS 径向渐变，不占文字行高、不引任何外部资源 */
@@ -181,10 +186,16 @@ body.fish-off .tank .night{opacity:1}
 /* 高度一律 min-height + 纵向 padding（2026-12-19）：浏览器缩放 / 系统缩放 / 最小字号把字放大时，
    按钮跟着长高，文字不会被固定高度裁掉 */
 .btn{min-height:28px;padding:3px 11px;border-radius:6px;border:1px solid var(--line-2);background:rgba(170,215,255,.06);color:var(--text);font-size:12px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-family:inherit;transition:background .12s,border-color .12s,transform .12s,box-shadow .12s}
-.btn:hover{background:var(--panel-3);border-color:rgba(168,214,255,.34);transform:translateY(-1px);box-shadow:0 6px 16px -8px rgba(2,10,28,.8)}
+.btn:hover{background:var(--panel-3);border-color:rgba(168,214,255,.34);transform:translateY(var(--lift));box-shadow:0 6px 16px -8px rgba(2,10,28,.8)}
 .btn.ghost{background:transparent}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .btn:disabled:hover{transform:none;box-shadow:none}
+
+/* 输入控件聚焦统一（2026-12-23 第二轮）：原来各写各的（select / 日期框 / 搜索框 / 表单 / 人格卡 / 硬闸数字框各一条，
+   多数只有边框变色）。现在所有 input / textarea / select 一套：边框转水色 + 一圈很淡的水色光环，不加粗、不换底色。
+   写在前面，后面那些按类写的 :focus 规则（只设 border-color，取值相同）照旧生效，不冲突 */
+input,textarea,select{transition:border-color .15s ease,box-shadow .15s ease}
+input:focus,textarea:focus,select:focus{outline:none;border-color:rgba(102,198,255,.65);box-shadow:var(--focus-ring)}
 
 /* ── 卡 / 横幅 ── */
 /* 面板（2026-12-19 润饰）：顶部高光更明确一点，再叠一层自上而下的水色光晕（只是半透明叠加，不加厚玻璃）；
@@ -192,12 +203,13 @@ body.fish-off .tank .night{opacity:1}
    铁律不变：backdrop-filter 只在这一层 */
 .card,.kpi,.cfg-card,.stats{background:linear-gradient(180deg,var(--sheen),rgba(255,255,255,0) 42%),radial-gradient(120% 70% at 50% -12%,rgba(120,200,255,.1),transparent 62%),var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.13),inset 0 0 22px -12px rgba(150,215,255,.2),0 14px 38px -16px rgba(2,10,28,.75);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);transition:border-color .18s ease,box-shadow .18s ease,transform .18s ease}
 .card:hover,.kpi:hover,.cfg-card:hover,.stats:hover{border-color:rgba(168,214,255,.3)}
-.kpi:hover{transform:translateY(-1px);box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 22px -12px rgba(150,215,255,.26),0 18px 40px -18px rgba(2,10,28,.85)}
+.kpi:hover{transform:translateY(var(--lift));box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 22px -12px rgba(150,215,255,.26),0 18px 40px -18px rgba(2,10,28,.85)}
 .cfg-card:hover{box-shadow:inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 22px -12px rgba(150,215,255,.26),0 14px 38px -16px rgba(2,10,28,.75)}
 .card-head{display:flex;align-items:center;gap:8px;min-height:38px;padding:6px 14px;border-bottom:1px solid var(--line)}
 .card-head h2{margin:0;font-size:12.5px;font-weight:600}
-/* 卡标题前一颗小水珠（克制：5px，不抢文字） */
-.card-head h2::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:7px;vertical-align:1px;background:linear-gradient(180deg,#9fdcff,#4aa8ee);box-shadow:0 0 6px var(--aqua-glow)}
+/* 卡标题前一颗小水珠（克制：5px，不抢文字）。2026-12-23 第二轮：这一条本来就挂在 .card-head h2 上，配置卡、侧栏卡、
+   运维卡、自动化卡的头都是 .card-head > h2，所以它们一直都有；这轮把模态框标题也补上，全站卡头一套装饰 */
+.card-head h2::before,.modal-head h3::before{content:"";display:inline-block;width:5px;height:5px;border-radius:50%;margin-right:7px;vertical-align:1px;background:linear-gradient(180deg,#9fdcff,#4aa8ee);box-shadow:0 0 6px var(--aqua-glow)}
 .card-head .hint{font-size:11px;color:var(--mute);margin-left:auto}
 .card-body{padding:12px 14px}
 .banner{display:flex;align-items:center;gap:10px;padding:9px 13px;border-radius:8px;border:1px solid rgba(227,178,83,.3);background:rgba(227,178,83,.08);font-size:12px;color:#ecc784;margin-bottom:16px}
@@ -229,8 +241,13 @@ body.fish-off .tank .night{opacity:1}
 /* ── 图表（纯 div）── */
 .ov-bottom{display:grid;grid-template-columns:1fr 300px;gap:12px;margin-top:12px}
 .side-col{display:flex;flex-direction:column;gap:12px}
-.chart-wrap{padding:14px 14px 8px}
-.chart{position:relative;height:150px;display:grid;grid-template-columns:repeat(24,1fr);gap:3px;align-items:end;border-bottom:1px solid var(--line);padding:0 0 0 26px}
+/* 左卡（2026-12-23 第二轮）：右栏两张侧卡把这一行撑到约 430，左卡内容原来只占六成多、底下空约 135px。
+   改成左卡纵向 flex、图表区吃掉富余高度：图框先按 --bar-h（280px，比原来写死的 150 高一档）取高度，容器还有富余就再长高，
+   多出来的那点落在柱子上方当"图头"，不堆在卡片底部。柱高由 app.js 按 --bar-h 算（calc(var(--bar-h) * 比例)），
+   所以 --bar-h 调大时柱子跟着长；万一 flex 链没生效（父级没有确定高度），图框退回 280px 的确定高度，柱子不会塌 */
+.ov-bottom > .card{display:flex;flex-direction:column;min-width:0}
+.chart-wrap{padding:14px 14px 8px;flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
+.chart{position:relative;--bar-h:280px;height:var(--bar-h);min-height:var(--bar-h);flex:1 1 auto;display:grid;grid-template-columns:repeat(24,1fr);grid-auto-rows:1fr;gap:3px;align-items:end;border-bottom:1px solid var(--line);padding:0 0 0 26px}
 .chart .night{position:absolute;top:0;bottom:0;background:rgba(127,176,230,.07);border-left:1px solid rgba(127,176,230,.2);border-right:1px solid rgba(127,176,230,.2);pointer-events:none;z-index:0}
 .chart .bar{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;cursor:default}
 .chart .bar i{display:block;width:100%;background:linear-gradient(180deg,#9fdcff,#3a93e0);border-radius:1px 1px 0 0;min-height:0;transition:filter .12s}
@@ -383,7 +400,7 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .rev-col{display:flex;flex-direction:column;min-height:0}
 .rev-list{padding:10px;flex:1 1 auto;min-height:140px;max-height:max(280px,calc(100vh - 320px));overflow-y:auto}
 .rcard{border:1px solid var(--line);border-radius:6px;background:rgba(170,215,255,.04);padding:10px 12px;margin-bottom:9px;cursor:pointer;transition:border-color .15s,background .15s,transform .15s,box-shadow .15s;position:relative}
-.rcard:hover{border-color:rgba(168,214,255,.3);transform:translateY(-1px);box-shadow:0 8px 18px -12px rgba(2,10,28,.9)}
+.rcard:hover{border-color:rgba(168,214,255,.3);transform:translateY(var(--lift));box-shadow:0 8px 18px -12px rgba(2,10,28,.9)}
 .rcard.sel{border-color:rgba(102,198,255,.55);background:rgba(102,198,255,.07)}
 .rcard.sel::after{content:"✓";position:absolute;top:8px;right:10px;color:var(--aqua);font-size:13px;font-weight:700}
 .rcard.remove{border-color:rgba(232,118,110,.38);background:rgba(232,118,110,.05)}
@@ -439,9 +456,18 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .mode-switch.off{border-color:rgba(227,178,83,.38)}
 .mode-switch.busy{opacity:.6;pointer-events:none}
 
-/* 瀑布流布局：卡片按高度流动补位，避免短列下方的大片空白（卡片内禁止跨列截断） */
-.cfg-grid{columns:2;column-gap:12px}
-.cfg-grid .cfg-card{break-inside:avoid;display:inline-block;width:100%;margin-bottom:12px}
+/* 两列布局（2026-12-23 第二轮）：原来用 columns:2 瀑布流——卡高随内容和视口变、按顺序填，短的那一列下面会留一大块空洞
+   （实测左列比右列短 318px，左下方 513×318 / A 下 734×318）。改成脚本分列：app.js 渲染之后量每张卡的实际高度，
+   按原有顺序逐张放进当前较矮的一列（layoutCfgColumns）。这里只出骨架——.cfg-grid 是两列网格，.cfg-col 是列容器，
+   卡内部的 DOM、data-path、槽位 id 一律不动。脚本没跑成时 7 张卡直接平铺在两列网格里按行对齐，也不会出现大空洞 */
+.cfg-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}
+.cfg-grid .cfg-col{display:flex;flex-direction:column;gap:12px;min-width:0}
+.cfg-grid .cfg-card{display:block;width:100%;margin:0}
+.cfg-grid .cfg-col:empty{display:none}
+/* 窄屏单列：app.js 用同一个断点（matchMedia('(min-width:1101px)')）把所有卡按原有顺序放回第一列 */
+@media (max-width:1100px){
+  .cfg-grid{grid-template-columns:1fr}
+}
 .cfg-card .card-head h2{margin:0;font-size:12.5px;font-weight:600}
 .cfg-body{padding:12px 14px}
 .frow{display:grid;grid-template-columns:170px 1fr;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid rgba(168,214,255,.07)}
@@ -539,14 +565,19 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .send-bad{color:#ec8f89}
 .send-meta{font-family:var(--mono);font-size:11px;color:#9db3c9}
 
-/* 表情包（2026-12-19）：最小格宽随视口走——窄屏（1280）保持 118px（每行 8 张、内容高 774px 不变，
-   不会多滚），宽屏（≈1920）才放到 140px。页脚沉到页面底部 */
+/* 表情包（2026-12-23 第二轮 · 第二版）：第一版用 flex-wrap + flex-grow，实测末行落单的几张被拉得比上面大一圈
+   （前两行 201 宽、末行 320 宽封顶，右边还空 367px），格子忽大忽小；竖图还把图片区顶成了 199×264 的非正方形、整行被拉到 311 高。
+   改成脚本算列数（app.js 的 layoutEmojiGrid 设 grid-template-columns: repeat(k, 1fr)）——格子等宽、末行只空几格；
+   脚本没跑时回落到 auto-fill。
+   图片区恒为正方形：.emo-img 用 aspect-ratio:1 + position:relative，img 绝对定位居中（inset:0 + margin:auto），
+   横图竖图都缩在里面、不参与尺寸计算，所以竖图不会把整行撑高 */
 #page-emoji{display:flex;flex-direction:column}
-.emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(clamp(118px,7.3vw,140px),1fr));gap:10px;flex:1 1 auto;align-content:start}
-.emo{position:relative;background:rgba(9,28,60,.42);border:1px solid var(--line);border-radius:8px;overflow:hidden;transition:border-color .15s,transform .15s,box-shadow .15s}
-.emo:hover{border-color:rgba(168,214,255,.34);transform:translateY(-1px);box-shadow:0 10px 20px -14px rgba(2,10,28,.9)}
-.emo-img{aspect-ratio:1;display:grid;place-items:center;background:rgba(4,16,38,.4)}
-.emo-img img{max-width:100%;max-height:100%;object-fit:contain}
+.emoji-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px;flex:1 1 auto;align-content:start}
+.emoji-grid > .wempty{grid-column:1/-1}
+.emo{position:relative;min-width:0;background:rgba(9,28,60,.42);border:1px solid var(--line);border-radius:8px;overflow:hidden;transition:border-color .15s,transform .15s,box-shadow .15s}
+.emo:hover{border-color:rgba(168,214,255,.34);transform:translateY(var(--lift));box-shadow:0 10px 20px -14px rgba(2,10,28,.9)}
+.emo-img{position:relative;aspect-ratio:1;background:rgba(4,16,38,.4)}
+.emo-img img{position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%;object-fit:contain}
 .emo.no-desc .emo-img img{opacity:.55}
 .emo-info{padding:5px 8px 7px;border-top:1px solid var(--line)}
 .emo-name{font-size:10.5px;color:#a9c0d6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -574,6 +605,24 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 
 /* ── 运维页（G8）── */
 .ops-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+/* 并排的两张卡（2026-12-23 第二轮）：网格默认把两张拉成等高，左卡「进程」内容是满的，右卡「额度钱包」只有三行、
+   内容只占高的 44%（B）/ 46%（A），下半张是空的。按第一轮处理审阅页的思路：两张等高不变，右卡的内容行把富余高度分掉
+   （space-evenly），行间补一条极淡的分隔线收住，看上去是一张填满的列表而不是三行浮在上面。
+   适配器离线时 #ops-quota 是空的——空盒子直接收掉，不留一张只有标题的大卡。
+   只作用于 #page-ops：自动化任务页那两张卡（同样用 .ops-grid）不动 */
+#page-ops .ops-grid > .card{display:flex;flex-direction:column}
+#page-ops #ops-quota{flex:1 1 auto;display:flex;flex-direction:column;justify-content:space-evenly}
+#page-ops #ops-quota > div{border-bottom:1px solid rgba(168,214,255,.07)}
+#page-ops #ops-quota > div:last-child{border-bottom:none}
+#page-ops #ops-quota:empty{display:none}
+/* 额度行带进度条（2026-12-23 第二轮补）：光把三行拉开，实测行距到了 43px、比行高还疏。每行改成「名称 + 已用 / 上限」
+   下面压一条水色进度条（复用指标卡的 .meter，这里加粗到 5px）——卡里是三块有内容的东西，摊开也不显得空 */
+#page-ops #ops-quota .quota-row{padding:8px 0 11px}
+#page-ops #ops-quota .quota-top{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+#page-ops #ops-quota .quota-top .k{color:var(--dim);font-size:12px}
+#page-ops #ops-quota .quota-top .v{font-family:var(--mono);font-size:13px;color:#cfe0f0}
+#page-ops #ops-quota .quota-top .v.warn{color:var(--warn)}
+#page-ops #ops-quota .meter{height:5px;margin-top:8px}
 
 /* ── 人格卡编辑（G8b）── */
 .persona-edit{width:100%;min-height:260px;background:rgba(4,16,38,.42);border:1px solid var(--line-2);border-radius:6px;color:var(--text);font-size:12px;line-height:1.7;padding:10px 12px;font-family:var(--mono);resize:vertical;outline:none}
@@ -606,9 +655,10 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 
 /* ── 减少动态效果（2026-12-19 本轮润饰新增的部分）──
    水体那一段（.tank）有自己的开关；这里关掉本轮加的悬停浮起 / 过渡 / 空状态小气泡的浮动。
+   2026-12-23 第二轮补：输入控件聚焦光环的过渡、柱状图高亮过渡也一并关掉。
    布局类改动（min-height、flex 撑满、列数）不受影响——它们不是动效 */
 @media (prefers-reduced-motion:reduce){
-  .card,.kpi,.cfg-card,.stats,.btn,.rcard,.emo,.wrow-head{transition:none!important}
+  .card,.kpi,.cfg-card,.stats,.btn,.rcard,.emo,.wrow-head,input,textarea,select,.chart .bar i{transition:none!important}
   .wempty::before{animation:none!important}
   .kpi:hover,.btn:hover,.rcard:hover,.emo:hover{transform:none!important;box-shadow:none!important}
 }
