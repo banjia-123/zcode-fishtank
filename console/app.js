@@ -782,7 +782,7 @@ const transportHint = (direct) => (direct
 // 老配置没写 provider = 智谱，所以这一项的"原值"缺省按智谱比
 const PROVIDER_DEF = {
   path: 'glmDirect.provider', label: '直连供应商', type: 'provider-direct', group: 3, dflt: 'zhipu',
-  hint: '预置智谱与 DeepSeek；别家 OpenAI 兼容的接口选「自定义」',
+  hint: '预置智谱、DeepSeek、Kimi（按量）、Kimi Code（订阅套餐）；别家 OpenAI 兼容的接口选「自定义」',
 };
 const BASEURL_DEF = {
   path: 'glmDirect.baseUrl', label: '接口地址', type: 'string', group: 3,

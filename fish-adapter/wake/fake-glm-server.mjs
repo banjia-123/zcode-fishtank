@@ -89,6 +89,8 @@ const SEARCH_ITEMS = [
   { title: '第一条结果', content: '摘要甲', snippet: '短摘要甲', summary: '长摘要甲', media: '示例网', site_name: '示例网', publish_date: '2026-12-19', date: '2026-12-19T00:00:00+00:00', refer: 'ref_1', link: 'https://example.com/a?x=1', url: 'https://example.com/a?x=1', icon: 'https://example.com/i.png', site_icon: 'https://example.com/i.png' },
   { title: '第二条结果', content: '摘要乙', snippet: '短摘要乙', summary: '长摘要乙', media: '另一网', site_name: '另一网', publish_date: '2026-12-18', date: '2026-12-18T00:00:00+00:00', refer: 'ref_2', link: 'https://example.com/b', url: 'https://example.com/b', icon: 'https://example.com/j.png', site_icon: 'https://example.com/j.png' },
 ];
+// Kimi Basic 形态的同一批结果：摘要字段是 snippet，多带 text / url / icon 等干扰字段（解析层应当只留四个字段）
+const KIMI_SEARCH_ITEMS = SEARCH_ITEMS.map((r) => ({ title: r.title, snippet: r.snippet, site_name: r.site_name, date: r.date, url: r.url, text: '', authority: 'S', icon: r.icon }));
 // 假 MCP 端点的工具清单（tools/list 用）：名字与真实端点一致，参数表从简
 const FAKE_MCP_TOOLS = ['webSearchStd', 'webSearchPro', 'webSearchBaidu', 'webSearchSogou', 'webSearchQuark', 'webSearchGlobal']
   .map((name) => ({ name, inputSchema: { type: 'object', required: ['search_query'], properties: { search_query: { type: 'string' } } } }));
@@ -113,15 +115,16 @@ export function startFakeGlm(opts = {}) {
       // 假搜索接口（没有 model 字段，所以要排在模型名单检查之前）。路径决定形态，查询词里的标记决定成败
       if (req.method === 'POST' && /\/(?:web_search|tools\/search)$/.test(String(req.url))) {
         const zhipu = /\/web_search$/.test(String(req.url));
-        const sceneS = /FAKE:([A-Z0-9_]+)/.exec(String(body?.search_query ?? body?.query ?? ''))?.[1] ?? searchScene;
+        const kimi = !zhipu && body?.text_query !== undefined; // Kimi 开放平台 Basic：text_query 入、search_results 出（摘要字段叫 snippet）
+        const sceneS = /FAKE:([A-Z0-9_]+)/.exec(String(body?.search_query ?? body?.text_query ?? body?.query ?? ''))?.[1] ?? searchScene;
         if (sceneS === 'HANG') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.write('{"search_result":['); return; } // 挂住，直到客户端中止
         if (sceneS === 'HTTP500') return json(res, 500, { error: { code: '500', message: '上游内部错误' } });
         if (sceneS === 'ECHOKEY') return json(res, 401, { error: { code: '1001', message: `invalid key: ${req.headers.authorization}` } });
         if (sceneS === 'FAIL') return json(res, 200, { error: { code: '1703', message: '搜索引擎未返回有效数据' } });
         if (sceneS === 'NOBALANCE') return json(res, 429, { error: { code: '1113', message: '余额不足或无可用资源包,请充值。' } });
         if (sceneS === 'NOAUTH') return json(res, 403, { error: { code: '1002', message: '没有访问权限' } });
-        if (sceneS === 'EMPTY') return json(res, 200, zhipu ? { search_result: [] } : { results: [] });
-        return json(res, 200, zhipu ? { search_result: SEARCH_ITEMS } : { results: SEARCH_ITEMS });
+        if (sceneS === 'EMPTY') return json(res, 200, zhipu ? { search_result: [] } : kimi ? { search_results: [] } : { results: [] });
+        return json(res, 200, zhipu ? { search_result: SEARCH_ITEMS } : kimi ? { search_results: KIMI_SEARCH_ITEMS } : { results: SEARCH_ITEMS });
       }
       // 假的编码套餐搜索端点（MCP）：排在模型名单检查之前。握手给会话头，之后的调用要带回来
       if (req.method === 'POST' && /\/mcp$/.test(String(req.url))) {

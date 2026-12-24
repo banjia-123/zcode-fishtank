@@ -571,6 +571,32 @@ console.log('== S14 编码套餐搜索（MCP）：握手 → 通知 → 调用�
   resetCounters();
 }
 
+console.log('== S15 Kimi 搜索（开放平台 Basic）与订阅密钥隔离（2026-12-24）==');
+{
+  const R = (search = {}, glmOver = {}) => resolveSearchProvider(mkCfg({}, glmOver, search));
+  const brief = (r) => JSON.stringify(r.bad ? [r.bad] : [r.id, r.SP?.id ?? null, r.keySource]);
+  let r = R({}, { provider: 'kimi-code' });
+  ok(!r.bad && r.id === 'chat' && r.SP === undefined, 'S15a 对话是 Kimi Code 订阅：跟随对话时这家没有搜索档案', brief(r));
+  r = R({ provider: 'kimi' }, { provider: 'kimi-code' });
+  ok(!r.bad && r.id === 'kimi' && r.keySource === 'none', 'S15b 对话 Kimi Code 订阅、搜索选 Kimi 开放平台、没填搜索密钥 → 没有可用密钥（不把订阅密钥发到开放平台）', brief(r));
+  r = R({ provider: 'kimi', apiKey: FAKE_SEARCH_KEY }, { provider: 'kimi-code' });
+  ok(!r.bad && r.keySource === 'search', 'S15c 同上但填了独立的搜索密钥 → 用搜索密钥', brief(r));
+  r = R({}, { provider: 'kimi' });
+  ok(!r.bad && r.id === 'chat' && r.SP === SEARCH_PROVIDERS.kimi && r.keySource === 'chat', 'S15d 对话在 Kimi 开放平台、跟随搜索 → 同一家沿用对话密钥', brief(r));
+  // 请求体与解析（打到假端点的 Kimi 形态）
+  resetCounters();
+  const kimiUrl = srv.baseUrl.replace(/\/v4$/, '') + '/tools/search';
+  const cfg = mkCfg({}, { provider: 'kimi' }, { provider: 'kimi', baseUrl: kimiUrl, maxResults: 7 });
+  const sc = createSearchClient(cfg);
+  const out = await sc.run('web_search', { query: '今天的新闻' });
+  const q = srv.requests.at(-1);
+  ok(out.meta?.n === 2 && q.auth === `Bearer ${FAKE_KEY}` && JSON.stringify(Object.keys(q.body).sort()) === JSON.stringify(['limit', 'text_query', 'timeout_seconds']) && q.body.text_query === '今天的新闻' && q.body.limit === 7 && q.body.timeout_seconds === 8, 'S15e 请求体：text_query / limit / timeout_seconds，不带正文开关；limit 取配置条数', JSON.stringify(q.body));
+  ok(out.text.includes('短摘要甲') && out.text.includes('示例网') && !out.text.includes('example.com'), 'S15f 按 snippet 取摘要、站点；链接丢掉', out.text.slice(0, 80));
+  const parsed = SEARCH_PROVIDERS.kimi.parse({ search_results: [{ title: '甲', snippet: '摘要', site_name: '站', date: '2026-12-24', url: 'https://example.com', text: '全文…' }] });
+  ok(JSON.stringify(Object.keys(parsed[0])) === JSON.stringify(['title', 'summary', 'site', 'date']) && !JSON.stringify(parsed).includes('example.com') && !JSON.stringify(parsed).includes('全文'), 'S15g 解析只留四个字段：链接与正文字段都不留');
+  resetCounters();
+}
+
 await srv.close();
 console.log(`\n${fail ? 'FAIL' : 'ALL PASS'}：${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

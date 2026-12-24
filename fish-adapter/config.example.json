@@ -53,7 +53,7 @@
     }
   },
   "glmDirect": {
-    "_comment": "唤醒链路直连（绕开 ZCode）。enabled=true 时上面的 patrol.cliPath / patrol.model 只在回退时生效。provider 是供应商：zhipu（智谱，缺省）/ deepseek / custom（其它 OpenAI 兼容接口，地址与模型名要自己填）；换供应商记得连 apiKey 一起换——只填在部署区的 config.json（或控制台配置页的「直连密钥」，保存前会实测），不进仓库。baseUrl 不写就用该供应商的默认地址。reasoningEffort 智谱 / DeepSeek 只认 low / high / max，自定义端点不传",
+    "_comment": "唤醒链路直连（绕开 ZCode）。enabled=true 时上面的 patrol.cliPath / patrol.model 只在回退时生效。provider 是供应商：zhipu（智谱，缺省）/ deepseek / kimi（Kimi 开放平台·按量，api.moonshot.cn/v1）/ kimi-code（Kimi Code 订阅套餐，api.kimi.com/coding/v1）/ custom（其它 OpenAI 兼容接口，地址与模型名要自己填）；换供应商记得连 apiKey 一起换（Kimi 的订阅密钥与开放平台密钥不通用）——只填在部署区的 config.json（或控制台配置页的「直连密钥」，保存前会实测），不进仓库。baseUrl 不写就用该供应商的默认地址。reasoningEffort 智谱 / DeepSeek / Kimi 只认 low / high / max，自定义端点不传",
     "enabled": false,
     "provider": "zhipu",
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
@@ -62,7 +62,7 @@
     "reasoningEffort": "low"
   },
   "search": {
-    "_comment": "主人专属联网搜索。只有「整批消息都是主人（ownerQQ）发的」那一轮，请求里才带搜索工具——按发送者号由代码判定，群友说什么都搜不了。查询词发出前过审计（号码 / 密钥 / 路径 / 网址一律不搜），结果只回摘要不带链接。provider = 搜索走哪家，与对话各自配置：不填 = 跟随对话供应商（对话智谱就用智谱普通接口，对话 DeepSeek 就用 DeepSeek 搜索）；zhipu = 智谱普通接口（按次计费 0.01~0.05 元/次，要账户余额或搜索资源包）；zhipu-mcp = 智谱编码套餐自带的搜索（走 MCP 协议，用套餐积分）；deepseek = DeepSeek 搜索（5 元/千次成功请求）。只在直连链路下可用（经 ZCode 给不了搜索工具）。apiKey = 搜索专用的密钥，可以不填：搜索与对话是同一家就用对话那把；不是同一家（比如对话智谱、搜索 DeepSeek）必须填这家的，否则搜索不启用。engine 随所选的一家：智谱普通接口 search_std（0.01 元/次）/ search_pro（0.03）/ search_pro_sogou / search_pro_quark；编码套餐 webSearchStd / webSearchPro / webSearchBaidu / webSearchSogou / webSearchQuark / webSearchGlobal；DeepSeek 没有引擎选项、不填。baseUrl 一般不填（用官方地址），走中转才改，必须 https。改了要重启适配器",
+    "_comment": "主人专属联网搜索。只有「整批消息都是主人（ownerQQ）发的」那一轮，请求里才带搜索工具——按发送者号由代码判定，群友说什么都搜不了。查询词发出前过审计（号码 / 密钥 / 路径 / 网址一律不搜），结果只回摘要不带链接。provider = 搜索走哪家，与对话各自配置：不填 = 跟随对话供应商（对话智谱就用智谱普通接口，对话 DeepSeek 就用 DeepSeek 搜索）；zhipu = 智谱普通接口（按次计费 0.01~0.05 元/次，要账户余额或搜索资源包）；zhipu-mcp = 智谱编码套餐自带的搜索（走 MCP 协议，用套餐积分）；deepseek = DeepSeek 搜索（5 元/千次成功请求）；kimi = Kimi 开放平台的网页搜索（/v1/tools/search，要开放平台的密钥与余额，Kimi 订阅套餐不含这条）。只在直连链路下可用（经 ZCode 给不了搜索工具）。apiKey = 搜索专用的密钥，可以不填：搜索与对话是同一家就用对话那把；不是同一家（比如对话智谱、搜索 DeepSeek）必须填这家的，否则搜索不启用。engine 随所选的一家：智谱普通接口 search_std（0.01 元/次）/ search_pro（0.03）/ search_pro_sogou / search_pro_quark；编码套餐 webSearchStd / webSearchPro / webSearchBaidu / webSearchSogou / webSearchQuark / webSearchGlobal；DeepSeek 没有引擎选项、不填。baseUrl 一般不填（用官方地址），走中转才改，必须 https。改了要重启适配器",
     "enabled": false,
     "provider": "",
     "apiKey": "",

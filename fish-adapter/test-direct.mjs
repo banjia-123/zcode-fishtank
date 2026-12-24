@@ -7,7 +7,7 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { createDirectClient } from './wake/direct.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
 import { startFakeGlm, FAKE_KEY, FAKE_MODEL } from './wake/fake-glm-server.mjs';
-import { DIRECT_PROVIDERS, directBaseUrlOf } from './wake/providers.mjs';
+import { DIRECT_PROVIDERS, SEARCH_PROVIDERS, directBaseUrlOf } from './wake/providers.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -251,6 +251,32 @@ const mk = (over = {}) => createDirectClient({ ...baseCfg, glmDirect: { ...baseC
   cz2.stop();
   await ds.close();
   await strict.close();
+}
+
+// —— D29 供应商档案：Kimi 两条线（2026-12-24）：开放平台（按量）与 Kimi Code（订阅套餐）——
+// 共同点：K3 系列不传 thinking（不支持 / 关思考被拒），思考强度走顶层 reasoning_effort（low / high / max），流式带 stream_options.include_usage。
+// 不同点：端点与模型名各一套、密钥不通用；订阅套餐没有搜索子档案。假端点收 JSON 解析，不出本机。
+{
+  const k = await startFakeGlm({ models: ['k3.2-flash', 'k3.1-pro', 'kimi-k3.1-pro'] });
+  const mkK = (over) => createDirectClient({ ...baseCfg, glmDirect: { ...baseCfg.glmDirect, provider: 'kimi-code', baseUrl: k.baseUrl, apiKey: FAKE_KEY, model: 'k3.2-flash', reasoningEffort: '', ...over } });
+  const c1 = mkK({});
+  const r1 = await c1.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  const b1 = k.requests.at(-1).body;
+  ok(r1.provider === 'kimi-code' && JSON.stringify(Object.keys(b1)) === JSON.stringify(['model', 'stream', 'messages', 'reasoning_effort', 'stream_options']) && b1.reasoning_effort === 'low' && b1.stream_options?.include_usage === true, 'D29a Kimi Code 档案：不带 thinking、带 reasoning_effort 与流式用量；没配档位用缺省 low', JSON.stringify(b1).slice(0, 170));
+  ok(r1.usage?.inputTokens === 12, 'D29b 流式用量解析正常', JSON.stringify(r1.usage));
+  c1.stop();
+  const c2 = mkK({ reasoningEffort: 'high', model: 'k3.1-pro' });
+  await c2.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  ok(k.requests.at(-1).body.reasoning_effort === 'high' && k.requests.at(-1).body.model === 'k3.1-pro', 'D29c 页面选的档位与模型原样传', String(k.requests.at(-1).body.reasoning_effort));
+  c2.stop();
+  const c3 = mkK({ provider: 'kimi', model: 'kimi-k3.1-pro' });
+  const r3 = await c3.wakeOnce('FAKE:OK', { timeoutMs: 8000 });
+  ok(r3.provider === 'kimi' && !('thinking' in k.requests.at(-1).body), 'D29d Kimi 开放平台档案：同样不传 thinking', r3.provider);
+  c3.stop();
+  ok(DIRECT_PROVIDERS.kimi.baseUrl === 'https://api.moonshot.cn/v1' && DIRECT_PROVIDERS['kimi-code'].baseUrl === 'https://api.kimi.com/coding/v1', 'D29e 两家默认接口地址分开（按量 vs 订阅）');
+  ok(DIRECT_PROVIDERS.kimi.models.every((m) => m.id !== 'kimi-k3.2-flash') && DIRECT_PROVIDERS['kimi-code'].models.some((m) => m.id === 'k3.2-flash'), 'D29f 模型清单按线路分开：开放平台未上线的不列，订阅线列 k3.2-flash');
+  ok(DIRECT_PROVIDERS['kimi-code'].search === undefined && DIRECT_PROVIDERS.kimi.search === SEARCH_PROVIDERS.kimi, 'D29g 订阅套餐没有搜索子档案；开放平台有');
+  await k.close();
 }
 
 await srv.close();

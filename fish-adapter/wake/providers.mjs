@@ -87,6 +87,22 @@ export const SEARCH_PROVIDERS = {
     buildBody: ({ query, count }) => ({ query, count, need_content: false }),
     parse: (j) => (Array.isArray(j?.results) ? j.results : []).map((r) => ({ title: r?.title, summary: r?.summary || r?.snippet, site: r?.site_name, date: r?.date })),
   },
+  kimi: {
+    id: 'kimi', label: 'Kimi·开放平台', kind: 'rest', keyFrom: ['kimi'],
+    // 依据官方「联网搜索 Basic」接口页（2026-12-24 核对 https://platform.kimi.com/docs/api/tools-search）：
+    // POST /v1/tools/search：text_query（必填）、limit（1~20）、timeout_seconds（1~60）。响应 search_results[]，
+    // 每项 title / snippet（摘要）/ site_name / date / url（链接在这一步丢掉）。不传 include_content（默认不返回网页正文）。
+    // 计费：HTTP 200 且 search_results 非空才计一次，失败或无结果不计费（官方定价页说明）。
+    // 这是「开放平台按量」的接口：要开放平台的密钥与余额。Kimi Code 订阅套餐没有这个接口（订阅套餐的联网搜索只内置于它自家的 CLI）——
+    // 所以 keyFrom 只认直连档案的 kimi（开放平台），对话用 kimi-code（订阅）时不把订阅密钥发到这里（测试 S15 锁着）。
+    // Pro 版（/v1/tools/search_pro）地址不同、多正文片段 chunks，本档案只接 Basic——摘要够用，也避免正文混进来
+    url: 'https://api.moonshot.cn/v1/tools/search',
+    engines: [], engineDefault: null, // 接口本身没有引擎参数；Basic 固定走这一个地址
+    priceNote: '按次计费：HTTP 200 且搜到结果才计一次，失败或无结果不计费（单价以官网「联网搜索定价」页为准）',
+    note: '走开放平台密钥与余额，订阅套餐不含这条。对话用 Kimi 订阅时，这里要另填一把开放平台的密钥',
+    buildBody: ({ query, count }) => ({ text_query: query, limit: Math.min(20, Math.max(1, count)), timeout_seconds: 8 }), // 客户端 10 秒超时，服务端 8 秒先回
+    parse: (j) => (Array.isArray(j?.search_results) ? j.search_results : []).map((r) => ({ title: r?.title, summary: r?.snippet, site: r?.site_name, date: r?.date })),
+  },
 };
 
 export const DIRECT_PROVIDERS = {
@@ -123,6 +139,45 @@ export const DIRECT_PROVIDERS = {
       { id: 'deepseek-v4-pro', tier: '旗舰', note: '仅文本，不看图', efforts: ['low', 'high', 'max'] },
     ],
     search: SEARCH_PROVIDERS.deepseek, // search.provider 没填（= 跟随对话供应商）时，这家的搜索用这个档案
+  },
+  kimi: {
+    id: 'kimi', label: 'Kimi（开放平台·按量）',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    // 依据官方接口页与「模型参数参考」（2026-12-24 核对 https://platform.kimi.com/docs/api/models-overview）：
+    // K3 系列 thinking 参数不支持（传了报错）；reasoning_effort 认 low / high / max（k3.2-flash 另有 medium / xhigh），默认 max——
+    // 官方快速开始页建议日常显式用 low；temperature / top_p 固定不可显式传（我们本来就不传）。流式用量须带 stream_options.include_usage
+    thinking: null, effortParam: 'reasoning_effort', efforts: ['low', 'high', 'max'], effortDefault: 'low',
+    streamOptions: { include_usage: true },
+    imageMimes: ['image/jpeg', 'image/png'], // 官方接口页 image_url 支持 base64 图片；webp / gif 不内联
+    dearNote: 'K3 系列按量单价高于 Flash 档（以官网价格页为准）',
+    // kimi-k3.2-flash 在开放平台尚未上线（官方定价页与快速开始页原文「暂未上线 API 开放平台」），所以不列进下拉——列了实测必失败。
+    // 开放平台 K3 档位都是 low / high / max
+    models: [
+      { id: 'kimi-k3.1-pro', tier: '旗舰', note: '开放平台主力模型，支持看图与 JSON 输出；档位 low / high / max（这里默认 low 更快省，官方默认 max）', efforts: ['low', 'high', 'max'] },
+      { id: 'kimi-k3', tier: '标准档', note: 'K3 初代旗舰，支持看图；档位 low / high / max', efforts: ['low', 'high', 'max'] },
+    ],
+    search: SEARCH_PROVIDERS.kimi, // 对话在开放平台、搜索跟随 = 同一家密钥（keyFrom 含 'kimi'）
+  },
+  'kimi-code': {
+    id: 'kimi-code', label: 'Kimi Code（订阅套餐）',
+    baseUrl: 'https://api.kimi.com/coding/v1',
+    // 依据官方 Kimi Code 文档（2026-12-24 核对 https://www.kimi.com/code/docs/ 与 …/kimi-code/models.html）：
+    // OpenAI 兼容 chat/completions；思考强度用顶层 reasoning_effort（low / high / max，官方默认 high、不能关闭思考），
+    // 不用 thinking 参数（关思考的请求会被拒）。模型名不带 kimi- 前缀（k3.2-flash 等），与开放平台的模型名不通用。
+    // 订阅密钥在 kimi.com/code/console 领取，与开放平台的密钥不通用。切到这里聊天用的是订阅额度，按量计费不适用。
+    // effortDefault 给 low（闲聊快、省套餐额度；想要更深思考在页面上选 high）
+    thinking: null, effortParam: 'reasoning_effort', efforts: ['low', 'high', 'max'], effortDefault: 'low',
+    streamOptions: { include_usage: true },
+    imageMimes: ['image/jpeg', 'image/png'],
+    // 不列 k3 / k3-256k（官方标注即将下线）与 kimi-for-coding 系（档位规则不同：kimi-for-coding-highspeed 不能调档位）。
+    // 会员门槛写在 note 里：买错模型会被服务端拒，页面预览实测会拦下
+    models: [
+      { id: 'k3.2-flash', tier: 'Flash 档', note: '日常首选：原生看图，low / high / max；新套餐 Plus / 老套餐 Andante 及以上可用；这里默认 low 快省，官方默认 high', efforts: ['low', 'high', 'max'] },
+      { id: 'k3.1-pro', tier: '旗舰', note: '更难的任务再切过来；Plus / Moderato 及以上可用（1M 上下文门槛看套餐）；仅思考模式，不能关闭', efforts: ['low', 'high', 'max'] },
+      { id: 'k3.1-pro-highspeed', tier: '旗舰', note: 'K3.1 Pro 高速版（快约 2~3 倍、额度消耗约 2 倍）；Pro / Allegretto 及以上可用', efforts: ['low', 'high', 'max'] },
+    ],
+    // 故意不给 search：Kimi Code 订阅套餐没有对外开放的搜索接口（它的联网搜索只内置于自家 CLI），跟随对话时控制台
+    // 会如实显示「Kimi Code，没有搜索接口」并让你另选一家（Kimi 开放平台 / DeepSeek / 智谱）
   },
   custom: {
     id: 'custom', label: '自定义（OpenAI 兼容）',

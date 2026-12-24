@@ -112,12 +112,12 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 ```
 
 - `enabled` 缺省/false = 经 ZCode（原链路原样保留，回退就改回这一档再重启）
-- `provider` 缺省 = `zhipu`（老配置不用改）；写了清单里没有的按自定义处理——不猜是哪一家
+- `provider` 缺省 = `zhipu`（老配置不用改）；预置另有 `deepseek`、`kimi`（Kimi 开放平台·按量）、`kimi-code`（Kimi Code 订阅套餐）；写了清单里没有的按自定义处理——不猜是哪一家
 - `baseUrl` 配置里写了就用配置的（走中转、换端点），没写才用档案里的默认地址。控制台切供应商时会把地址一起写成
   新档案的默认；手改配置换了 `provider` 记得连地址看一眼——适配器启动时地址与档案默认不一致会记一条告警
 - `apiKey` 只存在部署区的 config.json，不进仓库；控制台读到的永远是掩码。启动时空值/占位符一律拒绝启动，报错只报字段名。
   **只有一把**：换供应商必须连密钥一起换（见下面「换一家供应商」）
-- `reasoningEffort` 按供应商档案校验：智谱与 DeepSeek 只认 `low` / `high` / `max`，别的值拒绝启动；自定义端点
+- `reasoningEffort` 按供应商档案校验：智谱、DeepSeek、Kimi（两条线）只认 `low` / `high` / `max`，别的值拒绝启动；自定义端点
   不传档位（各家写法不同，传错有的直接拒绝），存什么都不影响
 - 出站的密钥值闸按字段名自动覆盖 `glmDirect.apiKey`；控制台的配置读取接口对它打码
 - 控制台能改 `enabled`、`provider`、`baseUrl`、`apiKey`、`model`、`reasoningEffort`。地址有规则：必须 https
@@ -138,6 +138,12 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 - **DeepSeek**：`deepseek-flash` 官方说明支持看图，`deepseek-v4-pro` 仅文本。这家**默认开思考、默认档位 high**，
   所以请求里显式带 `thinking` 与 `reasoning_effort`（取你在页面选的档位）；流式时带 `stream_options.include_usage`
   要用量（否则控制台的 token 统计归零）。价格以官网为准，高于 Flash 档
+- **Kimi 有两条线、两套密钥，不通用**（2026-12-24 加入，依据官方文档；还没用真实密钥跑过）：
+  - **Kimi Code（订阅套餐）**（`kimi-code`）：地址 `https://api.kimi.com/coding/v1`（OpenAI 兼容）。模型名不带 `kimi-` 前缀：`k3.2-flash`（推荐日常：新套餐 Plus / 老套餐 Andante 及以上可用）、`k3.1-pro`、`k3.1-pro-highspeed`（注意会员门槛，买错会被服务端拒、保存前实测会拦）。`k3` 官方标注即将下线，未列；`k3.2-flash` 在开放平台还没上线，两家模型不能互填。密钥在 [Kimi Code 控制台](https://www.kimi.com/code/console) 领取。
+  - **Kimi 开放平台·按量**（`kimi`）：地址 `https://api.moonshot.cn/v1`，模型 `kimi-k3.1-pro` / `kimi-k3`，密钥在 `platform.kimi.com` 领取、按量计费。
+  - 两家共同的请求形态：**不传 `thinking`**（K3 系列不支持 / 关思考被拒），思考强度用顶层 `reasoning_effort`（只认 `low` / `high` / `max`，官方默认 `high`/`max`，这里默认显式用 `low` 求快省）；流式带 `stream_options.include_usage: true`；不收 medium / xhigh（虽然 K3.2 Flash 在开放平台的参数参考里列了 medium / xhigh，为与订阅线一致且实测把关，这里先只开放三档）。K3 原生支持看图，也支持 `response_format: json_object`（学习与日记任务要用）。
+  - **搜索与订阅不在一起**：Kimi Code 订阅套餐没有对外开放的搜索接口（它的联网搜索只内置于自家 CLI），所以订阅档案不带搜索子档案——对话用订阅时，「搜索走哪家」选「跟随」会如实提示没有搜索接口，需要另选一家（DeepSeek / 智谱，或下面这个 Kimi 开放平台搜索）。
+  - 切换这两家时一样受「换供应商必须连密钥一起换」与「保存前直连实测」保护；切换供应商后要点重启适配器才换唤醒链路（日记、学习下次运行即按新配置走，两者在 Kimi 上尚未真机验证，切过去先各点一次确认）。
 - **自定义（OpenAI 兼容）**：接口地址和模型名都要自己填（没有默认值）；请求只带 OpenAI 标准里最稳的
   `model` / `stream` / `messages`，思考与档位跟随对方服务端默认。对接"拒绝陌生参数"的严格端点没问题。
   不需要密钥的本地端点暂不支持（适配器要求密钥必填）
@@ -170,7 +176,7 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 **验证是否真生效**（四者一致才算，自洽 ≠ 生效）：
 
 1. `/stats` 的 `patrol.transport` 是 `direct`
-2. `/stats` 的 `patrol.provider` 是所选供应商（`zhipu` / `deepseek` / `custom`）
+2. `/stats` 的 `patrol.provider` 是所选供应商（`zhipu` / `deepseek` / `kimi` / `kimi-code` / `custom`）
 3. 探针的输入 token 是几十（对照回退链路的 2898）
 4. `wake.jsonl` 里 `inputTokens` 均值比直连前**下降约 2900**（绝对值会随 prompt 变，看下降量）
 
@@ -239,6 +245,9 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 | `zhipu` | REST | `search_std`（0.01 元/次）/ `search_pro`（0.03）/ `search_pro_sogou` / `search_pro_quark` | 智谱 | 按次计费，要账户余额或搜索资源包 |
 | `zhipu-mcp` | MCP | `webSearchStd` / `webSearchPro` / `webSearchBaidu` / `webSearchSogou` / `webSearchQuark` / `webSearchGlobal` | 智谱 | 编码套餐自带，每次扣 1.2 积分 |
 | `deepseek` | REST | 没有引擎选项 | DeepSeek | 每千次成功请求 5 元 |
+| `kimi` | REST | 没有引擎选项（Basic `/v1/tools/search`） | Kimi 开放平台（`api.moonshot.cn`） | 按次计费：HTTP 200 且返回非空结果才计一次，失败或无结果不计费（单价以官网为准） |
+
+Kimi 开放平台搜索（2026-12-24 加，依据官方 `tools-search` 接口页）：POST `/v1/tools/search`，请求体 `text_query` / `limit`（1~20）/ `timeout_seconds: 8`；返回 `search_results[]` 只取 `title` / `snippet` / `site_name` / `date`，链接与正文字段丢掉。密钥走 `keyFrom: ['kimi']`：对话是 `kimi`（开放平台）时搜索跟随可回落对话密钥；对话是 `kimi-code`（订阅）时**不回落**（两家密钥不同体系），必须另填 `search.apiKey` 才能启用，没填只会警告不启用。
 
 **密钥规则**（`resolveSearchProvider`，适配器启动段与控制台保存前是同一个判定）：填了 `search.apiKey` 就用它；没填而这家的
 搜索与对话是同一家（`zhipu` / `zhipu-mcp` 配智谱对话，`deepseek` 配 DeepSeek 对话），回落到对话密钥；没填又不同家 →
@@ -264,7 +273,7 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 | 字段 | 缺省 | 说明 |
 |---|---|---|
 | `enabled` | `false` | 总开关 |
-| `provider` | 不填 = 跟随对话供应商 | `zhipu` / `zhipu-mcp` / `deepseek`，见上表；写了不认识的值 → 拒绝启动 |
+| `provider` | 不填 = 跟随对话供应商 | `zhipu` / `zhipu-mcp` / `deepseek` / `kimi`，见上表；写了不认识的值 → 拒绝启动 |
 | `apiKey` | 不填 | 搜索专用的密钥（密钥字段：控制台回显掩码；空串 = 清空）。规则见上「密钥规则」 |
 | `engine` | 各家的默认 | 按所选的一家校验；没有引擎选项的档案（DeepSeek）不校验、不使用，残留的旧值无害 |
 | `maxPerDay` | `20` | 每日搜索上限（1~500） |

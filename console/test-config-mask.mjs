@@ -87,6 +87,11 @@ if (!(await portFree())) {
   const fake = await startFakeGlm({ acceptKeys: [FAKE_KEY, KEY2, SEARCH_KEY], models: ['GLM-5.3-Flash', 'GLM-5.3'] });
   const fakeDS = await startFakeGlm({ acceptKeys: [DS_KEY, SEARCH_KEY, SEARCH_KEY2], models: ['deepseek-flash', 'deepseek-v4-pro'], usageStyle: 'deepseek' });
   const fakeStrict = await startFakeGlm({ acceptKeys: [FAKE_KEY], rejectFields: ['thinking', 'reasoning_effort', 'stream_options'] });
+  // 阶段 K（2026-12-24）：Kimi 的两条线各起一个假端点、各认各的密钥——订阅密钥误发到按量端点会被假端点 401 当场抓出来
+  const KIMI_SUB_KEY = 'fake-kimi-sub-KEY-QxVnZrLmBq';
+  const KIMI_OPEN_KEY = 'fake-kimi-open-KEY-WjHyTsKdPc';
+  const fakeKimiSub = await startFakeGlm({ acceptKeys: [KIMI_SUB_KEY], models: ['k3.2-flash', 'k3.1-pro'] });
+  const fakeKimiOpen = await startFakeGlm({ acceptKeys: [KIMI_OPEN_KEY], models: ['kimi-k3.1-pro', 'kimi-k3'] });
   const baseCfg = (over = {}) => ({
     botName: '测试鱼',
     onebot: { accessToken: S.access },
@@ -146,7 +151,11 @@ if (!(await portFree())) {
       .split("'https://api.deepseek.com'").join(JSON.stringify(fakeDS.baseUrl))
       .split("'https://open.bigmodel.cn/api/paas/v4/web_search'").join(JSON.stringify(zhipuOrigin + '/web_search'))
       .split("'https://api.deepseek.com/v1/tools/search'").join(JSON.stringify(dsOrigin + '/tools/search'))
-      .split("'https://open.bigmodel.cn/api/mcp-broker/proxy/web-search/mcp'").join(JSON.stringify(zhipuOrigin + '/mcp'));
+      .split("'https://open.bigmodel.cn/api/mcp-broker/proxy/web-search/mcp'").join(JSON.stringify(zhipuOrigin + '/mcp'))
+      // Kimi（2026-12-24）：订阅对话 / 按量对话 / 按量搜索三个官方地址都换成各自的假端点，测试绝不出本机
+      .split("'https://api.kimi.com/coding/v1'").join(JSON.stringify(fakeKimiSub.baseUrl))
+      .split("'https://api.moonshot.cn/v1/tools/search'").join(JSON.stringify(fakeKimiOpen.baseUrl.replace(/\/v4$/, '') + '/tools/search'))
+      .split("'https://api.moonshot.cn/v1'").join(JSON.stringify(fakeKimiOpen.baseUrl));
     writeFileSync(join(root, 'fish-adapter', 'wake', 'providers.mjs'), provSrc, 'utf8');
 
     // ── 阶段 A：密钥与 cliPath 都齐，直连已启用 ──
@@ -552,11 +561,57 @@ if (!(await portFree())) {
       ok(srcApp.includes("'出口质量闸'") && ['replyGuard.enabled', 'replyGuard.rewrite.enabled', 'replyGuard.rewrite.maxAttempts'].every((k) => srcApp.includes(`path: '${k}'`))
         && /adapter\?\.replyGuard/.test(srcApp) && /startsWith\('replyGuard\.'\)/.test(srcApp), 'CM114 页面有第七张卡、三个字段都在、运行态取自 /api/health、应用后的横幅认得这些字段（静态）');
     }
+
+    // ── 阶段 K：Kimi 的两条线路（2026-12-24）——订阅套餐（Kimi Code）与开放平台按量是两家，密钥互不通用 ──
+    // 直连档案多两家（kimi / kimi-code），搜索档案多一家（kimi = 开放平台 Basic 搜索）。换到 Kimi Code 要用订阅密钥、模型名 k3.2-flash、
+    // 档位只认 low / high / max（不收 medium）、请求不带 thinking；搜索选 Kimi·开放平台要用开放平台密钥，订阅密钥绝不被误发过去
+    //（假端点各自只认自己的密钥，发错直接 401）。预览实测仍只打本机假端点
+    {
+      const dK = await boot(baseCfg());
+      const P = dK?.directProviders ?? {};
+      const S = dK?.searchProviders ?? {};
+      const subReqs = () => fakeKimiSub.requests.filter((q) => q.path.endsWith('/chat/completions'));
+      const subSearches = () => fakeKimiSub.requests.filter((q) => /tools\/search$/.test(q.path));
+      const openSearches = () => fakeKimiOpen.requests.filter((q) => /tools\/search$/.test(q.path));
+      const openChats = () => fakeKimiOpen.requests.filter((q) => q.path.endsWith('/chat/completions'));
+      ok(Boolean(P.kimi && P['kimi-code'] && S.kimi) && P['kimi-code'].baseUrl === fakeKimiSub.baseUrl && P.kimi.baseUrl === fakeKimiOpen.baseUrl
+        && !('search' in P['kimi-code']) && !P.kimi.models.some((m) => m.id === 'kimi-k3.2-flash') && P['kimi-code'].models.some((m) => m.id === 'k3.2-flash'), 'CM115 /api/config 下发两家 Kimi 档案（订阅无 search、模型分开；开放平台不含未上线的 k3.2-flash）', JSON.stringify(Object.keys(P)));
+      let rK = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'kimi-code' }, baseVersion: dK.baseVersion });
+      ok(rK.status === 400 && String(rK.json.message).includes('上一家'), 'CM116 切到 Kimi Code 订阅却不带订阅密钥 → 400（上一家的密钥不发新供应商）', brief(rK));
+      rK = await call('/config', 'PATCH', { patch: { 'glmDirect.provider': 'kimi-code', 'glmDirect.model': 'k3.2-flash', 'glmDirect.apiKey': KIMI_SUB_KEY }, baseVersion: dK.baseVersion });
+      const kPrev = rK.json.data;
+      const kLast = subReqs().at(-1)?.body;
+      ok(rK.status === 200 && kPrev?.probe?.ok === true && kLast?.model === 'k3.2-flash' && !('thinking' in (kLast ?? {})) && kLast?.reasoning_effort === 'low'
+        && subSearches().length === 0 && (kPrev?.warnings ?? []).some((w) => String(w).includes('重启')), 'CM117 切到 Kimi Code + 订阅密钥 + k3.2-flash：放行，实测发订阅请求（不带 thinking），不碰搜索', brief(rK));
+      rK = await call('/config', 'PATCH', { patch: { 'glmDirect.reasoningEffort': 'medium' }, baseVersion: dK.baseVersion });
+      ok(rK.status === 400 && String(rK.json.message).includes('glmDirect.reasoningEffort'), 'CM118 Kimi 的档位里写 medium → 400（只认 low / high / max），点名 reasoningEffort', brief(rK));
+      // medium 被 400 拒、没落盘也没消耗 token：用上面 CM117 的 token 落盘对话配置
+      const aK = await call('/config/apply', 'POST', { applyToken: kPrev?.applyToken, patchHash: kPrev?.patchHash });
+      const diskK = JSON.parse(readFileSync(CFG_FILE, 'utf8'));
+      ok(aK.status === 200 && diskK.glmDirect?.provider === 'kimi-code' && diskK.glmDirect?.model === 'k3.2-flash' && diskK.glmDirect?.baseUrl === fakeKimiSub.baseUrl && diskK.glmDirect?.apiKey === KIMI_SUB_KEY, 'CM119 应用后：落盘的是 Kimi Code 订阅配置（供应商 / 默认地址 / 模型 / 密钥一起落）', JSON.stringify(diskK.glmDirect));
+      await stop();
+      // 另起一个配置写全的实例（隔离限流桶）：对话是 Kimi Code 订阅，搜索开着、选了 Kimi·开放平台但没填密钥
+      const dK2 = await boot(baseCfg({ glmDirect: { enabled: true, provider: 'kimi-code', baseUrl: fakeKimiSub.baseUrl, apiKey: KIMI_SUB_KEY, model: 'k3.2-flash', reasoningEffort: 'low' }, search: { enabled: true, provider: 'kimi' } }));
+      const nOpenBefore = openSearches().length;
+      let rK2 = await call('/config', 'PATCH', { patch: { 'search.maxPerDay': 25 }, baseVersion: dK2.baseVersion }); // 不碰密钥，预览不发搜索实测
+      ok(rK2.status === 200 && rK2.json.data?.searchProbe === null && (rK2.json.data?.warnings ?? []).some((w) => String(w).includes('没填它的密钥')), 'CM120 对话订阅、搜索选开放平台却没填密钥：提醒不会启用，不发搜索实测', brief(rK2));
+      rK2 = await call('/config', 'PATCH', { patch: { 'search.apiKey': KIMI_OPEN_KEY }, baseVersion: dK2.baseVersion });
+      const oq = openSearches().at(-1);
+      ok(rK2.status === 200 && rK2.json.data?.searchProbe?.ok === true && oq?.auth === `Bearer ${KIMI_OPEN_KEY}` && oq?.body?.text_query === '今日新闻'
+        && openChats().length === 0 && !JSON.stringify(rK2.json).includes(KIMI_OPEN_KEY) && !JSON.stringify(rK2.json).includes(KIMI_SUB_KEY) && (rK2.json.data?.diff ?? []).find((x) => x.path === 'search.apiKey')?.to === MASK, 'CM121 填开放平台搜索密钥：实测真搜一次（带开放平台密钥，订阅密钥没发过去），响应打码', brief(rK2));
+      // 换家保护对 Kimi 同样生效：配置里已存开放平台的搜索密钥，换到 DeepSeek 搜索而不带新密钥 → 400
+      const dK3 = await boot(baseCfg({ search: { enabled: true, provider: 'kimi', apiKey: KIMI_OPEN_KEY } }));
+      rK2 = await call('/config', 'PATCH', { patch: { 'search.provider': 'deepseek' }, baseVersion: dK3.baseVersion });
+      ok(rK2.status === 400 && String(rK2.json.message).includes('上一家'), 'CM122 已存 Kimi 搜索密钥后换 DeepSeek 搜索不带密钥 → 400 换家保护', brief(rK2));
+      await stop();
+    }
   } finally {
     child?.kill();
     await fake.close().catch(() => {});
     await fakeDS.close().catch(() => {});
     await fakeStrict.close().catch(() => {});
+    await fakeKimiSub.close().catch(() => {});
+    await fakeKimiOpen.close().catch(() => {});
     await sleep(200);
     rmSync(root, { recursive: true, force: true });
   }
