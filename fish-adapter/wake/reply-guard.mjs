@@ -329,19 +329,33 @@ function hitNotes(report) {
   return lines.join('\n');
 }
 
+// 改稿提示词不带「按句分行」四个字（那是人设提示词的排版约定）：2026-12-24 真实首跑教训——原稿 3 行，改稿拆成 5 行，
+// 第 5 行「定位快和省…」被出站 maxSegments=4 静默截掉，内容反而丢了。改稿只能少行或同数行，长句在句内改短
 const REWRITE_LEAD = [
-  '你刚要说出去的话被出口检查拦下来了，还没发出去。本次只改表达，不改原意：',
-  '保持人设（冷淡底色，吐槽习惯，自称吾，按句分行，短即正义），',
+  '你刚要说出去的话被出口检查拦下来了，还没发出去。本次只改表达，不改原意、不改事实：',
+  '保持人设（冷淡底色，吐槽习惯，自称吾），',
   '禁止加"喵/捏/嗷"这类语气词，禁止温情客套，禁止总结收尾。软规则=建议改，硬规则=必须改，不改就还会被退回来。',
 ].join('\n');
-const REWRITE_TAIL = [
+const rewriteTail = (lineCap) => [
   '【例外】必须提到禁用词本身时用 banned[词] 包上，出口检查会整段摘掉再判，不会误伤；只许用于引用禁用词。',
-  '【排版】按句分行，短即正义。不用 markdown 标题、列表、加粗；表情占位标记（[表情: …]）照原样保留。',
+  `【行数与字数硬约束】换行就是一条单独的消息：本次最多输出 ${lineCap} 行，行数不许超过 ${lineCap}，总字数也不要超过原稿。长句要短就在这一句里用逗号断开改短，不许为拆句多切出消息行——多出来的行发不出去、会直接丢内容。`,
+  '不用 markdown 标题、列表、加粗；表情占位标记（[表情: …]）照原样保留。',
   '只输出改后的正文，不要解释，不要输出任何别的标记。',
 ].join('\n');
 
-function buildRewritePrompt(text, report) {
-  return REWRITE_LEAD + '\n命中的规则：\n' + hitNotes(report) + '\n\n' + REWRITE_TAIL + '\n待改的正文：\n' + text;
+function buildRewritePrompt(text, report, lineCap) {
+  return REWRITE_LEAD + '\n命中的规则：\n' + hitNotes(report) + '\n\n' + rewriteTail(lineCap) + '\n待改的原稿（共 ' + lineCap + ' 行或以内，保持不增行）：\n' + text;
+}
+
+/**
+ * 行数硬保护（2026-12-24，出站截断事故补丁）：提示词说了模型也可能多切行，机械上再兜一道。
+ * 改稿的行数不许超过原稿行数（也不许超过出站普通段数上限）；超出的尾行并回最后一行——内容一个字不丢，只是不多占消息条数。
+ */
+export function fitLineBudget(text, maxLines) {
+  const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const cap = Math.max(1, Number(maxLines) || 1);
+  if (lines.length <= cap) return lines.join('\n');
+  return [...lines.slice(0, cap - 1), lines.slice(cap - 1).join(' ')].join('\n');
 }
 
 /**
@@ -468,12 +482,16 @@ export async function guardedText({ text, meta = {}, cfg, fetchImpl }) {
   if (!rc.enabled) return base;
   let cur = clean;
   let curRep = rep.report; // 引擎口径（hits/sentences/dirty）：改稿说明与重判都用它
+  // 行数上限按首稿算：原稿有几行最多改出几行，且不超过出站普通段数上限——防止改稿把原本能发全的行拆多后被出站砍掉
+  const origLines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).length || 1;
+  const maxSegs = Math.floor(Number(cfg?.limits?.maxSegments));
+  const lineCap = Math.max(1, Math.min(origLines, Number.isFinite(maxSegs) && maxSegs > 0 ? maxSegs : 4));
   for (let attempt = 1; attempt <= rc.maxAttempts; attempt++) {
     if (bumpDay() > rc.maxPerDay) { appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite-skip', why: '当日改稿次数已满' }); break; }
     const t0 = Date.now();
     try {
-      const rr = await rewriteCall({ prompt: buildRewritePrompt(cur, curRep), cfg, fetchImpl });
-      const cand = stripInboundEcho(rr.reply);
+      const rr = await rewriteCall({ prompt: buildRewritePrompt(cur, curRep, lineCap), cfg, fetchImpl });
+      const cand = fitLineBudget(stripInboundEcho(rr.reply), lineCap);
       const rep2 = evaluateRuleTable(stripFishMarks(cand), compiledOf(), { attempt });
       cur = cand;
       curRep = rep2;

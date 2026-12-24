@@ -603,7 +603,13 @@ export function createOutbound(cfg, onebot, inboundState) {
       const maxSegs = isBusy(chatKey, cfg)
         ? (cfg.limits?.busyMaxSegments ?? 2)
         : (cfg.limits?.maxSegments ?? 4);
-      const raw = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, maxSegs);
+      const rawAll = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      const raw = rawAll.slice(0, maxSegs);
+      // 超段数截断以前不打日志、不计数（只有超字数才写日志）——2026-12-24 改稿把 3 行拆成 5 行、第 5 行被静默丢掉时没留下线索
+      if (rawAll.length > maxSegs) {
+        log('outbound', `truncated-segments → ${chatKey}（原 ${rawAll.length} 段超 maxSegments=${maxSegs}，只发前 ${maxSegs} 段，末段 ${rawAll[rawAll.length - 1]?.slice(0, 20)} 未发）`);
+        truncated += rawAll.length - raw.length;
+      }
       // OS 首段剥除：首段是"被 @ 了/得回"这类内心 OS 时去掉（正文在后续段）。
       // （注：只有老格式过这道；新格式 lines 取 textLines 直发——旧注释写"同样过"与代码不符，挂账待清）
       const rawJoined = raw.join('\n');

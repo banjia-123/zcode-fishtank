@@ -7,7 +7,7 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, guardStats, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
+import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, guardStats, fitLineBudget, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
 
 let pass = 0, fail = 0;
 function ok(cond, name, detail = '') {
@@ -197,7 +197,7 @@ console.log('RG10 旁路改稿');
     ok(g.text === '累了就睡。', 'RG10a 触发改稿：发出的是改稿版', JSON.stringify(g).slice(0, 120));
     ok(fetchImpl.calls.length === 1, 'RG10b 一次改稿请求');
     const body = fetchImpl.calls[0].body;
-    ok(fetchImpl.calls[0].url.includes('chat/completions') && body.model === 'glm-test' && body.messages[0].content.includes('人设雷点') && body.messages[0].content.includes('待改的正文'), 'RG10c 请求：档案端点 + 命中说明 + 待改正文');
+    ok(fetchImpl.calls[0].url.includes('chat/completions') && body.model === 'glm-test' && body.messages[0].content.includes('人设雷点') && body.messages[0].content.includes('待改的原稿'), 'RG10c 请求：档案端点 + 命中说明 + 待改原稿');
     ok(fetchImpl.calls[0].auth === 'Bearer sk-test-guard', 'RG10d 密钥走请求头（假体拦在本地）');
     ok(body.stream === false && body.response_format === undefined, 'RG10e 非流式纯文本（不带任务链路的 JSON 约定）');
     const line = lastLine();
@@ -255,6 +255,19 @@ console.log('RG10 旁路改稿');
     const g = await guardedText({ text: '[图片: 下载失败]图都加载不出来', meta: {}, cfg, fetchImpl: async () => { called++; return { ok: true, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
     ok(called === 0 && !g.text.includes('[图片'), 'RG10r 占位先剥再判：干净的剥后文本不触发改稿');
   }
+  // 12-24 真实事故回归：首稿 3 行，改稿拆成 5 行，第 5 行被出站 maxSegments 截掉。提示词不许再催"按句分行"，且机械上压回行数预算
+  {
+    setCfg({ enabled: true, maxAttempts: 1 });
+    const clean = '甲'.repeat(40) + '。\n' + '乙'.repeat(40) + '。\n定位快和省，复杂任务别指望它碰瓷别人。';
+    const five = '甲短了。\n乙也短了。\n定位快和省，\n复杂任务别指望它碰瓷别人。';
+    const fetchImpl = mkFetch([five]);
+    const g = await guardedText({ text: clean, meta: {}, cfg: { ...cfg, limits: { maxSegments: 4 } }, fetchImpl });
+    const gotLines = g.text.split('\n');
+    ok(gotLines.length <= 3 && g.text.includes('复杂任务别指望它碰瓷别人'), 'RG10s 改稿把 3 行拆成更多行 → 压回原稿行数预算，尾句不丢', JSON.stringify(g.text));
+    const prompt = fetchImpl.calls[0].body.messages[0].content;
+    ok(prompt.includes('最多输出 3 行') && !prompt.includes('按句分行，短即正义'), 'RG10t 改稿提示词写明最多 3 行且不催"按句分行"', prompt.slice(0, 160));
+    ok(fitLineBudget('一\n二\n三\n四', 2) === '一\n二 三 四', 'RG10u fitLineBudget：超出上限的行并入最后一行，内容不丢');
+  }
   setCfg(undefined);
   rmSync(cfgPath);
 }
@@ -265,6 +278,7 @@ console.log('RG11 运行态 guardStats');
   const cfgPath = join(STATE_ROOT, 'config.json');
   mkdirSync(join(STATE_ROOT, 'state'), { recursive: true });
   const dayPath = join(STATE_ROOT, 'state', 'reply-guard-day.json');
+  rmSync(dayPath, { force: true }); // 前面 RG10 的改稿已写过当日计数：本组从"没有计数文件"起步，自包含
   const d = guardStats();
   ok(d.enabled === true && d.rewrite.enabled === false && d.rewrite.maxAttempts === 2 && d.rewrite.maxPerDay === 50 && d.todayRewrites === 0, 'RG11a 没有配置：缺省是判定开、改稿关、2 遍、每日 50；今日 0 次', JSON.stringify(d));
   writeFileSync(cfgPath, JSON.stringify({ replyGuard: { enabled: false, rewrite: { enabled: true, maxAttempts: 9 } } }));
