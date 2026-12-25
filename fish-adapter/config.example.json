@@ -35,7 +35,6 @@
   },
   "patrol": {
     "enabled": true,
-    "cliPath": "D:/Program Files (x86)/ZCode/resources/glm/zcode.cjs",
     "batchWindowMs": 5000,
     "mustWindowMs": 1500,
     "maxBufferPerPeer": 30,
@@ -45,16 +44,11 @@
       "start": "01:00",
       "end": "07:00"
     },
-    "maxDailyWakes": 200,
-    "model": {
-      "providerId": "bigmodel-standard-api",
-      "modelId": "GLM-5.3-Flash",
-      "reasoningLevel": "low"
-    }
+    "maxDailyWakes": 200
   },
   "glmDirect": {
-    "_comment": "唤醒链路直连（绕开 ZCode）。enabled=true 时上面的 patrol.cliPath / patrol.model 只在回退时生效。provider 是供应商：zhipu（智谱，缺省）/ deepseek / kimi（Kimi 开放平台·按量，api.moonshot.cn/v1）/ kimi-code（Kimi Code 订阅套餐，api.kimi.com/coding/v1）/ custom（其它 OpenAI 兼容接口，地址与模型名要自己填）；换供应商记得连 apiKey 一起换（Kimi 的订阅密钥与开放平台密钥不通用）——只填在部署区的 config.json（或控制台配置页的「直连密钥」，保存前会实测），不进仓库。baseUrl 不写就用该供应商的默认地址。reasoningEffort 智谱 / DeepSeek / Kimi 只认 low / high / max，自定义端点不传",
-    "enabled": false,
+    "_comment": "唤醒链路直连（2026-12-25 起唯一链路：旧的经 ZCode 链路已移除，enabled 必须为 true，否则适配器拒绝启动）。enabled=true 且 patrol.enabled=true 时唤醒走直连。provider 是供应商：zhipu（智谱，缺省）/ deepseek / kimi（Kimi 开放平台·按量）/ kimi-code（Kimi Code 订阅套餐）/ custom（其它 OpenAI 兼容接口）；换供应商记得连 apiKey 一起换（Kimi 订阅密钥与开放平台密钥不通用）——只填在部署区的 config.json 或控制台「直连密钥」，不进仓库。baseUrl 不写就用档案默认地址。reasoningEffort 智谱 / DeepSeek / Kimi 只认 low / high / max，自定义端点不传。临时不让她说话请改 patrol.enabled=false（只存档不唤醒）",
+    "enabled": true,
     "provider": "zhipu",
     "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
     "apiKey": "<这家的APIKey>",
@@ -85,10 +79,6 @@
   "private": {
     "maxPerDay": 30
   },
-  "maintenance": {
-    "pruneAfterMin": 40,
-    "activeGraceMin": 10
-  },
   "limits": {
     "maxRepliesPerMessage": 2,
     "maxProactivePerGroupPerMinute": 1,
@@ -106,18 +96,6 @@
   },
   "console": {
     "token": "<自生成强随机token-控制台用，可与上同>"
-  },
-  "tasks": {
-    "learnModel": {
-      "providerId": "bigmodel-standard-api",
-      "modelId": "GLM-5.3-Flash",
-      "reasoningLevel": "low"
-    },
-    "diaryModel": {
-      "providerId": "bigmodel-standard-api",
-      "modelId": "GLM-5.3-Flash",
-      "reasoningLevel": "low"
-    }
   },
   "emojiGate": {
     "enabled": true,
