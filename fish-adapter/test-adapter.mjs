@@ -1,8 +1,8 @@
 // D6/专项债补盲：adapter.mjs 主入口集成测试（此前零覆盖——lib/wake 层全测了，装配层裸奔）
 // 覆盖：A4 配置形状 fail-fast（坏 config 拒绝启动）/ boot 后 /health /stats 契约 /
-//       /outbound/test 鉴权闸。子进程跑真 adapter，无巡逻的最轻装配（不 spawn app-server），
+//       /outbound/test 鉴权闸。子进程跑真 adapter，无巡逻的最轻装配（无外部模型子进程），
 //       WS 指向无人端口（重连日志无碍 boot——顺带锁定了这个容错事实）。
-//       AD6 试聊台经 fake app-server；AD7 唤醒直连（glmDirect.enabled + fake 智谱端点，2026-12-12）；
+//       AD6 试聊台经假模型端点（2026-12-25 起只走直连）；AD7 唤醒直连（glmDirect.enabled + fake 智谱端点）；
 //       AD8 主人专属联网搜索（2026-12-19）：真消息走 入口 → 攒批 → 唤醒 全链路（fake-napcat.mjs 当 NapCat），
 //       验证"哪一轮的请求带工具"，另测启动判定与 /stats.patrol.search。
 // 跑法：node test-adapter.mjs，退出码 0 = 全过
@@ -136,16 +136,18 @@ const spawnAdapter = (cfg) => {
   await sleep(200);
 }
 
-// —— AD6 试聊台正常往返（patrol+fake 实例：3298 端口）+ 正式状态隔离断言 ——
+// —— AD6 试聊台正常往返（patrol + 假模型端点实例：3298 端口）+ 正式状态隔离断言 ——
 {
+  const { startFakeGlm, FAKE_KEY } = await import('./wake/fake-glm-server.mjs');
+  const glm6 = await startFakeGlm();
   const PORT2 = 3298;
   const cfg6 = {
     ...mkCfg(),
     listen: { port: PORT2 },
-    patrol: { enabled: true, cliPath: join(HERE, 'wake', 'fake-app-server.mjs'), batchWindowMs: 100, mustWindowMs: 50, minWakeIntervalMs: 0, maxDailyWakes: 1000, model: { providerId: 'fake', modelId: 'fake-model' }, silentHours: null, wakeTimeoutMs: 30_000 },
+    patrol: { enabled: true, batchWindowMs: 100, mustWindowMs: 50, minWakeIntervalMs: 0, maxDailyWakes: 1000, silentHours: null, wakeTimeoutMs: 30_000 },
+    glmDirect: { enabled: true, baseUrl: glm6.baseUrl, apiKey: FAKE_KEY, model: 'GLM-5.3-Flash', reasoningEffort: 'low' },
   };
   writeFileSync(join(STATE_ROOT, 'config.json'), JSON.stringify(cfg6, null, 1));
-  // persona 目录：fake 协议下 buildTestPrompt 读 personaDir（fishpondDir 回退包根 fishpond——测试环境无 → 降级空串不炸）
   const p6 = spawnAdapter();
   await (async () => {
     for (let i = 0; i < 33; i++) {
@@ -161,7 +163,7 @@ const spawnAdapter = (cfg) => {
     body: JSON.stringify({ history: [{ role: 'user', text: '在吗' }], message: 'FAKE:OK' }),
   });
   const j6 = await r6.json().catch(() => ({}));
-  ok(r6.status === 200 && j6.ok === true && j6.reply === 'OK' && j6.usage?.inputTokens === 1, 'AD6a 试聊往返：fake 模型回 OK+usage', `${r6.status} ${JSON.stringify(j6).slice(0, 100)}`);
+  ok(r6.status === 200 && j6.ok === true && j6.reply === '好的' && j6.usage?.inputTokens === 12, 'AD6a 试聊往返：假模型端点回正文+usage', `${r6.status} ${JSON.stringify(j6).slice(0, 100)}`);
   ok(j6.modelMs != null && j6.modelMs >= 0, 'AD6b 返回 modelMs');
   const wakeAfter = existsSync(join(STATE_ROOT, 'logs', 'wake.jsonl')) ? readFileSync(join(STATE_ROOT, 'logs', 'wake.jsonl'), 'utf8').split('\n').filter(Boolean).length : 0;
   ok(wakeAfter === wakeBefore, 'AD6c 隔离：试聊不写正式 wake.jsonl（绕过 safe 账本）', `before=${wakeBefore} after=${wakeAfter}`);
@@ -169,6 +171,7 @@ const spawnAdapter = (cfg) => {
   ok(ctLog >= 1, 'AD6d 独立留痕 chat-test.jsonl 有记录', `lines=${ctLog}`);
   p6.kill();
   await sleep(200);
+  await glm6.close();
 }
 
 // —— AD7 直连（2026-12-12，智谱档）：glmDirect.enabled=true + fake 智谱端点（3297 端口实例）——
@@ -196,7 +199,7 @@ const spawnAdapter = (cfg) => {
   const st7 = async () => (await fetch(`http://127.0.0.1:${PORT3}/stats`)).json();
   const s0 = await st7();
   ok(s0.patrol?.enabled === true && s0.patrol?.transport === 'direct', 'AD7a /stats：transport=direct（判断直连是否真生效看它，不看配置文件）', JSON.stringify(s0.patrol).slice(0, 160));
-  ok(s0.patrol?.appServerAlive === null && s0.patrol?.selfCheckModel === null && s0.patrol?.toolsOk === true, 'AD7b /stats：直连下 appServerAlive / selfCheckModel 为 null，toolsOk 恒 true', JSON.stringify(s0.patrol));
+  ok(!('appServerAlive' in (s0.patrol ?? {})) && !('selfCheckModel' in (s0.patrol ?? {})) && !('toolsOk' in (s0.patrol ?? {})), 'AD7b /stats：旧链路的 appServerAlive / selfCheckModel / toolsOk 字段已移除', JSON.stringify(s0.patrol));
   const r7 = await fetch(`http://127.0.0.1:${PORT3}/chat-test`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-console-token': 'console-tok' },
@@ -242,7 +245,7 @@ const spawnAdapter = (cfg) => {
   }
   {
     const { code, err } = await boot7({ glmDirect: { ...glm7, enabled: false } });
-    ok(code !== 0 && code !== 'timeout' && /patrol\.cliPath/.test(err), 'AD7j 直连未启用时 cliPath 仍必填（老行为一行不变）', `exit=${code} ${err.slice(0, 120)}`);
+    ok(code !== 0 && code !== 'timeout' && /glmDirect\.enabled/.test(err) && /旧链路/.test(err), 'AD7j glmDirect.enabled=false（旧链路残留）→ fail-closed 拒绝启动并点名', `exit=${code} ${err.slice(0, 120)}`);
   }
 
   // —— 多供应商（2026-12-12）：没写 provider 上报智谱；自定义档能启动并上报 custom，请求体只带最稳的三个字段

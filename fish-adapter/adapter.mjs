@@ -1,7 +1,7 @@
 // fish-adapter 主入口：QQ(OneBot v11) ⇄ 秒回巡逻的桥
 // 启动：start.cmd（或 node adapter.mjs）
-// 链路：NapCat WS 事件 → inbound（过滤/解析/攒批）→ patrol flush → wakeSafe（零工具纯文本；传输层二选一：
-//       glmDirect.enabled=true 直连所选供应商的接口 wake/direct.mjs，否则经 ZCode 会话 wake/app-server.mjs）
+// 链路：NapCat WS 事件 → inbound（过滤/解析/攒批）→ patrol flush → wakeSafe（零工具纯文本，只走直连：
+//       glmDirect.enabled=true 直连所选供应商的接口 wake/direct.mjs；经 ZCode 回退链路已于 2026-12-25 移除）
 //       → outbound（审计/限额/表情闸/分段）→ NapCat HTTP
 // webhook 老链路已切除（2026-11-28）：POST ZCode /api/bots/webhook 入站 + /zcode 出站回调
 // 整条退役——patrol 秒回是唯一链路，file 桥只留 inbox 留档与 outbox 轮询代码（回滚见 README）
@@ -10,7 +10,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { existsSync, appendFileSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { hotJson, loadConfig, log, ROOT_DIR } from './lib/util.mjs';
+import { loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
@@ -27,12 +27,11 @@ const tokensMatch = (a, b) => {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 };
 import { poolExtrasFor, sortByNewest } from './lib/imgpool.mjs';
-import { createAppServerClient, DENY_ALL } from './wake/app-server.mjs';
 import { createDirectClient } from './wake/direct.mjs';
 import { directBaseUrlOf, directProviderOf, resolveSearchProvider } from './wake/providers.mjs';
 import { createWakeSafe } from './wake/safe.mjs';
 import { SEARCH_TOOL, createSearchClient, isSearchTurn, searchLimits } from './wake/search.mjs';
-import { buildPrompt, buildTestPrompt, fishpondDir, loadPersona, TOOL_AUDIT_PROMPT, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
+import { buildPrompt, buildTestPrompt, fishpondDir, loadPersona, DIRECT_PROBE_PROMPT } from './wake/prompt.mjs';
 import { rulesOfPersona, wrapRuleEcho } from './lib/rule-echo.mjs';
 import { noteNameOutcome } from './lib/name-tier.mjs';
 import { appendNote } from './lib/sticky.mjs';
@@ -41,27 +40,11 @@ import { rotateOversizedLogs } from './lib/rotate.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url))); // adapter.mjs → fish-adapter/ → 包根
 
-// —— 自检模型（2026-11-23）：config.tasks.selfCheckModel，缺省 null = 跟随巡逻模型（现状）。
-// 现读 + mtime 缓存（util.hotJson——与 outbound 的 emojiGate/typing 共享同文件缓存），
-// 控制台改完下一个自检周期即生效，无需重启。模块级（非巡逻闭包内）：/stats 端点与 toolSelfCheck 都要用
-function selfCheckModel() {
-  try {
-    // 注意：adapter.mjs 的 PKG_ROOT 是两层 dirname = 工作区根（部署布局：fish-adapter 直接在工作区下），
-    // 配置文件在 fish-adapter/ 里——按本文件位置取一层 dirname 才对
-    const p = join(dirname(fileURLToPath(import.meta.url)), 'config.json');
-    const c = hotJson(p, (d) => d.tasks?.selfCheckModel);
-    return c && c.providerId && c.modelId ? {
-      providerId: String(c.providerId), modelId: String(c.modelId),
-      ...(c.reasoningLevel ? { reasoningLevel: String(c.reasoningLevel) } : {}),
-    } : null;
-  } catch (e) { log('selfcheck', `WARN selfCheckModel 读 config 失败，本轮自检按无覆盖模型（用巡逻默认模型）: ${e.message}`); return null; }
-}
-
 const cfg = loadConfig();
 const PATROL = cfg.patrol?.enabled === true;
-// 唤醒链路的传输层（2026-12-12）：glmDirect.enabled=true → 直连所选供应商的接口（wake/direct.mjs，供应商档案 wake/providers.mjs）；缺省/false →
-// 经 ZCode app-server（wake/app-server.mjs，原链路原样保留作回退）。启动时定死，改开关要重启适配器
-const DIRECT = PATROL && cfg.glmDirect?.enabled === true;
+// 唤醒链路（2026-12-25 起只有直连）：经 ZCode（app-server）回退链路已拆除。旧配置残留 glmDirect.enabled=false 时
+// 直接 fail-closed 拒绝启动——绝不静默回退，也不启动成"在线但哑掉"的空壳。启动时定死，改开关要重启适配器
+const DIRECT = PATROL;
 
 // —— 启动自检：占位符没填完 / 关键安全项为空 → 拒绝启动（fail-closed）——
 function requireFilled(v, name) {
@@ -86,13 +69,17 @@ let patrolPeers = null;
 let wakeClient = null;
 let wakeStats = null; // createWakeSafe 的 stats()（/stats 端点用；patrol 未启用时为 null）
 let directState = { ok: null, lastOkAt: null, lastError: null, lastInputTokens: null, fails: 0 }; // 直连探针结果（/stats 暴露给控制台；仅直连模式更新）
-let toolsOk = true;   // 工具面自检状态（false = 发现名单外工具，patrol 已熔断闭嘴——控制台要能看见原因）；直连下恒 true（无工具面）
 // 主人专属联网搜索（2026-12-19，wake/search.mjs）：enabled = 配置里开没开；usable = 这一趟进程里搜索能不能用
 // （环境不满足时警告并禁用——搜索是增量能力，禁用即安全，不该让她整个下线）。两者模块级：/stats 要暴露给控制台。
 // provider = 搜索走哪家（'chat' = 跟随对话供应商），没生效时也带着——控制台要能显示"选的是这家、因为什么没生效"
 let searchClient = null; // 可用时非空：{ limits, run, stats }
 const searchState = { enabled: PATROL && cfg.search?.enabled === true, usable: false, reason: null, provider: null };
 if (PATROL) {
+  // 经 ZCode 旧链路已移除（2026-12-25）：glmDirect.enabled 不为 true 一律 fail-closed 拒绝启动
+  if (cfg.glmDirect?.enabled !== true) {
+    log('boot', '旧链路（经 ZCode）已移除：config.glmDirect.enabled 必须为 true（设为 true 并填好直连密钥/模型；临时停说话请改 patrol.enabled=false）—— 拒绝启动（fail-closed）');
+    process.exit(1);
+  }
   // 直连必填项 fail-closed：占位符/空值一律拒绝启动。只报字段名不报值——apiKey 不能进日志
   // （requireFilled 会把当前值打出来，所以这里不复用它）
   if (DIRECT) {
@@ -119,9 +106,6 @@ if (PATROL) {
       log('boot', `config.glmDirect.reasoningEffort 取值非法（${P.label} 只认 ${P.efforts.join(' / ')}）—— 拒绝启动（fail-closed）`);
       process.exit(1);
     }
-  } else if (!cfg.patrol?.cliPath) {
-    log('boot', 'config.patrol.cliPath 未填写（ZCode CLI 的 zcode.cjs 路径）—— 拒绝启动（fail-closed）');
-    process.exit(1);
   }
   // —— 联网搜索的可用性（主人专属，wake/search.mjs）——
   // 能力只随"整批都是主人发的"那一轮的请求发出；授不授予由代码按发送者号判定，不经模型。缺一个就不启用：
@@ -157,10 +141,9 @@ if (PATROL) {
         process.exit(1);
       }
     }
-    searchState.reason = !DIRECT ? '只在直连链路下可用（经 ZCode 不授予搜索工具）'
-      : !R.SP ? `对话供应商「${directProviderOf(cfg).label}」没有搜索接口（要搜索得在 config.search.provider 里另选一家）`
-        : R.keySource === 'none' ? `搜索走「${R.SP.label}」，与对话不是同一家——要在 config.search.apiKey 里填这家的密钥`
-          : (!cfg.ownerQQ || /[<>]/.test(String(cfg.ownerQQ))) ? 'ownerQQ 未填写' : null;
+    searchState.reason = !R.SP ? `对话供应商「${directProviderOf(cfg).label}」没有搜索接口（要搜索得在 config.search.provider 里另选一家）`
+      : R.keySource === 'none' ? `搜索走「${R.SP.label}」，与对话不是同一家——要在 config.search.apiKey 里填这家的密钥`
+        : (!cfg.ownerQQ || /[<>]/.test(String(cfg.ownerQQ))) ? 'ownerQQ 未填写' : null;
     if (searchState.reason) {
       log('boot', `警告: config.search.enabled=true 但搜索不可用——${searchState.reason}。这一趟不启用（改好配置后重启）`);
     } else {
@@ -171,11 +154,11 @@ if (PATROL) {
     }
   }
   const P_DIR = fishpondDir(cfg, PKG_ROOT);
-  wakeClient = DIRECT ? createDirectClient(cfg) : createAppServerClient(cfg);
+  wakeClient = createDirectClient(cfg);
   const { wakeSafe, stats: ws } = createWakeSafe(cfg, wakeClient);
   wakeStats = ws;
 
-  // token 流水（与控制台 learn/diary 同文件，kind:'selfcheck' 区分——两种传输层的探针都落这里）。
+  // token 流水（与控制台 learn/diary 同文件，kind:'selfcheck' 区分：直连健康探针落这里）
   // 路径挂 ROOT_DIR 而不是按本文件位置推（2026-12-12）：生产两者等价，但测试把 ROOT_DIR 指到一次性
   // 临时目录——此前假探针的 usage 会写进真实部署区的 task-usage.jsonl，混进"含任务 Tokens"的统计
   const TASK_USAGE_PATH = join(ROOT_DIR, 'state', 'task-usage.jsonl');
@@ -184,48 +167,10 @@ if (PATROL) {
     try {
       if (!usage) return;
       appendFileSync(TASK_USAGE_PATH, JSON.stringify({ ts: new Date().toISOString(), kind: 'selfcheck', usage }) + '\n', 'utf8');
-    } catch { /* 留痕失败不阻断自检 */ }
+    } catch { /* 留痕失败不阻断探针 */ }
   };
-  // —— 工具面自检（残余风险缓解：ZCode 升级新增工具会漏禁）——
-  // 启动时 + 每小时一次：问模型可用工具清单，与 DENY_ALL 比对；发现名单外工具 → 立即二次确认，
-  // 两轮均在名单外才熔断（fail-closed 但抗幻觉噪声——2026-11-20 六连熔断复盘：模型自述不稳定，
-  // FileRead/LS/CompatReadLocalFile 等均为幻觉名，单轮判定把幻觉当漏禁， DENY_ALL 被迫吃进一堆假名）
-  // toolsOk 声明在模块级（/stats 端点要把熔断状态暴露给控制台）
-  const parseToolList = (content) => String(content ?? '').split(/\r?\n/).map((s) => s.replace(/^[-*\s]+/, '').trim()).filter((s) => /^[A-Za-z][A-Za-z0-9_]*$/.test(s));
-  async function toolSelfCheck() {
-    try {
-      const deny = new Set(DENY_ALL);
-      const scm = selfCheckModel();
-      const mTag = `（模型 ${scm ? `${scm.modelId}/${scm.reasoningLevel ?? '默认档'}` : '跟随巡逻'}）`;
-      const r1 = await wakeClient.wakeOnce(TOOL_AUDIT_PROMPT, { timeoutMs: 30_000, ...(scm ? { modelSelection: scm } : {}) });
-      logProbeUsage(r1.usage);
-      const listed1 = parseToolList(r1.content);
-      const missing1 = listed1.filter((n) => !deny.has(n));
-      if (!missing1.length) {
-        toolsOk = true;
-        log('patrol', `工具面自检通过${mTag}：模型自述 ${listed1.length} 项，全部在黑名单内`);
-        return;
-      }
-      // 名单外出现：可能是幻觉——立即二次确认，两轮都报的才算真工具
-      const r2 = await wakeClient.wakeOnce(TOOL_AUDIT_PROMPT, { timeoutMs: 30_000, ...(scm ? { modelSelection: scm } : {}) });
-      logProbeUsage(r2.usage);
-      const missing2 = parseToolList(r2.content).filter((n) => !deny.has(n));
-      const confirmed = missing1.filter((n) => missing2.includes(n));
-      if (confirmed.length) {
-        toolsOk = false;
-        log('patrol', `WARN 工具面自检失败${mTag}：两轮自述均出现名单外工具 [${confirmed.join(', ')}]（一轮 ${missing1.join(', ')} / 二轮 ${missing2.join(', ') || '无'}）—— patrol 已熔断（补 DENY_ALL 后恢复）`);
-      } else {
-        toolsOk = true;
-        log('patrol', `工具面自检${mTag}：一轮名单外 [${missing1.join(', ')}] 未在二轮复现——判定自述噪声，不熔断（真实面无漏禁）`);
-      }
-    } catch (e) {
-      log('patrol', `工具面自检未完成（${e.message}）—— 保持上次状态 toolsOk=${toolsOk}`);
-    }
-  }
-  // —— 探针调度（两种传输层共用）：启动后一次 + 每小时一次；有活跃唤醒时推迟 60s，不与业务并发 ——
-  // 错峰的来由（2026-11-22 事故双保险）：probe 与业务唤醒并发曾串线（app-server 已按 sessionId
-  // 过滤根治，此为帧缺标识时的兜底）。两轮确认下真漏禁最多存活 1 小时；幻觉噪声不再哑火。
-  // 启动延迟可用 FISH_SELFCHECK_DELAY_MS 注入（测试用），生产 3s
+  // —— 直连健康探针调度：启动后一次 + 每小时一次；有活跃唤醒时推迟 60s，不与业务并发 ——
+  // 启动延迟可用 FISH_SELFCHECK_DELAY_MS 注入（测试用），生产 3s。直连无工具面，没有工具面自检那一套
   const SELFCHECK_DELAY_MS = Number(process.env.FISH_SELFCHECK_DELAY_MS) || 3_000;
   function scheduleProbe(probe) {
     async function guarded() {
@@ -264,16 +209,10 @@ if (PATROL) {
       }
     }
     scheduleProbe(directProbe);
-  } else {
-    scheduleProbe(toolSelfCheck);
   }
 
   // —— flush 正式出口：合成报文 → wakeSafe → 原出站链路（S2-E 接线）——
   patrolPeers = createPeers(cfg, async (chatKey, batch, info) => {
-    if (!toolsOk) {
-      log('patrol', `batch=${info.batchId} msgs=${batch.length} 工具面自检未过，跳过唤醒（消息已留档）`);
-      return;
-    }
     // 搜索授权（2026-12-19）：整批都是主人发的才授予（wake/search.mjs isSearchTurn，只比发送者号）。授予 = prompt 里
     // 带搜索规则 + 请求里带工具；不授予 = 两样都没有，与搜索上线前逐字节相同。打回重写那次调用不授予（草稿里的信息够改写）。
     // 账户被拒后的暂停期（available().ok=false）也不授予——搜不了还带工具只是白走一遍两段请求
@@ -401,7 +340,7 @@ if (PATROL) {
   });
   // S2.13 兜底：60 秒扫一次，队首滞留超 bufferStaleMs 的强制 flush（WS 断流不憋死消息）
   setInterval(() => patrolPeers.sweep(), 60_000).unref();
-  log('boot', `patrol 已启用：batchWindow=${cfg.patrol?.batchWindowMs ?? 5000}ms mustWindow=${cfg.patrol?.mustWindowMs ?? 1500}ms model=${DIRECT ? cfg.glmDirect.model : (cfg.patrol?.model?.modelId ?? '(未配)')} transport=${DIRECT ? `direct（${cfg.glmDirect.reasoningEffort ?? 'low'}）` : 'app-server'} maxDailyWakes=${cfg.patrol?.maxDailyWakes ?? 100}`);
+  log('boot', `patrol 已启用：batchWindow=${cfg.patrol?.batchWindowMs ?? 5000}ms mustWindow=${cfg.patrol?.mustWindowMs ?? 1500}ms model=${cfg.glmDirect.model} transport=direct（${cfg.glmDirect.reasoningEffort ?? 'low'}） maxDailyWakes=${cfg.patrol?.maxDailyWakes ?? 100}`);
 }
 
 const inbound = createInbound(cfg, onebot, patrolPeers);
@@ -447,17 +386,13 @@ const server = createServer((req, res) => {
           mode: 'file-bridge',
           patrol: {
             enabled: PATROL,
-            toolsOk,
             napcatConnected: onebot.connected, // WS 已连上 NapCat = 鱼真正在线（控制台"鱼已上线"判定）
             peers: patrolPeers ? patrolPeers.size() : 0,
             buffers: patrolPeers ? patrolPeers.pending() : [],
-            // 传输层标识（2026-12-12）：direct=直连 / app-server=经 ZCode。判断直连是否真生效看它，
-            // 别只看配置文件（假部署教训：自洽 ≠ 生效）；direct 为探针结果；provider = 直连的是哪家供应商
-            transport: DIRECT ? 'direct' : 'app-server',
-            provider: DIRECT ? directProviderOf(cfg).id : null,
-            direct: DIRECT ? { ...directState } : null,
-            appServerAlive: DIRECT ? null : (wakeClient ? wakeClient.isAlive() : null),
-            selfCheckModel: DIRECT ? null : selfCheckModel(), // 自检模型只属于工具面自检，直连下无意义
+            // 传输层只有直连（2026-12-25 起）：transport 恒为 direct；direct 为健康探针结果；provider = 直连的是哪家供应商
+            transport: 'direct',
+            provider: PATROL ? directProviderOf(cfg).id : null,
+            direct: PATROL ? { ...directState } : null,
             // 联网搜索（2026-12-19）：{ enabled, usable, reason, today, lastError, lastKind, paused, blockedUntil, pauseReason }。
             // usable=false 时 reason 说明差在哪；paused=true 时 pauseReason 说明为什么暂停、到几点
             search: { ...searchState, ...(searchClient ? { ...searchClient.stats(), pauseReason: searchClient.available().reason } : {}) },

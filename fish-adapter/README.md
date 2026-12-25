@@ -58,7 +58,6 @@ ZCode；学习与日记 2026-12-13 起也走直连——这个键只剩经 ZCode
 | `wake/providers.mjs` | 直连供应商档案（地址 / 思考参数 / 档位 / 模型清单）与搜索供应商档案 `SEARCH_PROVIDERS`（三家、两种协议、密钥归属），适配器与控制台共用一份 |
 | `wake/search.mjs` | 主人专属联网搜索：授权判定（按发送者号）/ 查询词审计 / 额度 / 调搜索接口 / 结果裁剪（见「联网搜索」节） |
 | `lib/rule-echo.mjs` | 设定回声拦截：回复里原样出现人格设定的要求句 → 打回重写（包在出站调用外面，出站模块不动） |
-| `wake/app-server.mjs` | ZCode app-server 客户端（DENY_ALL 零工具黑名单，崩溃退避重启；回退链路） |
 | `wake/safe.mjs` | 唤醒闸门（FIFO/静默时段/日限）+ wake.jsonl 留痕 |
 | `wake/prompt.mjs` | 唤醒 prompt 组装（persona 占位符现填） |
 | `lib/bridge.mjs` | 文件桥（inbox 留档 + 退役的 outbox 轮询回滚路径） |
