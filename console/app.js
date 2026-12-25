@@ -96,7 +96,7 @@ function setPill(id, cls, html) {
   p.className = 'pill ' + cls;
   p.innerHTML = '<i class="dot"></i>' + html;
 }
-// 唤醒链路的传输层（2026-12-12 直连）：patrol.transport = direct（直连所选供应商）/ app-server（经 ZCode）。
+// 唤醒链路的传输层（2026-12-12 直连）：patrol.transport = 'direct'（直连所选供应商）。
 // 直连没有常驻进程可看"存活"，改看探针——不通时这里就是"她为什么不说话"的第一落点
 // 直连的是哪一家：适配器上报 patrol.provider（2026-12-12 多供应商）。档案没下发时按内置的两个名字显示；
 // 上报了不认识的 id（手改配置写了别的 provider）就只显示"直连"
@@ -1602,7 +1602,7 @@ async function openModeModal() {
   $('#mode-body').innerHTML = `<div class="mode-pre">${checks.map(([ok, text]) =>
     `<div class="p"><span class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'}</span><span>${esc(text)}</span></div>`).join('')}
     ${consoleUp ? '' : '<div class="p"><span class="bad">✗</span><span><b>控制台连不上</b>——它已经停了（在运维页关过，或自己崩了），这个页面发不出上线 / 下线请求。双击桌面「鱼缸控制台」图标把它拉起来，再回来点。</span></div>'}
-    <div class="p"><span>↻</span><span>${target === 'online' ? '将依次拉起 NapCat → watchdog → 适配器；通常几秒内鱼就连上，慢时一两分钟' : '将停止 watchdog → NapCat → 适配器 → app-server（不动主号 QQ；控制台留着，这个页面可以继续用）'}</span></div>
+    <div class="p"><span>↻</span><span>${target === 'online' ? '将依次拉起 NapCat → watchdog → 适配器；通常几秒内鱼就连上，慢时一两分钟' : '将停止 watchdog → NapCat → 适配器（不动主号 QQ；控制台留着，这个页面可以继续用）'}</span></div>
   </div><div class="mode-out hidden" id="mode-out"></div>`;
   $('#mode-go').textContent = target === 'online' ? '上线' : '下线';
   $('#mode-go').dataset.target = target;
