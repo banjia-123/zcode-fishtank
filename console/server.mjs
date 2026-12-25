@@ -10,21 +10,18 @@
 //   每文件 (mtimeMs,size) 双键缓存——轮询路径不整文件读，只有变化后的单次重算才碰全文；
 //   旧 chat.jsonl 迁移后冻结，仅考古）
 import { createServer, get as httpGet, request as httpRequest } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
-import { execFile, execFileSync, spawn as childSpawn } from 'node:child_process';
+import { execFile, spawn as childSpawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, statSync, openSync, readSync, closeSync, writeFileSync, unlinkSync, renameSync, mkdirSync, readdirSync, appendFileSync, existsSync, copyFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir, homedir } from 'node:os';
-import { fillPlaceholders } from '../fish-adapter/lib/placeholder.mjs';
 import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
 import { DIRECT_PROVIDERS, SEARCH_PROVIDERS, SEARCH_PROVIDER_IDS, directBaseUrlOf, directProviderOf, resolveSearchProvider } from '../fish-adapter/wake/providers.mjs';
 import { createSearchClient } from '../fish-adapter/wake/search.mjs';
-import { prepareTaskRun, checkTaskStray, tasksOverlap } from './task-guard.mjs';
 import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
 import { applyLearnResult, collectLearnMaterial, memoryFactsOf, mergeLearnResult, runLearnDirect } from './learn-direct.mjs';
-import { sliceDates, sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
+import { sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = dirname(HERE);
@@ -380,41 +377,6 @@ function apiWakeStats(q) {
   };
 }
 
-// GET /api/models：可选模型列表（配置页下拉数据源）。
-// 两个来源合并：① 用户 provider_config.json 的按量 api-key 条目（含 key，白名单提取，key 类字段根本不进返回对象）
-// ② ZCode 内置 zcode-builtin.json 的 account: 订阅型条目（无 key，认证走登录 JWT；模型在 builtinModelIds）
-//    ——路径从 patrol.cliPath 推导（resources/config/provider/），读不到则静默回退只出按量
-function apiModels() {
-  let pc;
-  try { pc = JSON.parse(readFileSync(join(homedir(), '.zcode', 'v2', 'provider_config.json'), 'utf8')).config; }
-  catch { return { providers: [], source: 'unavailable（读不到 ZCode provider 配置，可手填）' }; }
-  const byId = new Map((pc.providerConfigRules?.providerRules ?? []).map((r) => [r.providerId, r]));
-  const order = Array.isArray(pc.providerOrder) ? pc.providerOrder : [...byId.keys()];
-  const providers = order.filter((id) => byId.has(id)).map((id) => {
-    const r = byId.get(id);
-    return { providerId: r.providerId, name: r.providerName ?? r.providerId, models: Array.isArray(r.config?.modelOrder) ? r.config.modelOrder : [] };
-  });
-  // 订阅型（account: 前缀）：登录态是否可用只看凭据文件有没有该字段名，字段值绝不读取
-  let credentialOk = false;
-  try { credentialOk = Object.prototype.hasOwnProperty.call(JSON.parse(readFileSync(join(homedir(), '.zcode', 'v2', 'credentials.json'), 'utf8')), 'zcodejwttoken'); } catch { /* 未登录 */ }
-  let planCount = 0;
-  try {
-    const cliPath = String(JSON.parse(readFileSync(CONFIG_PATH, 'utf8')).patrol?.cliPath ?? '');
-    const builtinPath = join(dirname(dirname(cliPath)), 'config', 'provider', 'zcode-builtin.json');
-    const builtin = JSON.parse(readFileSync(builtinPath, 'utf8')).config?.providerConfigRules?.providerRules ?? [];
-    const seen = new Set(providers.map((p) => p.providerId));
-    for (const r of builtin) {
-      if (!String(r.providerId ?? '').startsWith('account:')) continue;
-      if (r.config?.visibility === 'hidden' || r.visibility === 'hidden' || seen.has(r.providerId)) continue;
-      const models = Array.isArray(r.config?.builtinModelIds) ? r.config.builtinModelIds : [];
-      if (!models.length) continue;
-      providers.push({ providerId: r.providerId, name: r.providerName ?? r.providerId, models, plan: true, mode: r.config?.access?.mode ?? null, credentialOk });
-      planCount++;
-    }
-  } catch { /* builtin 读不到 → 只有按量，现状回退 */ }
-  return { providers, source: planCount ? `ZCode provider_config + ${planCount} 个订阅型` : 'ZCode provider_config' };
-}
-
 // ── 适配器 POST 代理（G7 测试发送用：控制台持有 console.token，前端绝不直连 3200）──
 function fetchAdapterPost(path, body, timeoutMs = 30_000) {
   return new Promise((resolve) => {
@@ -503,19 +465,8 @@ const SCHEMA = {
   'patrol.maxBufferPerPeer': { type: 'int', min: 5, max: 100 },
   'patrol.silentHours.start': { type: 'hhmm' },
   'patrol.silentHours.end': { type: 'hhmm' },
-  'patrol.model.providerId': { type: 'string', max: 60 },
-  'patrol.model.modelId': { type: 'string', max: 60 },
-  'patrol.model.reasoningLevel': { type: 'enum', values: ['low', 'medium', 'high'] },
-  'tasks.learnModel.providerId': { type: 'string', max: 60 },
-  'tasks.learnModel.modelId': { type: 'string', max: 60 },
-  'tasks.learnModel.reasoningLevel': { type: 'enum', values: ['low', 'medium', 'high'] },
-  'tasks.diaryModel.providerId': { type: 'string', max: 60 },
-  'tasks.diaryModel.modelId': { type: 'string', max: 60 },
-  'tasks.diaryModel.reasoningLevel': { type: 'enum', values: ['low', 'medium', 'high'] },
-  'tasks.selfCheckModel.providerId': { type: 'string', max: 60 },
-  'tasks.selfCheckModel.modelId': { type: 'string', max: 60 },
-  'tasks.selfCheckModel.reasoningLevel': { type: 'enum', values: ['low', 'medium', 'high'] },
-  // 唤醒链路（2026-12-12 直连）：开关、供应商、直连的密钥 / 地址 / 模型与档位都可在页面上改。密钥走和 NapCat
+  // 唤醒链路（2026-12-25 起只有直连）：供应商、直连的密钥 / 地址 / 模型与档位都可在页面上改。glmDirect.enabled 只能为 true
+  // （旧链路已移除，提交 false 会在下方拒绝）。密钥走和 NapCat
   // 令牌同一条 secret 路径（回显永远是掩码，掩码值 = 不改），并且落盘前要真调一次接口（见 probeDirect）——填错的
   // 密钥当场被拦，不会等到重启适配器后发现她不说话。
   // provider / 档位的合法取值、地址的规则见 wake/providers.mjs（供应商档案，与适配器共用一份）
@@ -544,8 +495,6 @@ const SCHEMA = {
   'replyGuard.rewrite.enabled': { type: 'bool' },
   'replyGuard.rewrite.maxAttempts': { type: 'int', min: 1, max: 3 },
   'private.maxPerDay': { type: 'int', min: 1, max: 200 },
-  'maintenance.pruneAfterMin': { type: 'int', min: 5, max: 1440 },
-  'maintenance.activeGraceMin': { type: 'int', min: 1, max: 120 },
   'limits.maxDailyTotal': { type: 'int', min: 1, max: 2000 },
   'limits.maxRepliesPerMessage': { type: 'int', min: 1, max: 10 },
   'limits.maxProactivePerGroupPerMinute': { type: 'int', min: 1, max: 10 },
@@ -738,21 +687,19 @@ async function apiPatchConfig(body) {
   if (P.effortParam && effort != null && effort !== '' && !P.efforts.includes(effort)) {
     throw httpErr(400, 'E_BAD_PARAM', `glmDirect.reasoningEffort 取值非法（${P.label} 只认 ${P.efforts.join(' / ')}）`);
   }
-  // 应用后的配置必须是适配器能启动的（2026-12-12 唤醒链路开关）：切到直连要有 key / 地址 / 模型，切回
-  // 经 ZCode 要有 cliPath——否则下一次重启适配器会 fail-closed 拒绝启动，鱼直接下线。这里只把人挡在
-  // 落盘之前；真正的拒绝启动仍在适配器里（手改 config 也要过那一关）
-  if (applied('glmDirect.enabled') === true) {
-    if (!filled(applied('glmDirect.apiKey'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先在页面「直连密钥」里填入所选供应商的 APIKey（glmDirect.apiKey）');
-    if (!filled(applied('glmDirect.baseUrl')) && !P.baseUrl) throw httpErr(400, 'E_BAD_PARAM', `切到直连需要先填接口地址（glmDirect.baseUrl）——「${P.label}」没有默认地址`);
-    if (!filled(applied('glmDirect.model'))) throw httpErr(400, 'E_BAD_PARAM', '切到直连需要先选 glmDirect.model（群聊唤醒和写日记共用的模型）');
-  } else if (!filled(applied('patrol.cliPath'))) {
-    throw httpErr(400, 'E_BAD_PARAM', '切回经 ZCode 链路需要 config.patrol.cliPath（ZCode CLI 的 zcode.cjs 路径）');
+  // 应用后的配置必须是适配器能启动的（2026-12-25 起只有直连）：glmDirect.enabled 必须为 true，且要有 key / 地址 / 模型——
+  // 否则下一次重启适配器会 fail-closed 拒绝启动，鱼直接下线。这里只把人挡在落盘之前
+  if (applied('glmDirect.enabled') !== true) {
+    throw httpErr(400, 'E_BAD_PARAM', '旧链路（经 ZCode）已移除：glmDirect.enabled 只能为 true，不能改回 false（glmDirect.enabled）');
   }
+  if (!filled(applied('glmDirect.apiKey'))) throw httpErr(400, 'E_BAD_PARAM', '直连需要先填页面「直连密钥」里的供应商 APIKey（glmDirect.apiKey）');
+  if (!filled(applied('glmDirect.baseUrl')) && !P.baseUrl) throw httpErr(400, 'E_BAD_PARAM', `直连需要先填接口地址（glmDirect.baseUrl）——「${P.label}」没有默认地址`);
+  if (!filled(applied('glmDirect.model'))) throw httpErr(400, 'E_BAD_PARAM', '直连需要先选 glmDirect.model（群聊唤醒、学习和日记共用）');
   // 提示性警告（不阻断）
   const warnings = [];
   const after = applied;
-  // 适配器的配置是启动时读一次的；日记任务跑在控制台里、每次运行现读配置（日记直连分支）——不用等重启
-  if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('唤醒链路的开关在适配器启动时定死——应用后要点「现在重启适配器」才真正切换；写日记不用等，下次点按钮就按新链路走');
+  // 适配器的唤醒链路配置是启动时读一次的；学习与日记任务每次运行现读配置——不用等重启
+  if (diff.some((d) => d.path === 'glmDirect.enabled')) warnings.push('glmDirect.enabled 在适配器启动时读一次——若刚把它改回 true，应用后要点「现在重启适配器」才恢复唤醒');
   if (diff.some((d) => d.path === 'glmDirect.provider') && after('glmDirect.enabled') === true) {
     warnings.push(`直连供应商换成「${P.label}」：重启适配器后生效。她的人设是围着原来的模型调的，换一家语气可能变`);
     // 日记直连的请求体已按供应商档案拼（console/diary-direct.mjs），但真实验证过的只有智谱——换别家时把话说明白，
@@ -784,8 +731,7 @@ async function apiPatchConfig(body) {
   if (diff.some((d) => d.path.startsWith('search.'))) {
     if (searchOn) {
       warnings.push('联网搜索在适配器启动时定死——应用后要点「现在重启适配器」才生效');
-      if (after('glmDirect.enabled') !== true) warnings.push('唤醒链路选的是经 ZCode：这条链路给不了搜索工具，重启后搜索不会启用（配置保留，切回直连并重启后生效）');
-      else if (!SR.SP) warnings.push(`搜索跟随对话供应商，但「${P.label}」没有搜索接口：重启后搜索不会启用（在「搜索走哪家」里另选一家）`);
+      if (!SR.SP) warnings.push(`搜索跟随对话供应商，但「${P.label}」没有搜索接口：重启后搜索不会启用（在「搜索走哪家」里另选一家）`);
       else if (SR.keySource === 'none') warnings.push(`搜索走「${SR.SP.label}」，但没填它的密钥：重启后搜索不会启用（在「搜索密钥」里填这家的；搜索与对话是同一家时才可以留空）`);
       else if (!filled(applied('ownerQQ'))) warnings.push('ownerQQ 没填：没有可授权的人，重启后搜索不会启用');
       if (diff.some((d) => d.path === 'search.provider') && SR.SP && SR.id !== SR0.id) warnings.push(`搜索改走「${SR.SP.label}」：重启适配器后生效。${SR.SP.priceNote}`);
@@ -796,8 +742,7 @@ async function apiPatchConfig(body) {
     if (picked && picked.tier !== 'Flash 档' && P.dearNote) warnings.push(`所选模型是${picked.tier}：${P.dearNote}，群聊唤醒和写日记的费用会跟着涨`);
   }
   // 直连实测：改了直连的供应商 / 地址 / 密钥 / 模型 / 档位 / 开关，就拿应用后的配置真调一次——填错的密钥、
-  // 选了不可用的模型，在落盘之前就拦住，而不是等重启适配器后才发现她不说话。应用后走直连的，不过就拒绝；
-  // 应用后仍经 ZCode 的（只是先把密钥备好）只警告不拦。不触直连字段的预览不发任何请求
+  // 选了不可用的模型，在落盘之前就拦住。现在只有直连一条链路：实测不过一律拒绝。不触直连字段的预览不发任何请求
   const probe = { attempted: false };
   const newKey = diff.some((d) => d.path === 'glmDirect.apiKey');
   // 换了供应商却没带新密钥：配置里只有一把密钥，是上一家的——实测会把它原样发给新供应商（发了就收不回来，
@@ -806,11 +751,10 @@ async function apiPatchConfig(body) {
   if (diff.some((d) => d.path === 'glmDirect.provider') && P.id !== directProviderOf(st.cfg).id && !newKey) {
     throw httpErr(400, 'E_BAD_PARAM', '换了直连供应商：上一家保存的密钥不能发给新供应商——请在「直连密钥」里填这家的密钥，和供应商一起提交（glmDirect.apiKey）');
   }
-  if (newKey || (diff.some((d) => d.path.startsWith('glmDirect.')) && after('glmDirect.enabled') === true)) {
+  if (newKey || diff.some((d) => d.path.startsWith('glmDirect.'))) {
     Object.assign(probe, { attempted: true, provider: P.id }, await probeDirect(newCfg));
     if (!probe.ok) {
-      if (after('glmDirect.enabled') === true) throw httpErr(400, 'E_PROBE_FAILED', `直连实测没通过，没有应用：${probe.error}`);
-      warnings.push(`直连密钥 / 模型实测没通过（${probe.error}）——现在走的是经 ZCode，不影响运行；切到直连之前请先检查`);
+      throw httpErr(400, 'E_PROBE_FAILED', `直连实测没通过，没有应用：${probe.error}`);
     }
   }
   // —— 出口质量闸（2026-12-23 控制台开关）：判定 / 改稿 / 遍数是适配器现读 config 的，应用后下一轮回复就按新设置走——
@@ -1404,26 +1348,6 @@ function apiOps() {
   return { ops: { state: 'ready', items: r.rows.slice(-20).reverse() } };
 }
 
-// 会话清理：spawn maintenance.mjs（预览无参 / 执行 --apply），输出文本透传 + 数字提取。
-// --ws 鱼缸路径（2026-11-29 审计中危⑦）：限定只清理鱼缸工作区的条目——不带它会把清理范围
-// 放大到整库，人工开着的其他 ZCode 会话条目也可能被扫进去（脚本自身有"最近 10 分钟活跃不动"
-// 的保护，但范围约束本来就该由调用方给足）
-function runPrune(apply) {
-  return new Promise((resolve) => {
-    execFile(process.execPath, [join(ADAPTER_DIR, 'maintenance.mjs'), '--ws', FISHPOND, ...(apply ? ['--apply'] : [])],
-      { cwd: ADAPTER_DIR, timeout: 60_000, windowsHide: true, maxBuffer: 128 * 1024 },
-      (err, stdout, stderr) => {
-        const out = String(stdout || '').trim();
-        if (err) {
-          resolve({ ok: false, error: `退出码 ${err.code ?? '?'}：${(String(stderr || err.message).split('\n')[0] || '').slice(0, 160)}` });
-          return;
-        }
-        const m = out.match(/将软删 (\d+) 条/);
-        resolve({ ok: true, tasks: m ? Number(m[1]) : null, output: out.split(/\r?\n/).slice(-8) });
-      });
-  });
-}
-
 // POST /api/actions/shutdown {confirm:'SHUTDOWN'}：关闭控制台（联动语义=主动关才下线鱼：
 // 适配器在线时先走 offline 全家桶，再退出自己。SIGTERM/强杀/崩溃路径完全不碰鱼——安全铁律）
 async function apiShutdown(body) {
@@ -1560,112 +1484,9 @@ function apiEmojiRestore(body) {
   return { name: origName, desc: idx[origName], restored: true };
 }
 
-// ══════════ G8d：自动化任务页（学习/信箱/日记/清理）══════════
-// ⚠ 五轮协议实测结论：stdio 模式的 app-server 不暴露 automation RPC 方法面（automation/list 等属
-//   桌面 UI 连接通道）→ 诚实降级：本页为**只读状态展示**，启停引导去 ZCode 桌面版 Automations 页面。
-// 任务库 sqlite 只读（readOnly:true，任务书允许）；例外：apiTaskRemove 归档后直删任务行
-// （server.mjs 下方，DatabaseSync + 无 busy 超时——锁竞争时阻塞事件循环，已知债）。
-function apiAutomations() {
-  const TASK_DB = process.env.USERPROFILE
-    ? join(process.env.USERPROFILE, '.zcode', 'v2', 'tasks-index.sqlite')
-    : join(homedir(), '.zcode', 'v2', 'tasks-index.sqlite');
-  let items = [];
-  let dbState = 'ready';
-  let dbError = null;
-  let db = null;
-  try {
-    db = new DatabaseSync(TASK_DB, { readOnly: true });
-    const rows = db.prepare('SELECT automation_id, title, cron_expr, enabled, lifecycle_status, last_run_at, next_run_at, run_count, updated_at FROM automations ORDER BY title').all();
-    // 每任务 run 聚合（次数 + 最近结果）
-    const runs = db.prepare('SELECT automation_id, COUNT(*) n, MAX(scheduled_at) last, SUM(CASE WHEN outcome = \'succeeded\' THEN 1 ELSE 0 END) ok FROM automation_runs GROUP BY automation_id').all();
-    const byId = new Map(runs.map((r) => [r.automation_id, r]));
-    const kindOf = titleKindOf;
-    items = rows.map((r) => {
-      const agg = byId.get(r.automation_id);
-      return {
-        id: r.automation_id,
-        title: r.title,
-        cron: r.cron_expr,
-        enabled: Number(r.enabled) === 1,
-        lifecycle: r.lifecycle_status ?? null,
-        lastRunAt: r.last_run_at ?? null,
-        nextRunAt: r.next_run_at ?? null,
-        runCount: Number(r.run_count ?? 0),
-        runs: agg ? { n: Number(agg.n), last: agg.last ?? null, ok: Number(agg.ok ?? 0) } : { n: 0, last: null, ok: 0 },
-        kind: kindOf(r.title),
-      };
-    });
-  } catch (e) {
-    dbState = e.code === 'ENOENT' ? 'not_enabled' : 'degraded';
-    dbError = String(e.message ?? e);
-  } finally {
-    try { db?.close(); } catch { /* 已关 */ }
-  }
-
-  // 学习积压：游标 {date,line} vs logs/chat/ 切片（切片版 2026-11-29；含 cursorOverflow 显红，见 learnBacklog 注释）
-  let backlog = learnBacklog(); // 游标降级时也返回（degraded 已留痕）
-  let vocabMtime = null;
-  try { vocabMtime = statSync(join(FISHPOND, 'memory', 'vocab.json')).mtime.toISOString(); } catch { /* 无 */ }
-
-  return { automations: { state: dbState, error: dbError, items, backlog, vocabMtime } };
-}
-
-// ══════════ G8e：学习/日记手动触发（按钮跑）+ 定时任务移除 ══════════
-// 手动触发机制：spawn 短命 app-server → session/create（完整 workspace 参数，协议实测通）→
-// subscribe → session/send（任务书 prompt + 原任务 modelSelection，不带 toolDenylist——
-// 需要 Read/Write/Edit；fishpond 的 fish-guard hooks 继续兜底）→ 收终止事件 → close。
-// 学习/日记的 cron 条目移除后由本机制取代（"不按不进行"）；prompt 真源=任务书文件（可随时编辑）。
-// 2026-11-28 更正：上面这句此前名不副实——runTaskAsync 实际优先读 tasks-manual.json 的归档快照、任务书
-// 只做回落，两处各改各的悄悄漂移（快照停在旧版，任务书上的修复一条没进生产）。现在只认任务书，
-// 见 runTaskAsync；tasks-manual.json 只剩归档用途（apiTaskRemove 把删掉的定时任务快照存进去）。
-const TASKS_MANUAL = join(HERE, 'tasks-manual.json');
-const TASK_DB = join(process.env.USERPROFILE ?? homedir(), '.zcode', 'v2', 'tasks-index.sqlite');
-const TASK_USAGE = join(ADAPTER_DIR, 'state', 'task-usage.jsonl'); // 学习/日记任务 token 流水（每次 done 一行，控制台 token 统计合并用）
-const TASK_QUARANTINE = join(ADAPTER_DIR, 'state', 'quarantine'); // 任务写出的"任务书外文件"隔离区（task-guard.mjs）
-const TASK_PROMPTS = { learn: join(FISHPOND, '.learner-prompt.md'), diary: join(FISHPOND, '.diary-prompt.md') };
-const TASK_MODEL_DEFAULT = {
-  learn: { providerId: 'bigmodel-standard-api', modelId: 'GLM-5.3-Flash', options: { reasoningLevel: 'low' } }, // 库内原任务快照（Flash 而非满推理）
-  diary: { providerId: 'bigmodel-standard-api', modelId: 'GLM-5.3-Flash', options: { reasoningLevel: 'low' } },
-};
-const TASK_TIMEOUT_MS = { learn: 20 * 60_000, diary: 10 * 60_000 };
-// 任务宽松版 denylist：保 Read/Write/Edit/Glob/Grep/TodoWrite（学习/日记要读写盘 + 枚举目录——Glob 禁了会逼模型 Read 硬读目录），
-// 禁危险与外联面（Bash/Agent/Task 族/Web/Skill/MCP 插件族）。巡逻的 DENY_ALL 全禁版在适配器侧，两不相扰。
-const TASK_DENY = [
-  'Bash', 'Shell', 'Agent', 'Task', 'TaskOutput', 'TaskStop', 'SendMessage', 'ReadSessionContext', 'ReadTopicResource',
-  'WebFetch', 'WebSearch', 'Skill', 'EnterPlanMode', 'ExitPlanMode', 'AskUserQuestion', 'MultiEdit', 'LS', 'CompatReadLocalFile', 'PluginTool', 'Workflow',
-  'TaskCreate', 'TaskGet', 'TaskUpdate', 'TaskList', 'CronCreate', 'CronDelete', 'CronList', 'CronUpdate', 'CronRead',
-  'OffPeakCreate', 'OffPeakList', 'OffPeakUpdate', 'OffPeakResume',
-  // MCP 全族（probe2 实测模型真会试着调 node_repl 列目录——hooks 虽拦，denylist 深度防御也点名）
-  'mcp__node_repl__js',
-  'mcp__plugin_zcode-fox-widget_whale__whale_balance',
-  'mcp__plugin_zcode-fox-widget_whale__whale_config',
-  'mcp__plugin_zcode-fox-widget_whale__whale_widget',
-  'mcp__plugin_zcode-fox-widget_whale__whale_last_turn',
-  'mcp__plugin_prts-boot_prts-boot__prts_boot_config',
-  'mcp__plugin_prts-boot_prts-boot__prts_boot_replay',
-  'mcp__plugin_prts-boot_prts-boot__prts_boot_status',
-  'mcp__tools__report_image',
-  'mcp__tools__report_input',
-  'mcp__tools__report_image_content',
-  'mcp__tools__report',
-  'mcp__tools__checkpoint',
-  'mcp__tools__checkpoint_rollback',
-  'mcp__tools__workflow_init',
-  'mcp__tools__workflow_execute',
-];
-
-// 生效模型：config.tasks.learnModel/diaryModel（配置页可改）→ 回落默认快照。
-// 形状统一为协议 modelSelection {providerId, modelId, options:{reasoningLevel}}；空 provider/modelId 返回 null（走全局默认）
-function effectiveTaskModel(kind) {
-  let conf = null;
-  try { conf = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')).tasks?.[`${kind}Model`] ?? null; } catch { /* 读不到回落 */ }
-  const src = conf && conf.providerId && conf.modelId ? conf : TASK_MODEL_DEFAULT[kind];
-  if (!src?.providerId || !src?.modelId) return null;
-  return {
-    providerId: String(src.providerId), modelId: String(src.modelId),
-    ...(src.reasoningLevel || src.options?.reasoningLevel ? { options: { reasoningLevel: src.reasoningLevel ?? src.options?.reasoningLevel } } : {}),
-  };
-}
+// ══════════ 学习 / 日记任务（只走直连，2026-12-25 起）══════════
+// ZCode 会话路径与 ZCode 定时任务库接口已于 2026-12-25 拆除；直连未就绪时明确报错，不再回退
+const TASK_USAGE = join(ADAPTER_DIR, 'state', 'task-usage.jsonl'); // 学习/日记任务 token 流水
 
 // chat.jsonl 的行数/当日消息热读已迁往 chat-slices.mjs（2026-11-29 切片防线 B1）：
 // sliceDates / sliceLineCount / readLearnerCursor / writeLearnerCursor / backlogOf / clampCursor，
@@ -1701,431 +1522,116 @@ function backupRotateConfig(raw) {
   return backupId;
 }
 
-// 任务标题 → kind（apiAutomations 与 apiTaskRemove 快照原先两份同构）
-function titleKindOf(title) {
-  const t = String(title ?? '');
-  if (t.includes('学习')) return 'learn';
-  if (t.includes('信箱')) return 'inbox';
-  if (t.includes('日记')) return 'diary';
-  if (t.includes('清理') || t.includes('维护')) return 'clean';
-  return 'other';
-}
+// 任务运行状态（内存 Map：kind -> { status, startedAt, finishedAt, note, error, engine }）
+const taskRuns = new Map();
 
-// 学习积压快照：apiAutomations / apiTaskRun / apiTaskStatus 共用（实现见上方切片版 learnBacklog）
-// null = 游标或日志读不到（调用方各自决定缺文件时"不显示/放行"）。
-// cursorOverflow（2026-11-22 实测）：learner 会话自己 Edit 游标无钳制，一次虚推到 2556（实际仅 2198 行）
-// → 积压永远算 0、空跑短路永远触发、学习链路静默断裂。越界标出，卡片显红。
-// （切片版历史：+2 容忍带与旧格式钳制随主文件退役——切片版 clampCursor 精确到行，无需容忍带）
-
-const taskRuns = new Map(); // kind -> { status, startedAt, finishedAt, sessionId, error }
-const taskEventLog = []; // 诊断：最近一次运行的事件形状（runTaskAsync 写入，status 端点暴露）
-const TASK_CHILD_PID = join(ADAPTER_DIR, 'state', 'task-child.json'); // 学习子进程 pid 记录（C2 幽灵任务收割用）
-
-// —— 孤儿任务收割（C2）：控制台重启会丢 taskRuns 内存态，而学习子进程（Windows 不随父退出）
-// 继续写 vocab/.learner-cursor——状态端点却显示"未运行过"，再点启动=双进程并发互踩文件。
-// 启动时按 pid 记录收割残留子进程（确认命令行含 app-server 才杀，防 pid 复用误伤）。
-function reapOrphanTask() {
-  let rec = null;
-  try { rec = JSON.parse(readFileSync(TASK_CHILD_PID, 'utf8')); } catch { return; }
-  const pid = Number(rec?.pid);
-  if (!pid) { try { unlinkSync(TASK_CHILD_PID); } catch {} return; }
-  try {
-    process.kill(pid, 0); // 探活：已死只清记录
-  } catch {
-    try { unlinkSync(TASK_CHILD_PID); } catch {}
-    return;
-  }
-  try {
-    const cmdline = execFileSync('powershell', ['-NoProfile', '-Command',
-      `Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" | ForEach-Object { [string]$_.CommandLine }`],
-      { timeout: 8000 }).toString();
-    if (/app-server/i.test(cmdline)) {
-      execFileSync('taskkill', ['/PID', String(pid), '/F'], { timeout: 8000 });
-      logConsoleOp('task-orphan-kill', { pid, kind: rec.kind ?? null, startedTs: rec.ts ?? null, note: '控制台重启期间的孤儿任务子进程' });
-      taskRuns.set(rec.kind ?? 'learn', { status: 'error', startedAt: rec.ts ?? Date.now(), finishedAt: Date.now(), error: '控制台重启，孤儿子进程已收割' });
-    }
-  } catch (e) {
-    logConsoleOp('task-orphan-kill', { pid, err: String(e.message ?? e) });
-  }
-  try { unlinkSync(TASK_CHILD_PID); } catch {}
-}
-
-function readTasksManual() {
-  try { return JSON.parse(readFileSync(TASKS_MANUAL, 'utf8')); } catch { return { archivedAt: null, tasks: {} }; }
-}
-function writeTasksManual(data) {
-  const tmp = TASKS_MANUAL + '.tmp';
-  writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
-  renameSync(tmp, TASKS_MANUAL);
-}
-
-// 学习任务待读切片清单（2026-11-29 切片防线 B2）：游标日之后的切片按序列出——游标日标 offset
-// （=游标 line+1），其余从头读；空清单 = 无积压（任务书据此"无新增"短路）。日记任务书不含此
-// 占位符，多余键无害（fillPlaceholders 找不到占位符就不替换）。游标降级语义与 learnBacklog 一致
-function learnSliceTodo() {
-  const cur = readLearnerCursor(FISHPOND);
-  const todo = sliceDates(FISHPOND).filter((d) => d >= cur.date);
-  if (!todo.length) return '（无未学切片——没有新消息可学，直接结束回复"无新增"）';
-  return todo.map((d) => d === cur.date
-    ? `- <fishpond目录>\\logs\\chat\\${d}.jsonl —— 游标日切片：Read offset=${cur.line + 1}，limit=400（前 ${cur.line} 行已学，绝不从头读）`
-    : `- <fishpond目录>\\logs\\chat\\${d}.jsonl —— 从头读：Read limit=400`).join('\n');
-}
-
-// 占位符值表（任务书运行时渲染用）：真实值只从 config.json 与目录常量来——
-// 任务书里只写 <fishpond目录>/<鱼QQ号> 等占位符，发模型前现填（fillPlaceholders）。
-// 值缺失的键自动跳过（占位符保持原样，不瞎填）
-function placeholderValues() {
-  let c = {};
-  try { c = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')); } catch { /* 缺 config 占位符不渲染 */ }
-  return {
-    '<fishpond目录>': FISHPOND,
-    '<fish-adapter目录>': ADAPTER_DIR,
-    '<zcode数据目录>': join(homedir(), '.zcode'),
-    '<鱼QQ号>': c.onebot?.selfId ?? '',
-    '<鱼号>': c.onebot?.selfId ?? '',
-    '<你的QQ号>': c.ownerQQ ?? '',
-    '<鱼名>': c.botName ?? '',
-    '<群号>': (c.allow?.groups ?? [])[0] ?? '',
-    '<待读切片清单>': learnSliceTodo(),
-  };
-}
-
-// POST /api/tasks/remove {id, confirm:'REMOVE'}：快照归档 → 删除 automations 行（runs 历史保留）
-// 这是全控制台唯一一处直写任务库（用户明确要求的删除；当前四条均已 paused，无调度中风险）
-function apiTaskRemove(body) {
-  if (body.confirm !== 'REMOVE') throw httpErr(400, 'E_BAD_PARAM', 'confirm 必须是 REMOVE');
-  if (typeof body.id !== 'string' || !body.id) throw httpErr(400, 'E_BAD_PARAM', 'id 必填');
-  let db = null;
-  try {
-    db = new DatabaseSync(TASK_DB);
-    const row = db.prepare('SELECT automation_id, title, cron_expr, model_selection FROM automations WHERE automation_id = ?').get(body.id);
-    if (!row) throw httpErr(404, 'E_NOT_FOUND', '任务库里没有这条 automation（可能已删）');
-    const kindOf = titleKindOf;
-    const snap = readTasksManual();
-    snap.archivedAt = new Date().toISOString();
-    snap.tasks[kindOf(row.title) + '_' + row.automation_id.slice(-6)] = {
-      id: row.automation_id, title: row.title, cron: row.cron_expr,
-      // prompt 不入快照（2026-11-28 轻档清挂账）：任务真源已切到任务书文件（fail-closed），归档快照
-      // 里的旧 prompt 只是历史标本——躺着像真源，正是 style.json 事件的温床（注释说真源在 A、
-      // 实际读的是 B，修复静默失效）。归档只留元数据（何时删的什么任务、什么cron），
-      // 指令考古走 git 历史与任务书本身；任务库里被删行的 prompt 随行删除，不另存
-      modelSelection: (() => { try { return JSON.parse(row.model_selection ?? 'null'); } catch { return null; } })(),
-      removedAt: new Date().toISOString(),
-    };
-    writeTasksManual(snap);
-    db.prepare('DELETE FROM automations WHERE automation_id = ?').run(body.id);
-    logConsoleOp('automation_remove', { id: body.id, title: row.title });
-    return { removed: body.id, title: row.title, archived: true };
-  } finally {
-    try { db?.close(); } catch { /* 已关 */ }
-  }
-}
-
-// 会话跑一次任务（异步后台；状态进 taskRuns）——G9 协议会话路线（与巡逻 wake 同一协议，生产验证）：
-// 短命 spawn app-server → session/create → subscribe → send(prompt + modelSelection + TASK_DENY) → 收终止事件 → close → kill。
-// 独立子进程，与适配器常驻的巡逻 app-server 互不干扰。模型来自 config.tasks.learnModel/diaryModel（配置页可改）。
-// （G8e 曾改走 CLI -p 是因当时试的会话形态卡 MCP 认证循环；G9 用 wake 同款参数实测 6s 跑通，非协议问题。）
-// 任务直连的前提（glmDirect 已启用 + 密钥形态可用）：唤醒与两个任务的直连分支共用同一口径。直连可用时
-// 学习/日记不再需要 ZCode；没启用时走下面的 ZCode 会话路径（回退，老链路原样保留）
+// 任务只走直连的前提：glmDirect.enabled=true 且密钥可用。直连未就绪明确报错，不再有 ZCode 会话回退（2026-12-25）
 const glmDirectReady = (g) => g?.enabled === true && typeof g?.apiKey === 'string' && g.apiKey !== '' && !/[<>]/.test(g.apiKey);
+
+// 跑一次学习 / 日记任务（异步后台，状态进 taskRuns）：全部由控制台代码读素材、调直连接口、自己落盘。
+// prompt 由 diary-direct.mjs / learn-direct.mjs 内嵌生成——不读隐藏任务书文件，因此归档那两份文件也不影响任务启动
 async function runTaskAsync(kind) {
   const st = taskRuns.get(kind);
-  // 启动准备（读任务书 → 渲染占位符 → 任务前快照）在 task-guard.mjs 的 prepareTaskRun：全是本地读取，
-  // 测试能真实执行。这个函数要启动真实模型会话、测试进不去——逻辑放在这里，出错只能等上线后点按钮
-  // 才暴露（2026-11-28 实锤：一处"赋值在前、声明在后"的暂时性死区让学习任务一启动就报错）
-  // prompt 只认任务书这一处：读不到直接报错让人修，不回落到可能过时的快照（见上方 G8e 注释）
-  const prep = prepareTaskRun({
-    kind,
-    taskBookPath: TASK_PROMPTS[kind],
-    taskBookName: kind === 'learn' ? '.learner-prompt.md' : '.diary-prompt.md',
-    fishpond: FISHPOND,
-    render: (p) => fillPlaceholders(p, placeholderValues()),
-  });
-  if (!prep.ok) {
-    taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: prep.error });
+  const fail = (msg) => {
+    taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: String(msg).slice(0, 200), engine: 'direct' });
+  };
+  const cfgAll = readAdapterCfgSafe();
+  const g = cfgAll.glmDirect ?? {};
+  if (!glmDirectReady(g) || !String(g.model ?? '').trim()) {
+    fail('直连未就绪：学习/日记只走直连，请确认 config.glmDirect.enabled=true 且已填 apiKey 与 model');
     return;
   }
-  const { prompt, before } = prep; // 之后只读不写——没有分离的声明与赋值，就没有"先用后声明"
-
-  // —— 日记直连路径（任务直连化阶段 1，2026-12-13）：不需要 ZCode——控制台读素材、按供应商档案调接口（JSON
-  // 模式，见 docs/学习与日记直连计划.md 的实测结论）、自己落盘。直连未启用/无密钥时回落到下面的 ZCode 会话
-  // 路径（回退）。学习任务不走这条：多候选的 JSON 合并与质量对照未做（阶段 2）。直连分支的落盘是
-  // 控制台自己的代码写任务书内路径，没有"AI 拿工具乱写"的风险面，故不做 stray 快照对比
-  if (kind === 'diary') {
-    const g = readAdapterCfgSafe().glmDirect ?? {};
-    const directReady = glmDirectReady(g);
-    if (directReady) {
-      const date = localDay(new Date());
-      const readIf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
-      const chatDir = join(FISHPOND, 'logs', 'chat');
-      const todayLines = extractChatLines(readIf(join(chatDir, `${date}.jsonl`)));
-      const yestLines = extractChatLines(readIf(join(chatDir, `${localDay(new Date(Date.now() - 86_400_000))}.jsonl`))).slice(0, 800);
-      if (!todayLines.length && !yestLines.length) {
-        // 与 ZCode 版同一语义："今天没动静，不写"——素材为零时直接短路，不调模型（零成本）
-        taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '今天没动静，不写（直连）', engine: 'direct' });
-        return;
-      }
-      const botName = readAdapterCfgSafe().botName ?? '鱼';
-      // 请求体按供应商档案拼（wake/providers.mjs，与唤醒同一份档案）：地址取配置写的（走中转保留），缺省用
-      // 档案默认；思考 / 档位 / 流式用量"档案里有才带"（DeepSeek 不带用量参数的话 usage 会记 0）；自定义端点
-      // 只发最稳的基本字段，JSON 输出靠 diary-direct 的解析层兜底。档位缺省用档案的默认档
-      const P = directProviderOf({ glmDirect: g });
-      try {
-        const out = await runDiaryDirect({
-          baseUrl: directBaseUrlOf({ glmDirect: g }),
-          apiKey: g.apiKey, model: g.model ?? '', effort: g.reasoningEffort || P.effortDefault || '',
-          profile: P,
-          botName, persona: readIf(join(FISHPOND, 'persona.md')) ?? '', todayLines, yestLines, date,
-        });
-        const diaryPath = join(FISHPOND, 'diary', `${date}.md`);
-        mkdirSync(dirname(diaryPath), { recursive: true });
-        writeFileSync(diaryPath, out.diary + '\n', 'utf8');
-        try {
-          appendFileSync(TASK_USAGE, JSON.stringify({
-            ts: new Date().toISOString(), kind: 'diary', sessionId: null,
-            usage: {
-              inputTokens: out.usage?.prompt_tokens ?? 0, outputTokens: out.usage?.completion_tokens ?? 0,
-              totalTokens: out.usage?.total_tokens ?? 0, cacheReadTokens: out.usage?.prompt_tokens_details?.cached_tokens ?? 0,
-              reasoningTokens: out.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
-            },
-          }) + '\n', 'utf8');
-        } catch { /* 流水失败不影响任务结果 */ }
-        taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '直连执行', engine: 'direct' });
-        return;
-      } catch (e) {
-        taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: `日记直连失败：${String(e?.message ?? e).slice(0, 140)}`, engine: 'direct' });
-        return;
-      }
-    }
-    // 直连不可用（未启用/无密钥）→ 继续走下面的 ZCode 会话路径
-  }
-
-  // —— 学习直连路径（任务直连化阶段 2，2026-12-13）：控制台读好素材（游标后的待学切片 + 数据文件现状 +
-  // 未登记表情图），一次请求、不带任何工具；校验、合并、落盘、游标推进全是控制台代码（铁律由代码执行：
-  // 新条目强制 candidate、confirmed 逐字节不动、主人与鱼不进名册、发言门槛 ≥5、candidates.md 只追加）。
-  // 直连未启用时回落到下面的 ZCode 会话路径（回退）。落盘全是任务白名单内的文件、由控制台自己的代码写，
-  // 没有"AI 拿工具乱写"的风险面，不做 stray 快照对比；解析/合并不过就不落盘、游标不动（重跑安全）
-  if (kind === 'learn') {
-    const cfgAll = readAdapterCfgSafe();
-    const g = cfgAll.glmDirect ?? {};
-    if (glmDirectReady(g)) {
-      try {
-        const P = directProviderOf({ glmDirect: g });
-        const mat = collectLearnMaterial(FISHPOND, { imageMimes: P.imageMimes ?? ['image/jpeg', 'image/png'] });
-        if (!mat.lastFed && !mat.emojiImages.length) {
-          // 与 ZCode 版同一语义："清单为空、无新增"——游标不动、不调模型（零成本）
-          taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '无新增（直连）', engine: 'direct' });
-          return;
-        }
-        const out = await runLearnDirect({
-          baseUrl: directBaseUrlOf({ glmDirect: g }),
-          apiKey: g.apiKey, model: g.model ?? '', effort: g.reasoningEffort || P.effortDefault || '',
-          profile: P,
-          material: {
-            ...mat,
-            botName: cfgAll.botName ?? '鱼', botShort: cfgAll.identity?.shortName ?? '',
-            fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
-          },
-        });
-        // 合并（只算不写）：现状数组在 collectLearnMaterial 里已读好。已有的记忆（未处理的候选 + 已转正进 core.md 的）
-        // 从文件里读——同一个事实不再追加第二条（文件读不到按没有处理）
-        const readTextSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
-        const merged = mergeLearnResult({
-          parsed: out.result,
-          vocabEntries: mat.vocabEntries, rosterEntries: mat.rosterEntries,
-          nickToUid: mat.nickToUid, fishQQ: cfgAll.ownerQQ ?? '', botQQ: cfgAll.onebot?.selfId ?? '',
-          groupId: mat.group, fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
-          unregisteredFiles: mat.unregisteredFiles,
-          memoryFacts: [...memoryFactsOf(readTextSafe(join(FISHPOND, 'memory', 'candidates.md'))), ...memoryFactsOf(readTextSafe(CORE_MD))],
-        });
-        // 落盘：vocab → 名册 → 记忆候选 → 表情索引 → 游标，全部原子写；全部成功才推游标（中途失败重跑安全，见 applyLearnResult）
-        const wrote = applyLearnResult({ fishpond: FISHPOND, merged, cursor: mat.lastFed });
-        // 原始输出留底（直连没有 ZCode 会话记录，这里是"模型当时说了什么"的回查入口）；流水行记喂了哪些片
-        try { writeFileSync(join(ADAPTER_DIR, 'state', 'learn-last-reply.json'), JSON.stringify({ ts: new Date().toISOString(), engine: 'direct', reply: out.reply }) + '\n', 'utf8'); } catch { /* 留底失败不影响结果 */ }
-        taskRuns.set(kind, {
-          status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), engine: 'direct',
-          note: `直连执行：行话+${merged.addVocab.length}、记忆+${merged.memoryLines.length}、名册+${merged.addRoster.length}/改名${merged.nickUpdates.length}${Object.keys(merged.emojiAdds).length ? `、表情+${Object.keys(merged.emojiAdds).length}` : ''}${merged.skipped.length ? `（跳过 ${merged.skipped.length}）` : ''}`,
-        });
-        try {
-          appendFileSync(TASK_USAGE, JSON.stringify({
-            ts: new Date().toISOString(), kind, sessionId: null,
-            usage: {
-              inputTokens: out.usage?.prompt_tokens ?? 0, outputTokens: out.usage?.completion_tokens ?? 0,
-              totalTokens: out.usage?.total_tokens ?? 0, cacheReadTokens: out.usage?.prompt_tokens_details?.cached_tokens ?? 0,
-              reasoningTokens: out.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
-            },
-            direct: {
-              fed: mat.slices.map((s) => ({ date: s.date, from: s.from, to: s.to })),
-              wrote, skipped: merged.skipped, replyChars: out.reply.length,
-            },
-          }) + '\n', 'utf8');
-        } catch { /* 流水失败不影响任务结果 */ }
-        return;
-      } catch (e) {
-        taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: `学习直连失败：${String(e?.message ?? e).slice(0, 140)}`, engine: 'direct' });
-        return;
-      }
-    }
-    // 直连不可用（未启用/无密钥）→ 继续走下面的 ZCode 会话路径
-  }
-  let cliPath = '';
-  try { cliPath = JSON.parse(readFileSync(CONFIG_PATH, 'utf8')).patrol.cliPath ?? ''; } catch { /* 读不到后面报 */ }
-  if (!cliPath) { taskRuns.set(kind, { status: 'error', startedAt: st.startedAt, finishedAt: Date.now(), error: 'config 里没有 patrol.cliPath' }); return; }
-  const modelSel = effectiveTaskModel(kind);
-
-  // —— 精简协议客户端（照 wake 的 wakeOnce 收敛）——
-  // 同款 ZCode 0.18.0 兼容：显式指定 builtin provider 配置路径（从 cliPath 推导）
-  const builtinCfg = join(dirname(dirname(cliPath)), 'config', 'provider', 'zcode-builtin.json');
-  const child = childSpawn(process.execPath, [cliPath, 'app-server'], { cwd: FISHPOND, env: { ...process.env, ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: builtinCfg }, stdio: ['pipe', 'pipe', 'pipe'] });
-  // C2：pid 落盘——控制台若在任务运行中重启，重启后的 reapOrphanTask() 靠它收割这个子进程
-  try { writeFileSync(TASK_CHILD_PID, JSON.stringify({ pid: child.pid, kind, ts: st.startedAt })); } catch { /* 记录失败不阻断任务 */ }
-  let seq = 0; let buf = '';
-  const pending = new Map();
-  const handlers = new Set();
-  const frame = (f) => { try { child.stdin.write(JSON.stringify(f) + '\n'); } catch { /* 进程刚退，pending 由 exit 拒 */ } };
-  const request = (method, params, timeoutMs = 20_000) => {
-    const id = 't' + (++seq);
-    return new Promise((resolve, reject) => {
-      const t = setTimeout(() => { pending.delete(id); reject(new Error(`request timeout: ${method}`)); }, timeoutMs);
-      pending.set(id, { resolve: (v) => { clearTimeout(t); resolve(v); }, reject: (e) => { clearTimeout(t); reject(e); } });
-      frame({ id, method, params });
-    });
-  };
-  child.stdout.on('data', (d) => {
-    buf += d.toString('utf8');
-    let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (!line) continue;
-      let j; try { j = JSON.parse(line); } catch { continue; }
-      if (j.method != null) {
-        if (j.id != null) {
-          // 服务端请求三应答：偏好关搜索增强；其余 -32601（服务端 15s 超时兜底，协议演进容忍）
-          if (j.method === 'session/requestRuntimePreferences') frame({ id: j.id, result: { nativeSearchEnhancementsEnabled: false } });
-          else frame({ id: j.id, error: { code: -32601, message: 'not supported by console task client' } });
-        }
-        for (const h of handlers) { try { h(j); } catch { /* 订阅者异常不反噬协议层 */ } }
-      } else {
-        const p = pending.get(String(j.id));
-        if (p) { pending.delete(String(j.id)); j.error ? p.reject(new Error(String(j.error.message ?? 'jsonrpc error'))) : p.resolve(j.result); }
-      }
-    }
-  });
-  child.stderr.on('data', (d) => {
-    taskEventLog.push({ t: new Date().toISOString(), kind, ev: 'stderr', msg: String(d).trim().slice(0, 150) });
-    // 限长（2026-11-29 审计低危④）：诊断环形缓冲，只留最近 200 条——stderr 风暴时别把内存吃穿
-    if (taskEventLog.length > 200) taskEventLog.splice(0, taskEventLog.length - 200);
-  });
-
-  let outTail = '';
-  let settled = false;
-  const finish = (status, error = null, extra = {}) => {
-    if (settled) return;
-    settled = true;
-    try { unlinkSync(TASK_CHILD_PID); } catch { /* 无记录或已清 */ }
-    // 任务书外写入检查（2026-11-28，task-guard.mjs）：对比任务前后快照——凭空出现的任务书外文件挪进
-    // 隔离区；已有文件被改动只报告（分不清是任务改的还是人在任务期间走审阅页改的，不自动还原）。
-    // 干净的运行不占字段。已知局限：超时路径的 finish 先于子进程完全退出，退出前的最后几笔写入可能漏检
-    // 两个任务可以同时跑：另一个在本次运行期间跑过（先跑完了也算），报出的新增文件就可能是它的产物——只报告、不隔离
-    // （2026-12-05：学习 19:55:43 起、日记 19:55:47 起，日记先跑完 50 秒，学习收尾时只看"另一任务此刻在不在跑"，
-    // 把日记刚写好的当天日记隔离了）。控制台在任务运行中重启过的话，内存里的运行记录丢了、判不出并发——照旧隔离
-    let stray = null;
-    const concurrent = tasksOverlap(taskRuns.get(kind === 'learn' ? 'diary' : 'learn'), st.startedAt);
-    try { stray = checkTaskStray({ fishpond: FISHPOND, kind, before, quarantineRoot: TASK_QUARANTINE, quarantine: !concurrent }); } catch (e) { stray = { checkError: String(e?.message ?? e) }; }
-    if (stray) {
-      if (concurrent) stray.concurrent = true;
-      logConsoleOp('task-stray', { kind, status, ...stray });
-      console.log(`[task-stray] ${kind} 任务结束时任务书之外的文件有变化（${concurrent ? '另一任务期间也在跑，新增的没有隔离' : '新增的已隔离'}）: ${JSON.stringify(stray)}`);
-    }
-    // sessionId 一并保留（2026-11-28 挂账销账）：finish 重设 Map 时此前不带 sessionId，任务一结束
-    // 就查不到原会话——事后想翻"模型当时到底干了什么"没有入口（style.json 排查时踩过的盲区）。
-    // 运行中在 session/create 后已 set 进 Map，这里从 Map 捞回；create 前就失败时为 undefined，正常
-    taskRuns.set(kind, { status, startedAt: st.startedAt, finishedAt: Date.now(), outTail: outTail.slice(-500), error, sessionId: taskRuns.get(kind)?.sessionId, ...extra, ...(stray ? { stray } : {}) });
-    // 任务流水：done 行带 usage + sessionId（失败/超时无产出不计费）；error 行也落一条
-    // （sessionId + 错误摘要，无 usage）——出错正是最需要回查原会话的场景。
-    // 聚合器 taskUsageForDay 只统计带 usage 的行，error 审计行不影响 token 展示
+  const P = directProviderOf({ glmDirect: g });
+  const readIf = (p) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
+  const logUsage = (usage) => {
     try {
-      const sid = taskRuns.get(kind)?.sessionId ?? null;
-      const row = status === 'done' && extra.usage
-        ? { ts: new Date().toISOString(), kind, sessionId: sid, usage: extra.usage }
-        : status === 'error'
-          ? { ts: new Date().toISOString(), kind, sessionId: sid, status: 'error', error: String(error ?? '').slice(0, 120) }
-          : null;
-      if (row) {
-        mkdirSync(dirname(TASK_USAGE), { recursive: true });
-        appendFileSync(TASK_USAGE, JSON.stringify(row) + '\n', 'utf8');
-      }
+      appendFileSync(TASK_USAGE, JSON.stringify({
+        ts: new Date().toISOString(), kind, sessionId: null,
+        usage: {
+          inputTokens: usage?.prompt_tokens ?? 0, outputTokens: usage?.completion_tokens ?? 0,
+          totalTokens: usage?.total_tokens ?? 0, cacheReadTokens: usage?.prompt_tokens_details?.cached_tokens ?? 0,
+          reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+        },
+      }) + '\n', 'utf8');
     } catch { /* 流水失败不影响任务结果 */ }
-    // 学习游标越界钳制（2026-11-26 二犯，2634=2234+400 精确指纹；2026-11-29 切片版）：AI 拿
-    // offset+limit 算游标而非实际读到的行数，prompt 红线两犯无效——代码硬闸：任务完成后游标
-    // line 超过该片实际行数或日期越界即回拨+留痕（chat-slices.clampCursor）
-      if (status === 'done' && kind === 'learn') {
-      try {
-        const cur = readLearnerCursor(FISHPOND);
-        const fix = clampCursor(FISHPOND, cur);
-        if (fix) {
-          writeLearnerCursor(FISHPOND, fix);
-          logConsoleOp('learner-cursor-clamp', { from: `${cur.date}:${cur.line}`, to: `${fix.date}:${fix.line}`, note: `AI 虚推（${fix.clamped}），代码回拨（切片版）` });
-          console.log(`[learner-clamp] 游标越界回拨: ${cur.date}:${cur.line} → ${fix.date}:${fix.line}`);
-        }
-      } catch { /* 校验失败不影响任务结果 */ }
-    }
   };
-  const timer = setTimeout(() => {
-    finish('error', `超过 ${Math.round(TASK_TIMEOUT_MS[kind] / 60000)} 分钟未完成（可能卡住——重试即可）`);
-    try { child.kill(); } catch { /* 已退；kill 触发 exit 兜底，settled 守卫挡住误报 */ }
-  }, TASK_TIMEOUT_MS[kind]);
-  const cleanup = () => {
-    clearTimeout(timer);
-    try { child.kill(); } catch { /* 已退 */ }
-  };
-  child.on('exit', () => { // 会话正常路径先 finish 再 kill；这里只兜异常退出（create 阶段挂掉等）
-    for (const [, p] of pending) p.reject(new Error('app-server exited'));
-    pending.clear();
-    finish('error', 'app-server 进程提前退出（create/subscribe 阶段失败）');
-    cleanup();
-  });
 
+  if (kind === 'diary') {
+    const date = localDay(new Date());
+    const chatDir = join(FISHPOND, 'logs', 'chat');
+    const todayLines = extractChatLines(readIf(join(chatDir, `${date}.jsonl`)));
+    const yestLines = extractChatLines(readIf(join(chatDir, `${localDay(new Date(Date.now() - 86_400_000))}.jsonl`))).slice(0, 800);
+    if (!todayLines.length && !yestLines.length) {
+      // "今天没动静，不写"——素材为零时直接短路，不调模型（零成本）
+      taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '今天没动静，不写（直连）', engine: 'direct' });
+      return;
+    }
+    try {
+      const out = await runDiaryDirect({
+        baseUrl: directBaseUrlOf({ glmDirect: g }),
+        apiKey: g.apiKey, model: g.model ?? '', effort: g.reasoningEffort || P.effortDefault || '',
+        profile: P,
+        botName: cfgAll.botName ?? '鱼', persona: readIf(join(FISHPOND, 'persona.md')) ?? '', todayLines, yestLines, date,
+      });
+      const diaryPath = join(FISHPOND, 'diary', `${date}.md`);
+      mkdirSync(dirname(diaryPath), { recursive: true });
+      writeFileSync(diaryPath, out.diary + '\n', 'utf8');
+      logUsage(out.usage);
+      taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '直连执行', engine: 'direct' });
+    } catch (e) {
+      fail(`日记直连失败：${String(e?.message ?? e).slice(0, 140)}`);
+    }
+    return;
+  }
+
+  // 学习：读游标后的待学切片 + 数据文件现状 + 未登记表情图 → 一次直连请求（不带工具）→ 校验、合并、落盘、推进游标
   try {
-    await new Promise((r) => setTimeout(r, 1500)); // 等启动通知走完（wake 实测 ~1s 就绪）
-    // mode:'edit' = CLI --mode edit 的协议入口（session/create schema 实测有 mode 字段）：自动批 Read/Write/Edit；
-    // 危险工具仍走批准（非交互自动拒）+ fishpond fish-guard hooks + TASK_DENY 三层防线
-    const created = await request('session/create', { workspace: { workspacePath: FISHPOND, workspaceKey: FISHPOND }, mode: 'edit' });
-    const sessionId = created?.session?.sessionId ?? created?.sessionId;
-    if (!sessionId) throw new Error('session/create 未返回 sessionId');
-    taskRuns.set(kind, { ...taskRuns.get(kind), sessionId });
-    await request('session/subscribe', { sessionId, deliveryKind: 'desktop-continuous' });
-    const answer = await new Promise((resolve, reject) => {
-      let text = '';
-      const onEvent = (f) => {
-        if (f.method !== 'session/event') return;
-        const p = f.params?.payload ?? {};
-        if (p.kind === 'text_delta' && typeof p.delta === 'string') { text += p.delta; outTail = (outTail + p.delta).slice(-2000); }
-        if (p.error && p.toolCallId == null) { cleanupEv(); reject(new Error(`turn-failed: ${String(p.error.message ?? p.error.type ?? '').slice(0, 140)}`)); }
-        // 带 toolCallId 的 error 是工具执行失败——宿主自动回传给模型继续（probe2/三次实测），客户端不中断
-        else if (p.stopReason != null && p.stopReason !== 'tool-calls') {
-          // 终态（stop/length/…）。tool-calls 是中间快照：宿主自动执行工具并推进下一轮（probe2 实测），客户端只管等
-          cleanupEv(); resolve({ content: String(p.content ?? text), stopReason: p.stopReason, usage: p.usage ?? null });
-        }
-      };
-      function cleanupEv() { handlers.delete(onEvent); }
-      handlers.add(onEvent); // 先订阅再 send，防事件竞态
-      request('session/send', {
-        sessionId,
-        content: prompt,
-        ...(modelSel ? { modelSelection: modelSel } : {}),
-        toolDenylist: TASK_DENY,
-      }, TASK_TIMEOUT_MS[kind]).catch((e) => { cleanupEv(); reject(e); });
+    const mat = collectLearnMaterial(FISHPOND, { imageMimes: P.imageMimes ?? ['image/jpeg', 'image/png'] });
+    if (!mat.lastFed && !mat.emojiImages.length) {
+      taskRuns.set(kind, { status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), note: '无新增（直连）', engine: 'direct' });
+      return;
+    }
+    const out = await runLearnDirect({
+      baseUrl: directBaseUrlOf({ glmDirect: g }),
+      apiKey: g.apiKey, model: g.model ?? '', effort: g.reasoningEffort || P.effortDefault || '',
+      profile: P,
+      material: {
+        ...mat,
+        botName: cfgAll.botName ?? '鱼', botShort: cfgAll.identity?.shortName ?? '',
+        fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
+      },
     });
-    finish('done', null, { stopReason: answer.stopReason, usage: answer.usage, model: modelSel });
-    try { await request('session/close', { sessionId }, 5000); } catch { /* 关失败随它去，进程马上杀 */ }
+    const readTextSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
+    const merged = mergeLearnResult({
+      parsed: out.result,
+      vocabEntries: mat.vocabEntries, rosterEntries: mat.rosterEntries,
+      nickToUid: mat.nickToUid, fishQQ: cfgAll.ownerQQ ?? '', botQQ: cfgAll.onebot?.selfId ?? '',
+      groupId: mat.group, fallbackDate: mat.lastFed?.date ?? localDay(new Date()),
+      unregisteredFiles: mat.unregisteredFiles,
+      memoryFacts: [...memoryFactsOf(readTextSafe(join(FISHPOND, 'memory', 'candidates.md'))), ...memoryFactsOf(readTextSafe(CORE_MD))],
+    });
+    // 落盘：vocab → 名册 → 记忆候选 → 表情索引 → 游标，全部原子写；全部成功才推游标（中途失败重跑安全）
+    const wrote = applyLearnResult({ fishpond: FISHPOND, merged, cursor: mat.lastFed });
+    try { writeFileSync(join(ADAPTER_DIR, 'state', 'learn-last-reply.json'), JSON.stringify({ ts: new Date().toISOString(), engine: 'direct', reply: out.reply }) + '\n', 'utf8'); } catch { /* 留底失败不影响结果 */ }
+    taskRuns.set(kind, {
+      status: 'done', startedAt: st.startedAt, finishedAt: Date.now(), engine: 'direct',
+      note: `直连执行：行话+${merged.addVocab.length}、记忆+${merged.memoryLines.length}、名册+${merged.addRoster.length}/改名${merged.nickUpdates.length}${Object.keys(merged.emojiAdds).length ? `、表情+${Object.keys(merged.emojiAdds).length}` : ''}${merged.skipped.length ? `（跳过 ${merged.skipped.length}）` : ''}`,
+    });
+    try {
+      appendFileSync(TASK_USAGE, JSON.stringify({
+        ts: new Date().toISOString(), kind, sessionId: null,
+        usage: {
+          inputTokens: out.usage?.prompt_tokens ?? 0, outputTokens: out.usage?.completion_tokens ?? 0,
+          totalTokens: out.usage?.total_tokens ?? 0, cacheReadTokens: out.usage?.prompt_tokens_details?.cached_tokens ?? 0,
+          reasoningTokens: out.usage?.completion_tokens_details?.reasoning_tokens ?? 0,
+        },
+        direct: { fed: mat.slices.map((s) => ({ date: s.date, from: s.from, to: s.to })), wrote, skipped: merged.skipped, replyChars: out.reply.length },
+      }) + '\n', 'utf8');
+    } catch { /* 流水失败不影响任务结果 */ }
   } catch (e) {
-    finish('error', String(e.message ?? e));
-  } finally {
-    cleanup();
+    fail(`学习直连失败：${String(e?.message ?? e).slice(0, 140)}`);
   }
 }
-
 
 // POST /api/tasks/run {kind, confirm:'RUN'}
 function apiTaskRun(body) {
@@ -2162,8 +1668,6 @@ function apiTaskRun(body) {
 function apiTaskStatus() {
   const runs = {};
   for (const [k, v] of taskRuns) runs[k] = { ...v, elapsedMs: v.status === 'running' ? Date.now() - v.startedAt : (v.finishedAt ?? 0) - (v.startedAt ?? 0) };
-  const withDiag = { ...runs };
-  if (taskEventLog.length) withDiag.__events = taskEventLog.slice(0, 10);
   // 学习积压（cursorOverflow 同 apiAutomations：虚推越界要显红，学习链路静默断裂不能无感知）
   let backlog = learnBacklog(); // 游标降级时也返回（degraded 已留痕，见 learnBacklog 注释）
   let vocabMtime = null;
@@ -2196,15 +1700,13 @@ function apiTaskStatus() {
       todayMsgs, streak, missing,
     };
   } catch { /* 无 diary 目录不显示 */ }
-  // 当前生效模型（config ?? 默认快照；selfcheck 无默认，缺配置 = null = 跟随巡逻）。
-  // 2026-12-13 两任务直连化：直连可用时学习/日记的生效模型是 glmDirect 段（任务分支按它跑），
-  // 不是 tasks.*Model（那组只在经 ZCode 的回退路径上生效）。providerId 带 direct: 前缀给前端标注用
+  // 当前生效模型：学习与日记只走 glmDirect 段（providerId 带 direct: 前缀给前端标注用）
   const gStat = readAdapterCfgSafe().glmDirect ?? {};
   const directModel = glmDirectReady(gStat)
     ? { providerId: `direct:${gStat.provider ?? 'zhipu'}`, modelId: String(gStat.model ?? ''), options: { reasoningLevel: String(gStat.reasoningEffort || '默认') } }
     : null;
-  const models = { learn: directModel ?? effectiveTaskModel('learn'), diary: directModel ?? effectiveTaskModel('diary'), selfcheck: effectiveTaskModel('selfcheck') };
-  return { tasks: { runs: withDiag, backlog, diaryBacklog, vocabMtime, models } };
+  const models = { learn: directModel, diary: directModel, selfcheck: null };
+  return { tasks: { runs, backlog, diaryBacklog, vocabMtime, models } };
 }
 
 // GET /api/diary：日记列表（fishpond/diary，日期倒序）
@@ -2362,7 +1864,6 @@ const server = createServer((req, res) => {
         if (url === '/api/memory' && req.method === 'GET') return route(() => apiMemory());
         if (url === '/api/vocab-effective' && req.method === 'GET') return route(() => apiVocabEffective());
         if (url === '/api/config' && req.method === 'GET') return route(() => apiGetConfig());
-        if (url === '/api/models' && req.method === 'GET') return route(() => apiModels());
         if (url === '/api/config' && req.method === 'PATCH') return route(() => readBody().then(apiPatchConfig));
         if (url === '/api/config/models' && req.method === 'POST') return route(() => readBody().then(apiListDirectModels));
         if (url === '/api/config/apply' && req.method === 'POST') return route(() => readBody().then(apiApplyConfig));
@@ -2388,19 +1889,12 @@ const server = createServer((req, res) => {
         if (url === '/api/ops' && req.method === 'GET') return route(() => apiOps());
         if (url === '/api/backup' && req.method === 'GET') return route(() => apiBackupStatus());
         if (url === '/api/backup/run' && req.method === 'POST') return route(() => apiBackupRun());
-        if (url === '/api/automations' && req.method === 'GET') return route(() => apiAutomations());
         if (url === '/api/tasks/run' && req.method === 'POST') return route(() => readBody().then(apiTaskRun));
         if (url === '/api/tasks/status' && req.method === 'GET') return route(() => apiTaskStatus());
-        if (url === '/api/tasks/remove' && req.method === 'POST') return route(() => readBody().then(apiTaskRemove));
         if (url === '/api/diary' && req.method === 'GET') return route(() => apiDiaryList());
         if (url.startsWith('/api/diary/') && req.method === 'DELETE') return route(() => apiDiaryDelete(decodeURIComponent(url.slice('/api/diary/'.length))));
         const dyMatch = url.match(/^\/api\/diary\/([^/]+)$/);
         if (dyMatch && req.method === 'GET') { serveDiary(decodeURIComponent(dyMatch[1]), res); return; }
-        if (url === '/api/actions/prune' && req.method === 'GET') return route(() => runPrune(false));
-        if (url === '/api/actions/prune' && req.method === 'POST') return route(() => readBody().then((b) => {
-          if (b.confirm !== 'PRUNE') throw httpErr(400, 'E_BAD_PARAM', 'confirm 必须是 PRUNE（清会话删除不可逆，二次确认）');
-          return runPrune(true);
-        }));
         if (url === '/api/actions/open-logs' && req.method === 'POST') return route(() => apiOpenLogs());
         if (url === '/api/persona' && req.method === 'GET') return route(() => apiGetPersona());
         if (url === '/api/persona' && req.method === 'POST') return route(() => readBody().then(apiSavePersona));
@@ -2438,7 +1932,6 @@ process.on('unhandledRejection', (e) => console.error('[console] unhandled:', e)
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`[console] listening on http://127.0.0.1:${PORT} (G4；数据源: wake.jsonl + 适配器 /stats)`);
 });
-reapOrphanTask(); // listen 后即收割上次运行残留的孤儿任务子进程（C2）
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {

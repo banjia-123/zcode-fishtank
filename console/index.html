@@ -464,7 +464,7 @@
       <div class="page-head">
         <div>
           <h1>运维</h1>
-          <div class="sub" id="ops-sub">进程 / 额度 / 会话清理 / 操作流水</div>
+          <div class="sub" id="ops-sub">进程 / 额度 / 操作流水</div>
         </div>
         <div class="page-actions">
           <button class="btn ghost" id="ops-refresh">刷新</button>
@@ -500,20 +500,7 @@
         </div>
       </div>
 
-      <div class="card" style="margin-top:12px">
-        <div class="card-head"><h2>会话清理</h2><span class="hint">清掉鱼缸在 ZCode 里的残缺会话条目（删前归档）</span></div>
-        <div class="card-body">
-          <div style="font-size:10.5px;color:var(--mute);line-height:1.7;margin-bottom:10px">
-            防漏网兜底：秒回时代的唤醒会话是一次性无头会话，<b>不进</b> ZCode 任务库，所以预览<b>平时恒为 0 属正常</b>。
-            哪天预览数字动了，说明 ZCode 行为有变（无头会话开始落库），届时再执行清理即可。识别条件只匹配鱼缸工作区与自动化标记，不会误伤你自己的工作会话。
-          </div>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button class="btn" id="prune-preview">① 预览（只读）</button>
-            <button class="btn danger" id="prune-go" disabled>② 执行清理（删除不可逆）</button>
-            <span class="send-meta" id="prune-out" style="margin-left:8px"></span>
-          </div>
-        </div>
-      </div>
+
 
       <div class="card" style="margin-top:12px">
         <div class="card-head"><h2>操作流水</h2><span class="hint">最近 20 条 · ops.jsonl（脚本与控制台共写）</span></div>

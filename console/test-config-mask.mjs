@@ -3,9 +3,9 @@
 // 否则密钥明文进响应体（2026-11-29 审计中危⑥的同类问题；glmDirect.apiKey 随唤醒直连加入）。
 // 断言按通用规则：凡是字段名含 token/key/secret 的字符串值，出现在响应里只能是掩码——
 // 下次新增密钥字段忘了打码会被这里抓住。
-// 同一个文件还锁唤醒链路切换的落盘规则（控制台配置页的「唤醒链路」「直连供应商」「直连密钥」）：
-//   · 开关、直连供应商、接口地址、模型与档位、密钥可以改（2026-12-12 多供应商起地址进白名单，按规则校验）
-//   · 应用后的配置必须是适配器能启动的——切到直连要先有 key / 地址 / 模型，切回经 ZCode 要有 patrol.cliPath
+// 同一个文件还锁直连配置的落盘规则（控制台配置页的「直连供应商」「直连密钥」）：
+//   · 直连供应商、接口地址、模型与档位、密钥可以改；glmDirect.enabled 只能为 true（2026-12-25 旧链路已移除）
+//   · 应用后的配置必须是适配器能启动的——直连要先有 key / 地址 / 模型
 //   · 改了直连的任何字段（供应商 / 地址 / 密钥 / 模型 / 档位 / 开关），落盘前拿"应用后的"配置真调一次接口：
 //     应用后走直连的，不过就拒绝
 //   · 换预置供应商时地址自动落成它档案里的默认；按所选供应商的档案校验档位；「拉取模型列表」接口不回保密钥
@@ -192,18 +192,18 @@ if (!(await portFree())) {
       r = await call('/config', 'PATCH', { patch: { 'glmDirect.reasoningEffort': 'max' }, baseVersion: (await getConfig()).baseVersion });
       ok(r.status === 200 && (r.json.data?.warnings ?? []).some((w) => String(w).includes('max')), 'CM11 直连档位 max → 200，并带"更慢更贵"的警告', brief(r));
 
-      // 切回经 ZCode：有 cliPath → 允许，并提醒要重启适配器（应用后不走直连，不发实测）
+      // 旧链路已移除（2026-12-25）：glmDirect.enabled=false 一律拒绝，不再允许切回经 ZCode
       n0 = sent();
       r = await call('/config', 'PATCH', { patch: { 'glmDirect.enabled': false }, baseVersion: (await getConfig()).baseVersion });
-      ok(r.status === 200 && (r.json.data?.warnings ?? []).some((w) => String(w).includes('重启')) && sent() === n0, 'CM12 切回经 ZCode（cliPath 已填）→ 200，提醒重启适配器才切换，不发实测', brief(r));
+      ok(r.status === 400 && r.json.code === 'E_BAD_PARAM' && String(r.json.message).includes('glmDirect.enabled') && sent() === n0, 'CM12 试图把 glmDirect.enabled 改回 false → 400（旧链路已移除），不发实测、不落盘', brief(r));
 
       // 完整流程：预览 → 确认应用 → 文件值真的变了（预览本身不落盘）
       const pre = await getConfig();
-      r = await call('/config', 'PATCH', { patch: { 'glmDirect.enabled': false, 'glmDirect.model': 'GLM-5.3' }, baseVersion: pre.baseVersion });
+      r = await call('/config', 'PATCH', { patch: { 'glmDirect.model': 'GLM-5.3' }, baseVersion: pre.baseVersion });
       const applied = await call('/config/apply', 'POST', { applyToken: r.json.data?.applyToken, patchHash: r.json.data?.patchHash });
       ok(applied.status === 200 && !!applied.json.data?.backupId, 'CM13 走完预览 → 应用：/api/config/apply 返回 200 与备份号', brief(applied));
       const onDisk = JSON.parse(readFileSync(CFG_FILE, 'utf8'));
-      ok(onDisk.glmDirect?.enabled === false && onDisk.glmDirect?.model === 'GLM-5.3' && onDisk.glmDirect?.apiKey === FAKE_KEY && onDisk.patrol?.cliPath === CLI, 'CM13 落盘的文件：开关切回、模型已改，密钥与 cliPath 原样', JSON.stringify(onDisk.glmDirect ?? onDisk));
+      ok(onDisk.glmDirect?.enabled === true && onDisk.glmDirect?.model === 'GLM-5.3' && onDisk.glmDirect?.apiKey === FAKE_KEY, 'CM13 落盘的文件：模型已改，直连开关仍为 true，密钥原样', JSON.stringify(onDisk.glmDirect ?? onDisk));
     }
     await stop();
 
@@ -228,16 +228,16 @@ if (!(await portFree())) {
         ok(r.status === 400 && r.json.code === 'E_BAD_PARAM' && String(r.json.message).includes('密钥') && fake.requests.length + fakeDS.requests.length === nL, 'CM14 没有可用密钥时拉取模型列表 → 400，点名密钥，没向接口发请求', brief(r));
         ok(sent() === nL, 'CM14 以上被拒的几次一条实测都没发', `sent ${sent() - n0}`);
         // 各家密钥长相不同（中转站有很短的令牌）：短的只要没空白就放行到实测——真伪由那一关说了算
-        r = await call('/config', 'PATCH', { patch: { 'glmDirect.apiKey': 'k' }, baseVersion: d?.baseVersion });
-        ok(r.status === 200 && r.json.data?.probe?.ok === false && last()?.auth === 'Bearer k' && sent() === nL + 1, 'CM14 很短的密钥不被形态校验拦，交给实测判（应用后仍经 ZCode → 实测 401，只警告）', brief(r));
+        r = await call('/config', 'PATCH', { patch: { 'glmDirect.enabled': true, 'glmDirect.apiKey': 'k' }, baseVersion: d?.baseVersion });
+        ok(r.status === 400 && r.json.code === 'E_PROBE_FAILED' && last()?.auth === 'Bearer k' && sent() === nL + 1, 'CM14 很短的密钥不被形态校验拦，交给实测判（同时切回直连 → 实测 401 未通过才拒绝，而不是形态 400）', brief(r));
       }
       await stop();
     }
 
-    // ── 阶段 C：没有 patrol.cliPath → 不许切回经 ZCode；直连本身的模型照常可改 ──
+    // ── 阶段 C：旧链路移除后即使配置残留 cliPath 也不能切回；直连本身的模型照常可改 ──
     const dC = await boot(baseCfg({ patrol: { enabled: true } }));
     let rC = await call('/config', 'PATCH', { patch: { 'glmDirect.enabled': false }, baseVersion: dC?.baseVersion });
-    ok(rC.status === 400 && rC.json.code === 'E_BAD_PARAM' && JSON.stringify(rC.json).includes('patrol.cliPath'), 'CM15 没有 patrol.cliPath 时切回经 ZCode → 400，点名 patrol.cliPath', brief(rC));
+    ok(rC.status === 400 && rC.json.code === 'E_BAD_PARAM' && JSON.stringify(rC.json).includes('glmDirect.enabled'), 'CM15 改 glmDirect.enabled=false → 400，点名 glmDirect.enabled', brief(rC));
     rC = await call('/config', 'PATCH', { patch: { 'glmDirect.model': 'GLM-5.3' }, baseVersion: dC?.baseVersion });
     ok(rC.status === 200, 'CM15 没有 patrol.cliPath 时改直连的模型 → 200（直连不需要 cliPath）', brief(rC));
     // 地址规则的后两条放在这个实例（它的写请求额度有富余）：带账号密码 / 带查询参数都在实测之前被拒
@@ -286,9 +286,9 @@ if (!(await portFree())) {
     // 换到标准档：提醒价格量级
     r = await call('/config', 'PATCH', { patch: { 'glmDirect.model': 'GLM-5.3' }, baseVersion: dD.baseVersion });
     ok(r.status === 200 && r.json.data?.probe?.ok === true && (r.json.data?.warnings ?? []).some((w) => String(w).includes('Flash 档')), 'CM23 换到标准档模型 → 200，提醒输入价约为 Flash 档的 10 倍', brief(r));
-    // 应用后仍经 ZCode：实测不过只警告，不拦
-    r = await call('/config', 'PATCH', { patch: { 'glmDirect.enabled': false, 'glmDirect.apiKey': WRONG }, baseVersion: dD.baseVersion });
-    ok(r.status === 200 && r.json.data?.probe?.ok === false && (r.json.data?.warnings ?? []).some((w) => String(w).includes('没通过')) && last()?.auth === `Bearer ${WRONG}` && !leak(JSON.stringify(r.json), WRONG), 'CM24 应用后仍经 ZCode 时密钥实测不过 → 照常放行，只给警告；实测用的是提交的密钥', brief(r));
+    // 直连是唯一链路：填错密钥实测不过 → 拒绝应用，错误里不回显密钥
+    r = await call('/config', 'PATCH', { patch: { 'glmDirect.apiKey': WRONG }, baseVersion: dD.baseVersion });
+    ok(r.status === 400 && r.json.code === 'E_PROBE_FAILED' && last()?.auth === `Bearer ${WRONG}` && !leak(JSON.stringify(r.json), WRONG), 'CM24 填错密钥实测不过 → 拒绝应用（E_PROBE_FAILED），实测用的是提交的密钥，错误不回显密钥', brief(r));
     // 换密钥的完整流程：预览（用新密钥实测）→ 应用 → 文件里是新密钥，读回来仍是掩码
     r = await call('/config', 'PATCH', { patch: { 'glmDirect.apiKey': KEY2 }, baseVersion: dD.baseVersion });
     ok(r.status === 200 && r.json.data?.probe?.ok === true && last()?.auth === `Bearer ${KEY2}` && !leak(JSON.stringify(r.json), KEY2), 'CM25 换成另一把可用密钥 → 实测用的是新密钥并通过；响应不含新密钥', brief(r));
@@ -414,7 +414,7 @@ if (!(await portFree())) {
       const d1 = await boot(baseCfg({ ownerQQ: '10001', glmDirect: { enabled: false, baseUrl: fake.baseUrl, apiKey: FAKE_KEY, model: 'GLM-5.3-Flash', reasoningEffort: 'low' } }));
       const n1 = fakeReqs();
       const r1 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d1.baseVersion });
-      ok(r1.status === 200 && (r1.json.data?.warnings ?? []).some((w) => String(w).includes('经 ZCode') && String(w).includes('不会启用')) && fakeReqs() === n1, 'CM70 经 ZCode 链路下打开搜索 → 放行，但提醒这条链路给不了工具、不会启用；不发实测', brief(r1));
+      ok(r1.status === 400 && String(r1.json.message).includes('glmDirect.enabled') && fakeReqs() === n1, 'CM70 配置里残留 glmDirect.enabled=false 时改搜索 → 400（旧链路已移除），不发实测', brief(r1));
       await stop();
       const d2 = await boot(baseCfg({ ownerQQ: '', search: { enabled: false } }));
       const r2 = await call('/config', 'PATCH', { patch: { 'search.enabled': true }, baseVersion: d2.baseVersion });
@@ -603,6 +603,23 @@ if (!(await portFree())) {
       const dK3 = await boot(baseCfg({ search: { enabled: true, provider: 'kimi', apiKey: KIMI_OPEN_KEY } }));
       rK2 = await call('/config', 'PATCH', { patch: { 'search.provider': 'deepseek' }, baseVersion: dK3.baseVersion });
       ok(rK2.status === 400 && String(rK2.json.message).includes('上一家'), 'CM122 已存 Kimi 搜索密钥后换 DeepSeek 搜索不带密钥 → 400 换家保护', brief(rK2));
+      await stop();
+    }
+
+    // ── 阶段 L：旧链路拆除的契约（2026-12-25）——旧配置键出白名单、死接口 404、任务不读隐藏任务书 ──
+    {
+      const dL = await boot(baseCfg());
+      const keys = dL?.schemaKeys ?? [];
+      ok(!keys.some((k) => k.startsWith('patrol.model.') || k.startsWith('tasks.') || k.startsWith('maintenance.')), 'CM123 白名单不再含 patrol.model / tasks.* / maintenance.* 旧键', JSON.stringify(keys.filter((k) => !k.includes('.'))));
+      const r404 = [];
+      for (const [p, m] of [['/api/models', 'GET'], ['/api/automations', 'GET'], ['/api/tasks/remove', 'POST'], ['/api/actions/prune', 'GET']]) {
+        const rr = await call(p.replace(/^\/api/, ''), m, m === 'POST' ? { id: 'x', confirm: 'REMOVE' } : undefined);
+        r404.push(rr.status);
+      }
+      ok(r404.every((s) => s === 404), 'CM124 旧接口 /api/models、/api/automations、/api/tasks/remove、/api/actions/prune 全部 404', JSON.stringify(r404));
+      // POST /api/config/models（直连拉模型列表）必须还在（只测鉴权/参数入口，不真拉）
+      const srcServer = readFileSync(join(root, 'console', 'server.mjs'), 'utf8');
+      ok(srcServer.includes("url === '/api/config/models'") && !srcServer.includes('TASK_PROMPTS') && !srcServer.includes('prepareTaskRun') && !srcServer.includes('app-server') && !srcServer.includes('childSpawn(process.execPath, [cliPath') && !srcServer.includes('TASK_DENY'), 'CM125 服务端保留直连拉模型列表；不再含隐藏任务书前置 / ZCode 会话 spawn / TASK_DENY（源码静态断言）');
       await stop();
     }
   } finally {

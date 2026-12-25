@@ -115,7 +115,7 @@ function transportText(pt) {
     const at = d.lastOkAt ? ` ${new Date(d.lastOkAt).toTimeString().slice(0, 5)}` : '';
     return d.ok ? `直连${who} · 通${at}` : `<span style="color:var(--err)">直连${who} · 不通 ${d.fails} 次</span>`;
   }
-  return pt.appServerAlive ? '经 ZCode · 在线' : '经 ZCode · 未拉起';
+  return '—';
 }
 // 直连探针连续 2 次不过 → 巡逻灯转黄（单次失败可能只是上游抖动）
 const directTrouble = (pt) => pt?.transport === 'direct' && pt.direct?.ok === false && pt.direct.fails >= 2;
@@ -124,12 +124,8 @@ const directTrouble = (pt) => pt?.transport === 'direct' && pt.direct?.ok === fa
 // directCfg = 配置里的 glmDirect 段（直连时传），经 ZCode 时传 null
 function transportNote(patrol, directCfg) {
   const style = 'padding:8px 14px 0;font-size:10.5px;line-height:1.6;color:var(--err)';
-  const running = patrol?.transport;
-  const want = directCfg ? directName(directCfg.provider ?? 'zhipu') : '';
-  if (directCfg && running === 'app-server') return `<div style="${style}">配置里唤醒链路已是<b>直连${want}</b>，但适配器还在经 ZCode——多半是改完没重启适配器。下面的模型按配置显示（直连）。</div>`;
-  if (!directCfg && running === 'direct') return `<div style="${style}">适配器在<b>直连${directName(patrol.provider)}</b>，但配置里唤醒链路已是<b>经 ZCode</b>——多半是改完没重启适配器。下面的模型按配置显示（经 ZCode）。</div>`;
-  if (directCfg && running === 'direct' && patrol.provider && patrol.provider !== (directCfg.provider ?? 'zhipu')) {
-    return `<div style="${style}">适配器在<b>直连${directName(patrol.provider)}</b>，配置里已是<b>直连${want}</b>——多半是改完没重启适配器。下面的模型按配置显示（直连${want}）。</div>`;
+  if (directCfg && patrol?.transport === 'direct' && patrol.provider && patrol.provider !== (directCfg.provider ?? 'zhipu')) {
+    return `<div style="${style}">适配器在<b>直连${directName(patrol.provider)}</b>，配置里已是<b>直连${directName(directCfg.provider ?? 'zhipu')}</b>——多半是改完没重启适配器。下面的模型按配置显示（直连${directName(directCfg.provider ?? 'zhipu')}）。</div>`;
   }
   return '';
 }
@@ -146,8 +142,8 @@ function renderHealth() {
       const pt = a.patrol;
       if (pt) {
         const trouble = directTrouble(pt); // 直连探针连续不过
-        const cls = !pt.enabled ? 'warn' : (pt.toolsOk === false ? 'err' : (trouble ? 'warn' : 'ok'));
-        const label = !pt.enabled ? '已停' : (pt.toolsOk === false ? '熔断' : (trouble ? '直连异常' : '正常'));
+        const cls = !pt.enabled ? 'warn' : (trouble ? 'warn' : 'ok');
+        const label = !pt.enabled ? '已停' : (trouble ? '直连异常' : '正常');
         setPill('#pill-patrol', cls, `巡逻 <b>${label}</b>`);
       } else {
         setPill('#pill-patrol', 'warn', '巡逻 <b>未知</b>');
@@ -757,29 +753,14 @@ const BASE_DEFS = [
   { path: 'patrol.batchWindowMs', label: '攒批窗口', type: 'int', unit: 'ms', group: 2, hint: '闲聊攒几秒一起回' },
   { path: 'patrol.mustWindowMs', label: '必回短窗', type: 'int', unit: 'ms', group: 2, hint: '@她后多少毫秒内必回' },
   { path: 'patrol.maxBufferPerPeer', label: '每群缓冲上限', type: 'int', unit: '条', group: 2 },
-  { path: 'maintenance.pruneAfterMin', label: '清会话窗口', type: 'int', unit: '分钟', group: 2 },
-  { path: 'maintenance.activeGraceMin', label: '活跃保护', type: 'int', unit: '分钟', group: 2, hint: '最近有活动的会话不清理' },
   { path: 'patrol.wakeTimeoutMs', label: '唤醒超时', type: 'int', unit: 'ms', group: 2, hint: '单次思考的耐心上限，超时算一次空过' },
   { path: 'bannedWords', label: '禁词', type: 'str-list', group: 4, hint: '每行一个，命中整条丢弃并审计' },
   { path: 'audit.blockPrivateIP', label: '拦内网 IP', type: 'bool', group: 4, hint: '误伤率高（聊路由器会中招），默认关' },
   { path: 'onebot.accessToken', label: 'NapCat 令牌', type: 'secret', group: 4, hint: '显示 **** 时保持原样即不改' },
 ];
 
-// 模型组（第 4 张卡）按唤醒链路模式生成（2026-12-12 直连）。「聊天模型」在直连时写 glmDirect 段——直接调所选
-// 供应商的接口（供应商长什么样见 fish-adapter/wake/providers.mjs，由 /api/config 下发），没有供应商可选，
-// 档位认哪些值由档案定；在经 ZCode 时写 patrol.model 段。自检模型属于工具面自检，只在经 ZCode 时存在。
-// 哪条链路跑什么（2026-12-13 两任务都直连化后）——直连：群聊唤醒 + 学习 + 写日记，共用同一组供应商 / 密钥 / 模型；
-// 经 ZCode：回退链路——切回它时才有聊天 / 学习 / 日记 / 自检四组（任务的 tasks.*Model 那时才生效）。卡片里按这两个小节排，
-// 直连画面下「经 ZCode」小节整个不出现（里面没有还生效的组）
-const TRANSPORT_DEF = {
-  path: 'glmDirect.enabled', label: '唤醒链路', type: 'transport', group: 3,
-};
-// 这一行两边各是什么，跟着当前选的链路说
-const transportHint = (direct) => (direct
-  ? '直连：不经 ZCode，直接调所选供应商的接口——群聊唤醒、学习和写日记都走它。经 ZCode：回退链路，学习与日记的 ZCode 模型组只在它上面生效。切换后要点「现在重启适配器」'
-  : '直连：不经 ZCode，直接调所选供应商的接口，群聊唤醒、学习和写日记都走它；经 ZCode：回退链路。切换后要点「现在重启适配器」');
-// 直连供应商与接口地址：只在直连模式下显示。地址预填所选供应商的默认地址，走中转 / 换端点时才改。
-// 老配置没写 provider = 智谱，所以这一项的"原值"缺省按智谱比
+// 模型组（第 4 张卡）：只有直连。供应商、地址、密钥与「聊天 · 学习 · 日记」共用的一组模型
+// （供应商档案由 /api/config 下发，直连模型清单与拉取接口都走直连）
 const PROVIDER_DEF = {
   path: 'glmDirect.provider', label: '直连供应商', type: 'provider-direct', group: 3, dflt: 'zhipu',
   hint: '预置智谱、DeepSeek、Kimi（按量）、Kimi Code（订阅套餐）；别家 OpenAI 兼容的接口选「自定义」',
@@ -793,30 +774,6 @@ const KEY_DEF = {
   path: 'glmDirect.apiKey', label: '直连密钥', type: 'secret', veil: true, group: 3,
   hint: '所选直连供应商的 APIKey，群聊唤醒、学习、写日记和联网搜索共用。只存在本机 config.json，页面不回显；预览时会用它实测一次，通过才能应用',
 };
-const CHAT_TRIO_ZCODE = [
-  { path: 'patrol.model.providerId', label: '聊天·供应商', type: 'provider', trio: 'chat', trioLabel: '聊天模型', group: 3, hint: '经 ZCode 链路在用的模型，改它请保持「唤醒链路」选着经 ZCode' },
-  { path: 'patrol.model.modelId', label: '聊天·模型', type: 'model', provPath: 'patrol.model.providerId', trio: 'chat', group: 3 },
-  { path: 'patrol.model.reasoningLevel', label: '聊天·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'chat', group: 3 },
-];
-// 学习的 ZCode 模型组：只在经 ZCode 时生效（2026-12-13 学习直连化——直连启用后「立即学习」用上面直连那一组，
-// 这一组改了没有作用，直连画面里不显示，省得改了半天不生效）
-const LEARN_TRIO = [
-  { path: 'tasks.learnModel.providerId', label: '学习·供应商', type: 'provider', trio: 'learn', trioLabel: '学习任务模型', group: 3, hint: '「立即学习」按钮用，只在经 ZCode 时生效——直连后学习改用直连那一组；不配走默认 GLM-5.3-Flash/low' },
-  { path: 'tasks.learnModel.modelId', label: '学习·模型', type: 'model', provPath: 'tasks.learnModel.providerId', trio: 'learn', group: 3 },
-  { path: 'tasks.learnModel.reasoningLevel', label: '学习·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'learn', group: 3 },
-];
-// 日记的 ZCode 模型组：只在经 ZCode 时生效。直连启用后「写今日日记」用上面直连那一组（server.mjs 的日记直连
-// 分支），这一组改了没有作用——所以直连模式下不显示，省得改了半天不生效
-const DIARY_TRIO = [
-  { path: 'tasks.diaryModel.providerId', label: '日记·供应商', type: 'provider', trio: 'diary', trioLabel: '日记任务模型', group: 3, hint: '「写今日日记」按钮用，只在经 ZCode 时生效——直连后日记改用直连那一组；不配走默认 GLM-5.3-Flash/low' },
-  { path: 'tasks.diaryModel.modelId', label: '日记·模型', type: 'model', provPath: 'tasks.diaryModel.providerId', trio: 'diary', group: 3 },
-  { path: 'tasks.diaryModel.reasoningLevel', label: '日记·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'diary', group: 3 },
-];
-const SELFCHECK_TRIO = [
-  { path: 'tasks.selfCheckModel.providerId', label: '自检·供应商', type: 'provider', trio: 'selfcheck', trioLabel: '自检模型', group: 3, hint: '每小时工具面自检用；不配跟随聊天模型，改完下个自检周期生效（无需重启）' },
-  { path: 'tasks.selfCheckModel.modelId', label: '自检·模型', type: 'model', provPath: 'tasks.selfCheckModel.providerId', trio: 'selfcheck', group: 3 },
-  { path: 'tasks.selfCheckModel.reasoningLevel', label: '自检·档位', type: 'enum', values: ['low', 'medium', 'high'], trio: 'selfcheck', group: 3 },
-];
 // 直连的聊天组：[供应商名（静态）| 模型 | 档位]，随当前供应商的档案生成。智谱 / DeepSeek 按档案认 low / high / max；
 // 自定义端点各家写法不同、传错有的直接拒绝，所以不传档位——档位格是静态的，模型名手填。
 // 这一组建连学习、日记一起供（2026-12-13 两任务直连化）。学习 / 日记的请求体已按供应商档案拼（与唤醒同一份档案：
@@ -841,12 +798,7 @@ function chatTrioDirect(P = currentProvider()) {
       : { path: 'glmDirect.reasoningEffort', label: '直连·档位', type: 'static', text: '跟随服务端默认', title: '自定义端点各家写法不同，不传档位', trio: 'chat', group: 3 },
   ];
 }
-const chatTrio = (direct) => (direct ? chatTrioDirect() : CHAT_TRIO_ZCODE);
-// 当前唤醒链路模式下生效的字段表：直连多出供应商 / 地址两行，聊天组随模式换；学习 / 日记 / 自检的 ZCode 组只在经 ZCode 时有。
-// 联网搜索组两种模式下都在：它在经 ZCode 时用不了，但配置可以留着（切回直连并重启后生效）。出口质量闸组与链路无关
-const fieldDefs = (direct) => (direct
-  ? [...BASE_DEFS, TRANSPORT_DEF, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...searchDefs(), ...guardDefs()]
-  : [...BASE_DEFS, TRANSPORT_DEF, KEY_DEF, ...CHAT_TRIO_ZCODE, ...LEARN_TRIO, ...DIARY_TRIO, ...SELFCHECK_TRIO, ...searchDefs(), ...guardDefs()]);
+const fieldDefs = () => [...BASE_DEFS, PROVIDER_DEF, BASEURL_DEF, KEY_DEF, ...chatTrioDirect(), ...searchDefs(), ...guardDefs()];
 
 // ── 联网搜索组（第 6 张卡，2026-12-19 主人专属）：开关 / 搜索走哪家 / 搜索密钥 / 搜索引擎 / 额度 ──
 // 授权由适配器按发送者号判定（整批都是主人发的那一轮才带工具），页面上只管开关、走哪家、密钥与额度。
@@ -975,10 +927,11 @@ function renderGuardCard() {
   </div>`;
 }
 
-const cfgState = { baseVersion: null, original: null, pending: null, models: [], providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null, searchProviders: {}, viewSearchProvider: null, searchKeyClear: false, searchEngineDraft: undefined, guard: null }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态；searchProviders = 搜索供应商档案（/api/config 下发）；viewSearchProvider = 页面当前选的搜索服务商（null = 配置里的那个）；searchKeyClear = 换了密钥归属不同的一家后，密钥框被清空、要把"清空"一起提交；searchEngineDraft = 换过家之后引擎行显示的值（undefined = 按配置原值）；guard = 适配器此刻认的出口质量闸开关（{ online, stats }，stats = /stats 的 replyGuard，适配器没带这次代码时为 null）
+const cfgState = { baseVersion: null, original: null, pending: null, providers: {}, fetched: null, viewProvider: null, baseUrl: null, switchedTo: null, defs: [], patrol: null, searchProviders: {}, viewSearchProvider: null, searchKeyClear: false, searchEngineDraft: undefined, guard: null }; // pending = PATCH 预览返回；models = /api/models；providers = 直连供应商档案（/api/config 下发，与适配器共用同一份）；fetched = 「拉取模型列表」问到的 {provider, models}；viewProvider = 页面当前按哪个供应商渲染（null = 配置里的那个）；baseUrl = 页面上的接口地址（null = 配置里的）；switchedTo = 本次在页面上切过去的供应商（提示用）；defs = 当前模式下的字段表；patrol = 适配器上报的巡逻状态；searchProviders = 搜索供应商档案（/api/config 下发）；viewSearchProvider = 页面当前选的搜索服务商（null = 配置里的那个）；searchKeyClear = 换了密钥归属不同的一家后，密钥框被清空、要把"清空"一起提交；searchEngineDraft = 换过家之后引擎行显示的值（undefined = 按配置原值）；guard = 适配器此刻认的出口质量闸开关（{ online, stats }，stats = /stats 的 replyGuard，适配器没带这次代码时为 null）
 // 各链路模式下聊天模型组、自检模型组、日记 ZCode 组的未应用修改（值 = 当时表单里的字符串）：切到另一条链路看一眼再切回来，不改丢。
 // 直连的聊天组按供应商各存一份（'direct:zhipu' / 'direct:deepseek' / 'direct:custom'）——各家的模型名不通用，不能跨家保留
-const modelDraft = { zcode: null, selfcheck: null, diary: null, learn: null };
+// 直连切换供应商时按 direct:<provider> 各存一份未应用草稿（无 ZCode 模型草稿槽）
+const modelDraft = {};
 const getPath = (obj, path) => path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
 // 档案没下发时的兜底：按自定义的形态处理（模型手填、不传档位），不至于整页报错
 const PROVIDER_FALLBACK = { id: 'custom', label: '自定义（OpenAI 兼容）', baseUrl: '', efforts: [], effortDefault: '', models: [] };
@@ -999,30 +952,6 @@ function readDraft(defs) {
   return draft;
 }
 
-// provider/model 联动下拉的 options（列表拉不到时回退手填）
-function providerOptions(cur) {
-  const list = cfgState.models;
-  if (!list.length) return null;
-  // 订阅型（account:）条目：ZCode 无头会话运行时不装载账号型 provider（实测 modelUnavailable），置灰留位——
-  // 未来 ZCode 无头支持后 option 恢复可选即自动可用
-  const label = (p) => p.plan ? `${esc(p.name)} · 订阅🎫（无头会话暂不可用）` : `${esc(p.name)}（${esc(p.providerId)}）`;
-  const opts = list.map((p) => `<option value="${esc(p.providerId)}" ${p.providerId === cur ? 'selected' : ''} ${p.plan ? 'disabled' : ''}>${label(p)}</option>`).join('');
-  return cur && !list.some((p) => p.providerId === cur)
-    ? `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在列表）</option>` + opts
-    : `<option value="">（选择供应商）</option>` + opts;
-}
-function modelOptions(cur, provIdOverride, provPath) {
-  // 联动源优先级：显式传入 > DOM 里同 provPath 的供应商下拉（用户刚换、config 未落的场景）
-  const pp = provPath ?? 'patrol.model.providerId';
-  const provId = provIdOverride ?? document.querySelector(`[data-path="${CSS.escape(pp)}"]`)?.value ?? '';
-  const p = cfgState.models.find((x) => x.providerId === provId);
-  const models = p ? p.models : [];
-  if (!cfgState.models.length) return null;
-  const opts = models.map((m) => `<option value="${esc(m)}" ${m === cur ? 'selected' : ''}>${esc(m)}</option>`).join('');
-  return cur && !models.includes(cur)
-    ? `<option value="${esc(cur)}" selected>${esc(cur)}（当前值，不在该供应商列表）</option>` + opts
-    : opts;
-}
 // 直连链路的模型下拉：当前供应商的档案清单在前（带价格档与说明）；「拉取模型列表」问到的、清单里没有的名字
 // 追加在后（按忽略大小写去重——智谱的接口给的是小写，清单写的是 GLM-5.3-Flash，同一个模型不该出现两次）。
 // 自定义端点没有清单 → 返回 null，由 fieldInput 给手填输入框。当前值不在清单里时保留为"当前值"选项——
@@ -1081,43 +1010,15 @@ function refreshKeyStat() {
 }
 // 在密钥框里打字后，「直连」可能从不可选变成可选（或反过来）：只在可选状态真变了时重画唤醒链路那一行。
 // 密钥行自己不动——重画会把正在输入的内容冲掉
-function refreshTransportRow() {
-  const radio = document.querySelector('input[name="glmDirect.enabled"][value="direct"]');
-  if (!radio || radio.disabled === !directKeyOk()) return;
-  $('#cfg-transport-slot').innerHTML = renderRow([TRANSPORT_DEF]);
-  collectPatch();
-}
-
 function fieldInput(def, val, providerId) {
   const v = val == null ? '' : val;
   const name = `data-path="${esc(def.path)}"`;
   if (def.type === 'bool') {
     return `<div class="bool-row"><input type="checkbox" ${name} ${v === true ? 'checked' : ''}><span>${v === true ? '开' : '关'}</span></div>`;
   }
-  if (def.type === 'transport') {
-    const on = v === true;
-    // 两条链路各自的"能启动"前提，与服务端落盘前的校验同一口径。密钥：已保存的（接口回的是掩码）或本页刚填的
-    const keyOk = directKeyOk();
-    const cliOk = Boolean(cfgState.original?.patrol?.cliPath);
-    const opt = (value, text, ok, why) => {
-      const sel = (value === 'direct') === on;
-      return `<label class="${sel ? 'on' : ''}${ok ? '' : ' off'}"${ok ? '' : ` title="${esc(why)}"`}><input type="radio" name="${esc(def.path)}" data-path="${esc(def.path)}" value="${value}" ${sel ? 'checked' : ''} ${ok ? '' : 'disabled'}>${text}</label>`;
-    };
-    // 直连的是哪家由下面的「直连供应商」一行决定，这里只写"直连"——适配器实际上在跑的那家显示在右侧
-    const whyNoKey = providerSwitched() ? '换了直连供应商：先在下面「直连密钥」里填这家的密钥，这里才可以选' : '还没填直连密钥——在下面「直连密钥」里填好，这里才可以选';
-    return `<div class="tpick"><div class="seg">${opt('direct', '直连', keyOk, whyNoKey)}${opt('zcode', '经 ZCode', cliOk, 'config.json 的 patrol.cliPath 没填——经 ZCode 链路需要它')}</div><span class="t-now">适配器当前：${transportText(cfgState.patrol)}</span></div>`;
-  }
   if (def.type === 'enum') {
     // labels：选项的显示文案（值仍是原值）——搜索引擎这种值是英文标识的，给人看的是中文说明
     return `<select ${name}>${def.values.map((x) => `<option value="${esc(x)}" ${x === v ? 'selected' : ''}>${esc(def.labels?.[x] ?? x)}</option>`).join('')}</select>`;
-  }
-  if (def.type === 'provider') {
-    const opts = providerOptions(v);
-    return opts == null ? `<input type="text" ${name} value="${esc(v ?? '')}">` : `<select ${name}>${opts}</select>`;
-  }
-  if (def.type === 'model') {
-    const opts = modelOptions(v, providerId, def.provPath);
-    return opts == null ? `<input type="text" ${name} value="${esc(v ?? '')}">` : `<select ${name}>${opts}</select>`;
   }
   if (def.type === 'provider-direct') {
     // 供应商下拉 + 「拉取模型列表」。写了清单里没有的 provider（手改配置）保留为"当前值"选项，看得见、也换得掉
@@ -1219,43 +1120,17 @@ function renderSearchCard() {
     </div>
   </div>`;
 }
-// 模型卡片：唤醒链路切换在最上面，底下按链路分两个小节——「直连」（供应商 / 地址 / 密钥 / 聊天 · 学习 · 日记）和
-// 「经 ZCode」（聊天 / 学习 / 日记 / 自检），哪一组走哪条链路一眼分得清。随链路变的几个槽位见 switchTransport
-// （只换槽位，密钥行不动）。供应商 / 地址两行只在直连时有，放在单独的槽位里——换供应商时整段重画
-// （switchProvider：地址跟着换、提示跟着换）。直连画面下「经 ZCode」小节整个不出现（直连时 ZCode 侧没有还生效的组）
-const MODEL_NOTE = '下拉里带「订阅🎫」的条目（Start Plan 等）已列出但置灰：ZCode 的无头任务/巡逻会话暂不装载账号型订阅模型（2026-11-21 实测 modelUnavailable，刷新 registry 与 --surface desktop 均无效）——官方开放后置灰自动解除。当前请从按量条目选择。直连的模型下拉不受此限——它不经 ZCode。';
-// 一个小节标题：链路名 + 一条线 + 线尾一句"这条链路管哪些事"
-const subhead = (text, use, on) => `<div class="subhead${on ? ' on' : ''}">${esc(text)}<span class="use">${esc(use)}</span></div>`;
-// 卡片顶部的 ZCode 订阅条目长说明：只在经 ZCode 的画面——四组都是 ZCode 的模型下拉，才用得上这一段
-const topNote = (direct) => (direct ? '' : `<div style="padding:8px 14px 0;font-size:10.5px;color:var(--mute);line-height:1.6">${MODEL_NOTE}</div>`);
-const hasZcode = () => Boolean(cfgState.original?.patrol?.cliPath);
-function subheads(direct) {
-  return {
-    direct: subhead('直连', direct ? '群聊唤醒 · 学习 · 写日记' : '未启用——备好密钥，切过去就能用', direct),
-    zcode: direct ? '' : subhead('经 ZCode', '群聊唤醒 · 学习 · 写日记 · 自检', true),
-  };
-}
-// 唤醒链路那一行：说明跟着页面上选的链路走，选中态也按页面上的来（切过还没应用时不弹回配置里的值）
-const transportRow = () => renderRow([{ ...TRANSPORT_DEF, hint: transportHint(radioDirect()) }], { [TRANSPORT_DEF.path]: radioDirect() });
-// 页面上选的是不是直连（单选还没画出来时按 false 算）
-const radioDirect = () => document.querySelector(`input[name="${CSS.escape(TRANSPORT_DEF.path)}"]:checked`)?.value === 'direct';
-function renderModelCard(direct) {
-  const sh = subheads(direct);
+// 模型卡片：只有直连——供应商 / 地址 / 密钥 / 「聊天 · 学习 · 日记」一组模型
+const subhead = (text, use) => `<div class="subhead on">${esc(text)}<span class="use">${esc(use)}</span></div>`;
+function renderModelCard() {
   return `<div class="cfg-card" id="cfg-card-models">
     <div class="card-head"><h2>${GROUPS[3]}</h2></div>
-    ${transportNote(cfgState.patrol, direct ? cfgState.original.glmDirect : null)}
-    <div id="cfg-topnote-slot">${topNote(direct)}</div>
+    ${transportNote(cfgState.patrol, cfgState.original.glmDirect)}
     <div class="cfg-body">
-      <div id="cfg-transport-slot">${renderRow([{ ...TRANSPORT_DEF, hint: transportHint(direct) }], { [TRANSPORT_DEF.path]: direct })}</div>
-      <div id="cfg-sub-direct">${sh.direct}</div>
-      <div id="cfg-provider-slot">${direct ? providerRows() : ''}</div>
+      ${subhead('直连', '群聊唤醒 · 学习 · 写日记')}
+      <div id="cfg-provider-slot">${providerRows()}</div>
       ${renderRow([KEY_DEF])}
-      <div id="cfg-direct-chat-slot">${direct ? renderRow(chatTrioDirect(), modelDraft[draftKey(true)]) : ''}</div>
-      <div id="cfg-sub-zcode">${sh.zcode}</div>
-      <div id="cfg-chat-slot">${direct ? '' : renderRow(CHAT_TRIO_ZCODE, modelDraft.zcode)}</div>
-      <div id="cfg-learn-slot">${direct ? '' : renderRow(LEARN_TRIO, modelDraft.learn)}</div>
-      <div id="cfg-diary-slot">${direct ? '' : renderRow(DIARY_TRIO, modelDraft.diary)}</div>
-      <div id="cfg-selfcheck-slot">${direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck)}</div>
+      <div id="cfg-direct-chat-slot">${renderRow(chatTrioDirect(), modelDraft[draftKey(true)])}</div>
     </div>
   </div>`;
 }
@@ -1362,12 +1237,10 @@ window.addEventListener('resize', () => {
 });
 
 async function loadConfig(reload) {
-  const [r, m, h] = await Promise.all([
+  const [r, h] = await Promise.all([
     api('/api/config'),
-    api('/api/models').catch(() => ({ data: { providers: [] } })), // 拉不到列表 → 手填回退
-    api('/api/health').catch(() => null), // 只为读适配器实际在用的传输层（直连是否真生效）；拉不到不影响表单
+    api('/api/health').catch(() => null), // 只为读适配器实际在跑的供应商与探针状态；拉不到不影响表单
   ]);
-  cfgState.models = m.data.providers ?? [];
   const d = r.data;
   const pv = d.directProviders;
   cfgState.providers = pv && typeof pv === 'object' && !Array.isArray(pv) ? pv : {};
@@ -1388,15 +1261,9 @@ async function loadConfig(reload) {
   cfgState.baseVersion = d.baseVersion;
   cfgState.original = d.config;
   cfgState.pending = null;
-  // 配置页每次加载都刷新任务按钮的前提缓存（cliPath 与直连开关都不在白名单里，页面改不了它们，
-  // 只会因手改 config + 重启/重载而变化——这里跟着刷新即可）
-  taskCapCache = {
-    zcode: Boolean(d.config.patrol?.cliPath),
-    direct: d.config.glmDirect?.enabled === true && Boolean(d.config.glmDirect?.apiKey),
-  };
-  cfgState.defs = fieldDefs(direct);
-  modelDraft.zcode = modelDraft.selfcheck = modelDraft.diary = modelDraft.learn = null;
-  for (const k of Object.keys(modelDraft)) if (k.startsWith('direct:')) delete modelDraft[k];
+  taskCapCache = { direct: d.config.glmDirect?.enabled === true && Boolean(d.config.glmDirect?.apiKey) };
+  cfgState.defs = fieldDefs();
+  for (const k of Object.keys(modelDraft)) delete modelDraft[k];
   $('#cfg-forms').innerHTML = GROUPS.map((_, gi) => (gi === 3 ? renderModelCard(direct) : renderCard(gi))).join('');
   layoutCfgColumns(); // 七张卡刚画完：量高度、分两列（见上面的 layoutCfgColumns）
   $('#cfg-sub').textContent = `两段式：改表单 → 预览 diff → 30 秒内确认应用（自动备份 10 份）· 基线 ${d.baseVersion.slice(-8)}`;
@@ -1445,34 +1312,6 @@ function refreshSearchKeyStat() {
       : cfgState.original?.search?.apiKey ? '已保存：保持 **** 即不改' : '未填';
 }
 
-// 切换唤醒链路（页面上，还没应用）：按链路走的行各自换到另一套——直连这边（供应商 / 地址、聊天 · 学习 · 日记）
-// 和经 ZCode 那边（聊天、学习、日记、自检）互斥出现，「经 ZCode」小节标题在直连画面下不出现，唤醒链路行的说明
-// 跟着换。只换槽位——密钥行 DOM 不动，已改的值自然留住；被换掉那几组的修改存进草稿，切回来还在
-function switchTransport(direct) {
-  modelDraft[draftKey(!direct)] = readDraft(chatTrio(!direct));
-  if (direct) {
-    modelDraft.selfcheck = readDraft(SELFCHECK_TRIO);
-    modelDraft.diary = readDraft(DIARY_TRIO);
-    modelDraft.learn = readDraft(LEARN_TRIO); // 切到直连后学习组换成隐藏，修改先收着
-  }
-  cfgState.defs = fieldDefs(direct);
-  $('#cfg-topnote-slot').innerHTML = topNote(direct);
-  $('#cfg-transport-slot').innerHTML = transportRow();
-  const sh = subheads(direct);
-  $('#cfg-sub-direct').innerHTML = sh.direct;
-  $('#cfg-sub-zcode').innerHTML = sh.zcode;
-  $('#cfg-provider-slot').innerHTML = direct ? providerRows() : '';
-  if (direct) refreshKeyStat();
-  $('#cfg-direct-chat-slot').innerHTML = direct ? renderRow(chatTrioDirect(), modelDraft[draftKey(true)]) : '';
-  $('#cfg-chat-slot').innerHTML = direct ? '' : renderRow(CHAT_TRIO_ZCODE, modelDraft.zcode);
-  $('#cfg-learn-slot').innerHTML = direct ? '' : renderRow(LEARN_TRIO, modelDraft.learn);
-  $('#cfg-diary-slot').innerHTML = direct ? '' : renderRow(DIARY_TRIO, modelDraft.diary);
-  $('#cfg-selfcheck-slot').innerHTML = direct ? '' : renderRow(SELFCHECK_TRIO, modelDraft.selfcheck);
-  refreshSearchRows(); // 搜索卡跟着链路走：经 ZCode 时搜索用不了，但档案与引擎行仍按所选的那家画
-  collectPatch();
-  layoutCfgColumns(); // 换了一整套行，卡高变了：重新分列
-}
-
 // 换直连供应商（页面上，还没落盘）：地址换成新档案的默认；聊天组按新档案重画——模型取这家上次在本页的草稿，
 // 没有就取它清单的第一个，档位取档案的默认。上一家的模型草稿存起来，切回来还在：各家的模型名不通用，不能跨家保留
 function switchProvider(id) {
@@ -1481,7 +1320,7 @@ function switchProvider(id) {
   cfgState.viewProvider = id;
   cfgState.switchedTo = id;
   cfgState.baseUrl = cfgState.providers[id].baseUrl ?? ''; // 地址跟着换成新档案的默认（想走中转的在这之后自己改）
-  cfgState.defs = fieldDefs(true);
+  cfgState.defs = fieldDefs();
   const P = cfgState.providers[id];
   modelDraft[`direct:${id}`] = modelDraft[`direct:${id}`] ?? {
     'glmDirect.model': P.models?.[0]?.id ?? '',
@@ -1492,7 +1331,6 @@ function switchProvider(id) {
   refreshSearchRows(); // 搜索卡跟着对话供应商走：跟随时档案与引擎随它变；另选一家时"是不是同一家"（密钥能不能留空）也随它变
   refreshKeyStat();
   // 换了供应商而密钥框里没有新填的：已保存的是上一家的密钥，「直连」重新变灰，直到填了这家的密钥
-  refreshTransportRow();
   collectPatch();
   layoutCfgColumns(); // 模型卡的行重画了，卡高变了：重新分列
 }
@@ -1694,7 +1532,7 @@ $('#cfg-forms').addEventListener('input', (e) => {
     refreshSearchKeyStat();
   }
   collectPatch();
-  if (e.target?.dataset?.path === KEY_DEF.path) { refreshTransportRow(); refreshKeyStat(); }
+  if (e.target?.dataset?.path === KEY_DEF.path) refreshKeyStat();
   // 接口地址记一份在页面上：之后重画供应商那一段（切供应商、切链路再切回）时不弹回配置里的值
   if (e.target?.dataset?.path === BASEURL_DEF.path) cfgState.baseUrl = e.target.value;
 });
@@ -1703,19 +1541,9 @@ $('#cfg-forms').addEventListener('click', (e) => {
 });
 $('#cfg-forms').addEventListener('change', (e) => {
   const changed = e.target.dataset?.path;
-  if (changed === TRANSPORT_DEF.path) { switchTransport(e.target.value === 'direct'); return; } // 切换唤醒链路：聊天组、自检组换成另一套字段
   if (changed === PROVIDER_DEF.path) { switchProvider(e.target.value); return; } // 换直连供应商：地址换成它的默认，聊天组按它的档案重画
   if (changed === SEARCH_PROVIDER_PATH) { switchSearchProvider(e.target.value); return; } // 换搜索服务商：引擎换成这家的默认，密钥行按"是不是同一种密钥"处理
   if (changed === 'glmDirect.model') { refreshEffortOptions(); collectPatch(); return; } // 换了直连的模型：档位下拉跟着换
-  // 任意供应商下拉变化 → 联动刷新以它为 provPath 的模型下拉（G9 起三组模型各自独立联动）
-  for (const f of cfgState.defs) {
-    if (f.type !== 'model' || f.provPath !== changed) continue;
-    const sel = document.querySelector(`[data-path="${CSS.escape(f.path)}"]`);
-    if (sel && sel.tagName === 'SELECT') {
-      const cur = cfgState.original ? getPath(cfgState.original, f.path) : '';
-      sel.innerHTML = modelOptions(cur, undefined, f.provPath) ?? '';
-    }
-  }
   collectPatch();
 });
 
@@ -1748,8 +1576,8 @@ async function openModeModal() {
   if (consoleUp && target === 'online') {
     checks.push([cfg?.allow?.groups?.length > 0, `群白名单非空（${cfg?.allow?.groups?.length ?? 0} 群）`]);
     checks.push([Boolean(cfg?.allow?.private?.length), `私聊白名单非空（${cfg?.allow?.private?.length ?? 0} 人）`]);
-    checks.push([Boolean(cfg?.patrol?.model?.modelId), `模型已配置（${cfg?.patrol?.model?.modelId ?? '未配'}）`]);
-    checks.push([cfg?.patrol?.cliPath !== undefined, 'ZCode CLI 路径已配置（上线脚本自动拉起 NapCat/watchdog/适配器）']);
+    checks.push([cfg?.glmDirect?.enabled === true && Boolean(cfg?.glmDirect?.apiKey), '直连已启用且密钥已填']);
+    checks.push([Boolean(cfg?.glmDirect?.model), `模型已配置（${cfg?.glmDirect?.model ?? '未配'}）`]);
     // 联网搜索开着时提一句：它靠 ownerQQ 认人，没填主人号开了也不生效；搜索与对话不是同一家时还得有搜索密钥
     if (cfg?.search?.enabled === true) {
       const sp = String(cfg.search?.provider ?? '') || SEARCH_FOLLOW;
@@ -2193,7 +2021,7 @@ $('#emoji-grid').addEventListener('click', async (e) => {
 
 // ── 运维页（G8/A12）：进程 / 额度 / 会话清理 / 操作流水 ──
 const OPS_ACTION_NAMES = {
-  online: '上线', offline: '下线', restart: '重启适配器', prune: '清会话',
+  online: '上线', offline: '下线', restart: '重启适配器',
   'review.memory': '审记忆', 'review.vocab': '审行话', emoji_upload: '传表情', emoji_delete: '删表情',
 };
 
@@ -2207,7 +2035,7 @@ async function loadOps() {
       ['状态', `<span class="send-ok">在线</span>`], ['PID', h.pid], ['运行时长', up >= 60 ? `${Math.floor(up / 60)} 小时 ${up % 60} 分` : `${up} 分钟`],
       ['模式', h.mode], ['WS 连 NapCat', h.patrol?.napcatConnected ? '✓ 已连接' : '✗ 未连接'],
       ['模型链路', transportText(h.patrol)],
-      ['工具面自检', h.patrol?.transport === 'direct' ? '直连（无工具面）' : `${h.patrol?.toolsOk === false ? '✗ 熔断中' : '✓ 正常'} · ${h.patrol?.selfCheckModel ? `${h.patrol.selfCheckModel.modelId}/${h.patrol.selfCheckModel.reasoningLevel ?? '默认档'}` : '跟随聊天'}`],
+      ['运行方式', '直连（不经 ZCode，无工具面）'],
     ].map(([k, v]) => `<div class="side-card-row" style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px;border-bottom:1px solid var(--line)"><span class="k" style="color:var(--dim)">${k}</span><span style="font-family:var(--mono);font-size:11px;color:#b9c9d1">${v}</span></div>`).join('');
     const w = h.quotas?.wakes, s = h.quotas?.says;
     // 每行带一条用量进度条（2026-12-23 第二轮）：左卡「进程」七行、这张卡只有三行文字，并排等高时下半张是空的。
@@ -2240,8 +2068,6 @@ async function loadOps() {
         <td class="dim" title="${esc(JSON.stringify(o.detail ?? {}))}">${esc(Object.values(o.detail ?? {}).join(' ').slice(0, 30))}</td>
       </tr>`).join('')
     : '<tr><td colspan="6" class="dim" style="text-align:center;height:50px">暂无操作记录</td></tr>';
-  $('#prune-go').disabled = true;
-  $('#prune-out').textContent = '';
 }
 
 // ── 数据备份（2026-11-28）：立即备份按钮 + 状态行 ──
@@ -2281,23 +2107,6 @@ $('#bk-run').addEventListener('click', async () => {
 });
 
 $('#ops-refresh').addEventListener('click', () => { loadOps().then(() => toast('已刷新')).catch((e) => toast(e.message)); });
-$('#prune-preview').addEventListener('click', async () => {
-  try {
-    const r = await api('/api/actions/prune', { timeoutMs: 60_000 });
-    const d = r.data;
-    $('#prune-out').textContent = d.ok ? `将软删 ${d.tasks ?? '?'} 条旧会话条目` : ('预览失败：' + d.error);
-    $('#prune-go').disabled = !(d.ok && d.tasks > 0);
-  } catch (e) { toast('预览失败：' + e.message); }
-});
-$('#prune-go').addEventListener('click', async () => {
-  if (!confirm('执行清理：软删旧会话条目（删前逐条归档到 sessions.jsonl，删除不可逆但留档可查）。\n确定？')) return;
-  try {
-    const r = await api('/api/actions/prune', { method: 'POST', body: { confirm: 'PRUNE' }, timeoutMs: 90_000 });
-    const d = r.data;
-    $('#prune-out').textContent = d.ok ? `完成（输出 ${d.output?.length ?? 0} 行）` : ('失败：' + d.error);
-    $('#prune-go').disabled = true;
-  } catch (e) { toast('执行失败：' + e.message); }
-});
 $('#ops-open-logs').addEventListener('click', () => {
   api('/api/actions/open-logs', { method: 'POST', body: {} }).catch((e) => toast(e.message));
 });
@@ -2438,18 +2247,14 @@ function amStatusBadge(run) {
   return `<span class="bdg error">上次出错</span>`;
 }
 
-// 任务按钮的前提（2026-12-13 两任务直连化后同一口径）：学习 / 日记都是直连或 ZCode 任一可用即可
-// （直连 = glmDirect 已启用且密钥已配；ZCode = patrol.cliPath）。结果按页面缓存，配置页每次加载刷新
+// 任务按钮的前提：只有直连可用才启用（glmDirect 已启用且密钥已配）
 let taskCapCache = null;
 async function taskCapability() {
   if (taskCapCache) return taskCapCache;
   try {
     const c = (await api('/api/config')).data?.config ?? {};
-    taskCapCache = {
-      zcode: Boolean(c.patrol?.cliPath),
-      direct: c.glmDirect?.enabled === true && Boolean(c.glmDirect?.apiKey),
-    };
-  } catch { taskCapCache = { zcode: false, direct: false }; }
+    taskCapCache = { direct: c.glmDirect?.enabled === true && Boolean(c.glmDirect?.apiKey) };
+  } catch { taskCapCache = { direct: false }; }
   return taskCapCache;
 }
 
@@ -2484,61 +2289,38 @@ async function loadAutomations() {
   const learn = d.runs.learn, diary = d.runs.diary;
   $('#am-learn-badge').innerHTML = amStatusBadge(learn);
   $('#am-diary-badge').innerHTML = amStatusBadge(diary);
-  // 任务按钮的前提：两个任务都是直连或 ZCode 任一可用即可（学习 2026-12-13 也直连化了）。各缺各的，分别说明
+  // 任务按钮的前提：必须直连可用（旧链路已移除）
   const cap = await taskCapability();
-  const noLearn = !cap.zcode && !cap.direct;
-  const noDiary = !cap.zcode && !cap.direct;
+  const noLearn = !cap.direct;
+  const noDiary = !cap.direct;
   const noteStyle = 'font-size:11px;color:var(--err);margin-top:6px;line-height:1.6';
-  const bothNote = 'config 没配 patrol.cliPath，直连也未启用——在配置页「直连密钥」填好并启用即可用';
-  const learnNote = noLearn ? `<div style="${noteStyle}">学习任务需要 ZCode 或直连：${bothNote}。</div>` : '';
-  const diaryNote = noDiary ? `<div style="${noteStyle}">日记任务需要 ZCode 或直连：${bothNote}。</div>` : '';
-  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn', cap) + learnNote;
-  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary', cap) + diaryNote;
+  const bothNote = '学习/日记只走直连：在配置页「直连密钥」填好密钥并确认直连开启';
+  const learnNote = noLearn ? `<div style="${noteStyle}">学习任务需要直连：${bothNote}。</div>` : '';
+  const diaryNote = noDiary ? `<div style="${noteStyle}">日记任务需要直连：${bothNote}。</div>` : '';
+  $('#am-learn-status').innerHTML = runStatusText(learn, 'learn') + learnNote;
+  $('#am-diary-status').innerHTML = runStatusText(diary, 'diary') + diaryNote;
   $('#am-learn-go').disabled = learn?.status === 'running' || noLearn;
   $('#am-diary-go').disabled = diary?.status === 'running' || noDiary;
-  $('#am-learn-go').title = noLearn ? '需要配置 ZCode 或启用直连' : '';
-  $('#am-diary-go').title = noDiary ? '需要配置 ZCode 或启用直连' : '';
+  $('#am-learn-go').title = noLearn ? '需要启用直连并填好密钥' : '';
+  $('#am-diary-go').title = noDiary ? '需要启用直连并填好密钥' : '';
 
   // 卡片小字：当前生效模型（直连可用时学习/日记走 glmDirect 组，providerId 带 direct: 前缀；配置页「脑子（模型）」可改）
-  const fmtModel = (m) => m ? `${m.modelId} · ${m.options?.reasoningLevel ?? '默认档'}${String(m.providerId ?? '').startsWith('direct:') ? '（直连）' : ''}` : '（未配置，走全局默认）';
+  const fmtModel = (m) => m ? `${m.modelId} · ${m.options?.reasoningLevel ?? '默认档'}${String(m.providerId ?? '').startsWith('direct:') ? '（直连）' : ''}` : '（未配置直连模型）';
   const lm = $('#am-learn-model'); if (lm) lm.textContent = `生效模型：${fmtModel(d.models?.learn)} · 配置页「脑子（模型）」可改 · 产出进候选区待审阅转正`;
   const dm = $('#am-diary-model'); if (dm) dm.textContent = `生效模型：${fmtModel(d.models?.diary)} · 配置页「脑子（模型）」可改 · 产物落在下方日记列表`;
 }
 
-// 任务书外写入报告（2026-11-28，后端 task-guard.mjs）：任务动了任务书没让它动的文件时，状态行下面亮一行
-// 另一个任务在本次运行期间也跑过时（s.concurrent），新增的文件分不清是谁写的，后端不隔离、只报告
-function strayHtml(s) {
-  if (!s || s.checkError) return s?.checkError ? `<div class="send-meta" style="color:#e07b7b">⚠ 越界检查失败：${esc(s.checkError)}</div>` : '';
-  // 文件名由模型决定，一律过 esc——不能让任务写出的文件名把标签带进管理面板
-  const failed = s.quarantineFailed ?? [];
-  const parts = [
-    ...failed.map((x) => `${esc(x.rel)}（隔离失败：${esc(x.error)}）`),
-    ...(s.modified ?? []).map((x) => `${esc(x)}（被改动，请检查）`),
-    ...(s.removed ?? []).map((x) => `${esc(x)}（被删除）`),
-    ...(s.added ?? []).filter((x) => !failed.some((f) => f.rel === x)).map((x) => (s.quarantineDir ? `${esc(x)}（已隔离）` : `${esc(x)}（未隔离）`)),
-  ];
-  if (!parts.length) return '';
-  if (s.concurrent) return `<div style="font-size:11px;color:#e07b7b;margin-top:4px">⚠ 任务运行期间任务书之外的文件有变化：${parts.join('、')}（另一个任务期间也在跑，可能是它写的——新增的没有隔离，原样留在鱼缸里）</div>`;
-  return `<div style="font-size:11px;color:#e07b7b;margin-top:4px">⚠ 任务动了任务书之外的文件：${parts.join('、')}</div>`;
-}
-
-// 任务会话 ID（2026-11-28 挂账销账）：任务跑完保留 ZCode sessionId——事后要翻原会话排查
-// "模型当时到底干了什么"时，复制这串去会话工具里定位（控制台不做打开会话功能，给到 id 即可）
-function sessIdHtml(run) {
-  return run?.sessionId ? `<div style="font-size:10.5px;color:var(--mute);margin-top:2px">会话 <span style="user-select:all">${esc(String(run.sessionId))}</span></div>` : '';
-}
-
-function runStatusText(run, kind, cap = null) {
+function runStatusText(run, kind) {
   if (!run || run.status === 'error' && !run.error && !run.finishedAt) return '<span style="color:var(--mute)">还没跑过——点下面按钮开始第一次</span>';
   if (run.status === 'running') {
-    const how = cap?.direct ? '直连执行：读积压、一次出结果，通常一两分钟内' : '经 ZCode 会话：读积压提取行话，可能要几分钟';
+    const how = '直连执行：读素材、一次出结果，通常几秒内到一两分钟';
     return `<div><span class="bdg warnb">运行中 ${Math.round(run.elapsedMs / 1000)}s</span></div>
-      <div style="font-size:11px;color:var(--mute);margin-top:4px">${kind === 'learn' ? how : '写今天的吐槽日记，一两分钟'}——完成后自动刷新</div>`;
+      <div style="font-size:11px;color:var(--mute);margin-top:4px">${kind === 'learn' ? how : '写今天的吐槽日记，几秒到一分钟'}——完成后自动刷新</div>`;
   }
   if (run.status === 'done') {
-    return `<div><span class="send-ok">✓ 上次完成</span> <span class="send-meta">耗时 ${fmtMs(run.elapsedMs)}${run.finishedAt ? ' · ' + new Date(run.finishedAt).toTimeString().slice(0, 5) : ''}</span></div>${run.note ? `<div class="detail-note">${esc(run.note)}</div>` : ''}${sessIdHtml(run)}${strayHtml(run.stray)}`;
+    return `<div><span class="send-ok">✓ 上次完成</span> <span class="send-meta">耗时 ${fmtMs(run.elapsedMs)}${run.finishedAt ? ' · ' + new Date(run.finishedAt).toTimeString().slice(0, 5) : ''}</span></div>${run.note ? `<div class="detail-note">${esc(run.note)}</div>` : ''}`;
   }
-  return `<div><span class="send-bad">✗ 上次出错</span></div><div class="send-meta">${esc(run.error ?? '')}</div><div style="font-size:10.5px;color:var(--mute)">可重试</div>${sessIdHtml(run)}${strayHtml(run.stray)}`;
+  return `<div><span class="send-bad">✗ 上次出错</span></div><div class="send-meta">${esc(run.error ?? '')}</div><div style="font-size:10.5px;color:var(--mute)">可重试</div>`;
 }
 
 // 触发 + 运行期间 5s 轮询
@@ -2636,7 +2418,7 @@ $('#diary-list').addEventListener('click', async (e) => {
 $('#diary-reader-close').addEventListener('click', () => $('#diary-reader').classList.add('hidden'));
 
 // ── 启动 ──
-window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, providerOptions, modelOptions, directModelOptions, switchTransport, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, subheads, topNote, transportHint, patchWillDirect, renderDiffModal, getTaskCap: () => ({ ...taskCapCache }), setTaskCap: (v) => { taskCapCache = v; }, loadAutomations }; // 调试钩子（get/setTaskCap：浏览器里切任务按钮的前提，验证置灰两态用）（排障用，无敏感）
+window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, directModelOptions, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, patchWillDirect, renderDiffModal, getTaskCap: () => ({ ...taskCapCache }), setTaskCap: (v) => { taskCapCache = v; }, loadAutomations }; // 调试钩子（get/setTaskCap：浏览器里切任务按钮的前提，验证置灰两态用）（排障用，无敏感）
 $('#btn-refresh').addEventListener('click', () => { renderHealth(); renderOverview(); toast('已手动刷新'); });
 setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 route();
