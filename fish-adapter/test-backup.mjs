@@ -145,6 +145,15 @@ try {
   ok(r11.status === 0 && j11?.ok === true, 'B11 --run 正常', r11.stdout.slice(0, 120));
   ok(existsSync(join(j11.snapshot, 'fish-adapter/state/peers/g1.json')), 'B11a fish-adapter/state/peers（便签真身）入库');
   ok(!existsSync(join(j11.snapshot, 'fish-adapter/state/config-before-x.bak')), 'B11b state 根的 config*.bak（密钥副本）不入库');
+
+  // B12 隐藏任务书不再备份（2026-12-26）：ZCode 版任务书已退役、模板已删——鱼缸里即使还留着旧文件也不收
+  w('fishpond/.learner-prompt.md', '# 旧任务书');
+  w('fishpond/.diary-prompt.md', '# 旧任务书');
+  const r12 = run(['--run', '--json']);
+  const j12 = jsonOf(r12.stdout);
+  ok(r12.status === 0 && j12?.ok === true && !existsSync(join(j12.snapshot, 'fishpond/.learner-prompt.md'))
+    && !existsSync(join(j12.snapshot, 'fishpond/.diary-prompt.md')) && existsSync(join(j12.snapshot, 'fishpond/persona.md')),
+    'B12 隐藏任务书不入快照（文件在也不收），persona.md 照收', r12.stdout.slice(0, 160));
 } finally {
   try { rmSync(ws, { recursive: true, force: true }); } catch { /* 临时目录 */ }
   try { rmSync(dest, { recursive: true, force: true }); } catch { /* 临时目录 */ }

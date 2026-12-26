@@ -1,6 +1,6 @@
 # ZCode 养鱼施工指南：把一个有人格的 AI 角色送进 QQ 群当群友
 
-> **2026-12-25 / 12-26 更新注记**：本指南成文时的「经 ZCode（app-server）回退链路」与「工具面自检 / `DENY_ALL` / `patrol.cliPath` 回退必填 / 会话清理」已于 **2026-12-25 拆除**；挂在 ZCode 会话上的 **PreToolUse 守卫（`guard/` 目录及其在 `fishpond/.zcode/config.json` 里的钩子注册）于 2026-12-26 移除**。现在只有**直连**一条链路：`glmDirect.enabled` 必须为 `true`（为 `false` 会拒绝启动），`patrol.enabled` 控制是否唤醒说话；直连请求不带工具，模型没有文件与命令通道，不再需要会话级守卫。下文涉及经 ZCode 回退、工具面黑名单自检、guard hook 守卫、旧会话清理的小节均作为**历史背景与踩坑记录**保留，不再代表当前可执行路径；模型直连原理见 [../fish-adapter/README.md](../fish-adapter/README.md) 与 [学习与日记直连计划.md](学习与日记直连计划.md)。
+> **2026-12-25 / 12-26 更新注记**：本指南成文时的「经 ZCode（app-server）回退链路」与「工具面自检 / `DENY_ALL` / `patrol.cliPath` 回退必填 / 会话清理」已于 **2026-12-25 拆除**；挂在 ZCode 会话上的 **PreToolUse 守卫（`guard/` 目录及其在 `fishpond/.zcode/config.json` 里的钩子注册）于 2026-12-26 移除**，两份 ZCode 版任务书的模板（`fishpond-template/*-prompt-template.md`）与安装器给它们改名的步骤同日删除（学习/日记的任务书现在内嵌在 `console/learn-direct.mjs` / `console/diary-direct.mjs`）。现在只有**直连**一条链路：`glmDirect.enabled` 必须为 `true`（为 `false` 会拒绝启动），`patrol.enabled` 控制是否唤醒说话；直连请求不带工具，模型没有文件与命令通道，不再需要会话级守卫。下文涉及经 ZCode 回退、工具面黑名单自检、guard hook 守卫、旧会话清理的小节均作为**历史背景与踩坑记录**保留，不再代表当前可执行路径；模型直连原理见 [../fish-adapter/README.md](../fish-adapter/README.md) 与 [学习与日记直连计划.md](学习与日记直连计划.md)。
 
 > 基于 2026-10-31 一次完整实战（P0 链路 → 边界 → 场合闸门 → 人格 → 运维配套）的全流程提炼。
 > 所有账号、token、群号均以 `<占位符>` 表示；本文档不含任何真实凭据。

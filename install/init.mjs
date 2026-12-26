@@ -18,16 +18,11 @@ try { ({ cfg } = await ensureConfig()); } catch (e) { fail(`config 生成/读取
 const POND = join(PKG, 'fishpond');
 if (!existsSync(POND)) {
   copyTree(join(PKG, 'fishpond-template'), POND);
-  const RENAME = {
-    'persona-template.md': 'persona.md',
-    'learner-prompt-template.md': '.learner-prompt.md',
-    'diary-prompt-template.md': '.diary-prompt.md',
-  };
-  for (const [from, to] of Object.entries(RENAME)) {
-    const f = join(POND, from);
-    if (existsSync(f)) renameSync(f, join(POND, to));
-  }
-  console.log('[初始化] 鱼的工作区已从模板创建：fishpond/ ✓（人格卡与两份说明模板已按约定名就位）');
+  // 只有人格卡模板需要改名。学习/日记的任务书内嵌在 console/learn-direct.mjs、console/diary-direct.mjs，
+  // 鱼缸里不再放任务书文件（ZCode 版任务书模板已于 2026-12-26 移除）
+  const personaTmpl = join(POND, 'persona-template.md');
+  if (existsSync(personaTmpl)) renameSync(personaTmpl, join(POND, 'persona.md'));
+  console.log('[初始化] 鱼的工作区已从模板创建：fishpond/ ✓（人格卡模板已按约定名就位）');
 } else {
   console.log('[初始化] fishpond/ 已存在，跳过（不覆盖你写过的内容）');
 }

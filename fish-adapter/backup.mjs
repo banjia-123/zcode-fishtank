@@ -43,7 +43,9 @@ const COLLECT = [
   { dir: join(FISHPOND, 'state'), rel: 'fishpond/state' },         // 占位（便签真身在适配器 state，见下条；此目录至今不存在，按存在收集）
   { dir: join(WORKSPACE, 'fish-adapter', 'state', 'peers'), rel: 'fish-adapter/state/peers' }, // 便签+退避状态真身（S2.6/S3.1，2026-11-28 审视补收）——只收 peers 子目录：state 根下有 config*.bak 密钥副本，绝不收
   { dir: join(FISHPOND, 'automation'), rel: 'fishpond/automation' },
-  { files: ['persona.md', '.learner-prompt.md', '.diary-prompt.md'], base: FISHPOND, rel: 'fishpond' },
+  // 只收 persona.md。两份 ZCode 版任务书（.learner-prompt.md / .diary-prompt.md）已退役：任务书内嵌在
+  // console/learn-direct.mjs、console/diary-direct.mjs，鱼缸里即使还留着旧文件也不收（2026-12-26）
+  { files: ['persona.md'], base: FISHPOND, rel: 'fishpond' },
   { files: ['wake.jsonl', 'audit.log', 'sessions.jsonl', 'diary-deleted.jsonl', 'chat-test.jsonl'], base: join(ROOT_DIR, 'logs'), rel: 'fish-adapter/logs' },
 ];
 // 白名单外一律不收：attachments/.inbox/.outbox/.zcode（短缓存）、adapter.log/wake-trace.jsonl（可丢大日志）、
