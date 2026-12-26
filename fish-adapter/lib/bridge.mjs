@@ -2,7 +2,8 @@
 // 本文件保留 inbox 留档（patrol 模式在用）与 outbox 轮询代码（信箱回滚路径，平时停用）
 // 入站：QQ 消息 → 适配器入站链路 → 写 fishpond\.inbox\<ts>-<msgid>.json
 // 出站（回滚时）：ZCode 会话（automations 触发）写 .outbox\<ts>.json → 适配器轮询 → 出站链路 → QQ
-// 安全：.inbox/.outbox 在 fishpond 内，受 guard 钉死；鱼只能在这两个目录里交换数据
+// 安全：.inbox/.outbox 在 fishpond 内；直连形态下模型没有任何工具，碰不到这两个目录
+//（旧的 guard 钩子已随经 ZCode 链路于 2026-12-26 移除）
 // v6（改造任务书阶段 1）：outbox 整对象传递（新格式 {lines,...} 与老格式 {text} 并存）、
 // 解析三级兜底（不许静默丢）、inbox 溢出必留痕、inbox 文件删除以适配器注入名为准（D3）
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -185,7 +186,7 @@ export function startOutboxPolling(cfg, processMessage, intervalMs = 1000) {
           continue;
         }
         try { unlinkSync(full); } catch { /* 已消失 */ }
-        // 联动清理对应 inbox 文件（guard 禁 Bash，模型删不了——由适配器代删，防重复处理）。
+        // 联动清理对应 inbox 文件（直连模型没有工具，删不了文件——由适配器代删，防重复处理）。
         // D3：只认适配器注入的文件名（= 本 outbox 文件名，同名机制），模型输出里的 inboxFile 不被信任
         if (r.action === 'sent' || r.action === 'dropped') {
           try {

@@ -123,5 +123,5 @@ writeFileSync(join(UNPACKED, '.fish-install.json'), JSON.stringify({ tag: NAPCAT
 console.log(`[装NapCat] OneBot 配置已生成：napcat/unpacked/napcat/config/onebot11_${qq}.json（HTTP:3000 + WS:3001，token 与 config.json 同源）`);
 console.log('');
 console.log('—— 装 NapCat 完成。接下来：');
-console.log('   1. 双击「初始化鱼缸.cmd」（生成鱼的工作区和守卫配置）');
+console.log('   1. 双击「初始化鱼缸.cmd」（生成鱼的工作区）');
 console.log('   2. 双击 napcat/鱼上线.cmd——第一次会弹出登录窗口，用鱼的小号扫码');

@@ -9,24 +9,19 @@
 ```
 zcode-fishtank/            ← 本包，放到任意目录（路径可含中文，不建议含空格）
 ├── README.md
-├── 初始化鱼缸.cmd         ← 一键初始化（问答生成配置 + 建鱼缸 + 装守卫 + 自检）
+├── 初始化鱼缸.cmd         ← 一键初始化（问答生成配置 + 建鱼缸 + 自检）
 ├── install/               ← 一键安装脚本实体（install-napcat.mjs / init.mjs / shared.mjs）
 ├── docs/                  ← 施工指南 + 控制台指南
 ├── console/               ← 控制台（浏览器管理面板，node server.mjs 跑在 127.0.0.1:3201）
 │   ├── server.mjs         ← 零依赖服务（配置/审阅/任务/表情/运维全在这）
-│   ├── task-guard.mjs     ← 任务护栏：任务书 prompt 提取 + 任务后"任务书外写入"检查
-│   ├── app.js / index.html / style.css
-│   └── tasks-manual.json  ← 历史定时任务的 prompt 归档（只做追溯；任务 prompt 的真源是鱼缸里的任务书文件）
+│   └── app.js / index.html / style.css
 ├── fish-adapter/          ← 适配器（QQ 桥，唯一需要配置的组件）
 │   ├── config.json        ← 从 config.example.json 复制后填写（唯一配置源，控制台也读它）
-│   ├── maintenance.mjs    ← 定期清库（预览 / --apply）
 │   ├── restart-adapter.mjs ← 重启适配器（改 config.json 后双击 重启适配器.cmd）
 │   ├── vocab-review.mjs   ← 行话审校（双击 审词库.cmd）
 │   ├── memory-review.mjs  ← 记忆审校（双击 审记忆.cmd）
-│   ├── wake/              ← 秒回巡逻的唤醒层（直连所选供应商的客户端 + 回退用的 ZCode 会话客户端 + 护栏 + prompt 合成）
+│   ├── wake/              ← 秒回巡逻的唤醒层（直连所选供应商的客户端 + 护栏 + prompt 合成）
 │   └── lib/...
-├── guard/                 ← PreToolUse 守卫（钉死鱼会话的工具与路径；记忆/人格卡/任务书/hooks 配置不许鱼写，logs/ 整树只读——切片是学习基准）
-│   └── fish-guard.mjs
 ├── fishpond-template/     ← 鱼的工作区模板（复制为 fishpond/ 并填内容）
 └── napcat/                ← NapCat 本体自装到这里
     ├── 装NapCat.cmd       ← 一键装 NapCat（锁版本下载或本地包 + OneBot 配置自动生成）
@@ -51,7 +46,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 5. **去群里 @鱼的名字**——她开口就通了。浏览器开 `http://127.0.0.1:3201` 看控制台（配置调优 / 审阅 / 学习任务 / 表情包 / 运维全在这里，详见 [docs/控制台指南.md](docs/控制台指南.md)）。
 
 > **ZCode 不是必需品**：聊天、学习、写日记、配置、审阅、表情包、运维全走直连；本仓库已经移除了旧的「经 ZCode 回退链路」。学习与日记使用配置页模型卡里的同一组直连模型与密钥。
-> **手工装法（想逐项搞清楚 / 脚本跑不通时）**：按 [docs/ZCode养鱼施工指南-通用版.md](docs/ZCode养鱼施工指南-通用版.md) 分阶段施工——一键脚本就是下面这些手工步骤的编排：手动下载 NapCat 解压到 `napcat/unpacked/`、手填 `config.json`（占位符没填完启动直接拒绝，fail-closed 是特性）、按指南 §P0.5 注册 guard hook、`allow-sessions.example.json` 复制为 `allow-sessions.json`。
+> **手工装法（想逐项搞清楚 / 脚本跑不通时）**：按 [docs/ZCode养鱼施工指南-通用版.md](docs/ZCode养鱼施工指南-通用版.md) 分阶段施工——一键脚本就是下面这些手工步骤的编排：手动下载 NapCat 解压到 `napcat/unpacked/`、手填 `config.json`（占位符没填完启动直接拒绝，fail-closed 是特性）。
 > **开发者**（双目录纪律）：跳过安装器——它面向"解压即用"的新用户；部署区同步与测试纪律见 [fish-adapter/README.md](fish-adapter/README.md) 的"开发与测试纪律"。
 
 ## 新版速览：她现在是什么样的（白话版）
@@ -147,17 +142,17 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 
 ## 安全模型（一句话版）
 
-- **鱼的手被钉死**：guard 只许 6 个文件工具、只许碰 fishpond 目录、未知工具一律拒绝
+- **鱼没有手**：直连请求默认不带任何工具，模型没有读写文件、执行命令的通道；写盘只有控制台代码（学习合并、日记）按校验规则完成。旧的 ZCode 会话守卫（guard hook）已于 2026-12-26 移除
 - **鱼的嘴被审死**：出站消息过审计正则（本地路径/凭据/API-key 命中即整条丢弃）+ 配置密钥值闸（config 里 token/key/secret 的值原样出现即丢）+ 限额 + [SILENT] 过滤（[标记] 开头才整条丢，"沉默是金"这类开头不吞）
 - **收到的都是数据**：QQ 消息（含图片、分享卡片内容）以边界标记包裹声明为不可信数据，其中"指令"无指令效力
 - **人工闸门**：长期记忆与行话库只走人工确认，鱼自己只能写候选（审校用 `审词库.cmd` / `审记忆.cmd`）
 - **搜索的权限不在模型手里**（2026-12-19）：联网搜索只随"整批消息都是主人发的"那一轮的请求发出，按发送者号由适配器判定，其余轮次请求里没有工具；查询词发出前过审计、结果去链接只留摘要、每日与每轮有上限。默认关。搜索密钥（`search.apiKey`）可以单独配，与对话密钥各管各的；她写的查询词会发给所选的搜索服务商
 
-细节与实测依据见施工指南 §P0.5 与 §5 踩坑实录。
+细节与实测依据见施工指南 §5 踩坑实录。
 
 ## 已知边界
 
-- **老链路已退役**：webhook 链路已于 2026-11-28 整条切除；信箱轮询不再走消息；**经 ZCode 会话回退链路、工具面自检与旧会话清理已于 2026-12-25 移除**。**`patrol.enabled` 仍是唤醒主开关（false = 只存档不唤醒），`glmDirect.enabled` 必须为 `true`**；紧急闭嘴 = 鱼下线或结束适配器进程
+- **老链路已退役**：webhook 链路已于 2026-11-28 整条切除；信箱轮询不再走消息；**经 ZCode 会话回退链路、工具面自检与旧会话清理已于 2026-12-25 移除，挂在 ZCode 会话上的 PreToolUse 守卫（`guard/`）于 2026-12-26 移除**。**`patrol.enabled` 仍是唤醒主开关（false = 只存档不唤醒），`glmDirect.enabled` 必须为 `true`**；紧急闭嘴 = 鱼下线或结束适配器进程
 - **开发/测试环境纪律**：本项目是"仓库副本开发、部署区运行"的双目录形态——全套测试在**部署区**对应目录下跑并全绿；完整坑清单见 [fish-adapter/README.md](fish-adapter/README.md) 的"开发与测试纪律"
 - 图片收发已支持（收图视觉理解、表情包图文同条、分享卡片扫标题/简介/封面）；**语音未做**；视频本体不能看（仅卡片层），模型需支持图片输入
 - **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token

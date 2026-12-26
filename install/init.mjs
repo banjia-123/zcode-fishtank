@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // 轻方案安装器 · 第二步：初始化鱼缸（2026-11-29；2026-12-25 只有直连，不再配 ZCode 链路）
-// 问答生成 config（直连密钥与供应商）→ 复制 fishpond 模板 → 写 guard 的 hook 注册配置
-// （fishpond/.zcode/config.json，供人在 ZCode 里打开鱼缸目录时保护鱼缸）→ 生成守卫白名单 → 冒烟自检。
+// 问答生成 config（直连密钥与供应商）→ 复制 fishpond 模板 → 表情索引就位 → 冒烟自检。
+// 不再注册任何 ZCode 钩子：鱼只走直连（请求不带工具，模型碰不到文件），旧的 PreToolUse 守卫
+// 已于 2026-12-26 移除（见 docs/ZCode旧链路拆除计划.md）。
 // 幂等：config.json/fishpond/ 任何一样已存在就跳过那步，不覆盖人工成果。
 // 用法：双击 初始化鱼缸.cmd（或 node install/init.mjs）
-import { writeFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { PKG, copyTree, ensureConfig, leftoverPlaceholders, portBusy } from './shared.mjs';
 
@@ -31,32 +32,7 @@ if (!existsSync(POND)) {
   console.log('[初始化] fishpond/ 已存在，跳过（不覆盖你写过的内容）');
 }
 
-// ② guard 注册：hook 配置写进 fishpond/.zcode/config.json（只在 ZCode 会话里读写鱼缸时生效；鱼直连不经过它）
-const zcodeDir = join(POND, '.zcode');
-const hookCfgPath = join(zcodeDir, 'config.json');
-if (!existsSync(hookCfgPath)) {
-  const guardPath = join(PKG, 'guard', 'fish-guard.mjs').replace(/\\/g, '/');
-  mkdirSync(zcodeDir, { recursive: true });
-  writeFileSync(hookCfgPath, JSON.stringify({
-    hooks: {
-      enabled: true,
-      events: { PreToolUse: [{ hooks: [{ type: 'process', command: 'node', args: [guardPath], timeoutMs: 5000 }] }] },
-    },
-  }, null, 2), 'utf8');
-  console.log(`[初始化] 守卫已注册进 fishpond/.zcode/config.json（指向 ${guardPath}）`);
-  console.log('         首次在 ZCode 里打开鱼缸工作区时会提示信任 hook——选择信任');
-} else {
-  console.log('[初始化] fishpond/.zcode/config.json 已存在，保留不动');
-}
-
-// ③ 守卫白名单
-const allowPath = join(PKG, 'guard', 'allow-sessions.json');
-if (!existsSync(allowPath)) {
-  writeFileSync(allowPath, readFileSync(join(PKG, 'guard', 'allow-sessions.example.json')));
-  console.log('[初始化] guard/allow-sessions.json 已生成（空名单）');
-}
-
-// ③b 表情索引：空对象就位
+// ② 表情索引：空对象就位
 const emojisDir = join(POND, 'emojis');
 if (!existsSync(emojisDir)) {
   mkdirSync(emojisDir, { recursive: true });
@@ -64,7 +40,7 @@ if (!existsSync(emojisDir)) {
   console.log('[初始化] fishpond/emojis/index.json 已就位');
 }
 
-// ④ 冒烟自检：逐项列 ✓/⚠
+// ③ 冒烟自检：逐项列 ✓/⚠
 console.log('\n—— 自检 ——');
 let warn = 0;
 // 没填密钥、patrol.enabled=false（只存档不唤醒）时，glmDirect.apiKey 允许为空/占位

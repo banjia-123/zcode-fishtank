@@ -5,7 +5,7 @@
 > - 主人四项拍板全部落地：① 拆旧链路；② `glmDirect.enabled` 非 `true` 时启动报错拒绝启动；③ 会话清理卡、ZCode 定时任务死接口与配套清理脚本一并清除；④ 压缩为两天（实际 Day 1 完成全部代码与测试 + 3 个提交 + 冷备份，Day 2 完成部署切换与验收）。
 > - Day 1 三个提交：适配器单链路化、控制台前后端、配置样例与安装器；仓库与部署区各 21 套测试全过（原 `test-wake.mjs`、`test-task-guard.mjs` 随旧功能删除）。
 > - Day 2：部署切换后启动新控制台与适配器，Kimi Code 直连健康探针真实通过；页面实测配置页只剩直连、切供应商草稿不串、任务按钮可用；**两份隐藏任务书移入冷备份归档后，现场触发学习与日记均真实调用 Kimi 成功落盘**。
-> - `_guard` 目录与 `fishpond/.zcode/config.json` 的钩子注册**暂保留未动**（只清第 3 项「会话清理/定时任务」，钩子停用留待主人另行决定；它不影响直连运行）。冷备份与归档位置见部署区外的 `_cold-backup-link-removal-20261225`（不入仓库、含密钥配置）。
+> - `_guard` 目录与 `fishpond/.zcode/config.json` 的钩子注册：Day 2 时暂保留，**2026-12-26 按主人指示清除**。核实结论：直连对它零依赖——它是挂在 ZCode 会话上的 PreToolUse 钩子，唤醒与学习/日记两条路都不开 ZCode 会话、请求不带工具，它不会再被触发（最后一次触发 12-12）；留着只会把主人自己开在鱼缸目录里的 ZCode 会话当成“鱼”钉死。执行顺序：钩子配置另存快照 → 只摘除 `hooks` 段、`plugins` 段原样保留并用 node 回读验证 → 核对 `_guard/` 五个文件与冷备份逐字节一致后移除。仓库侧同日删除 `guard/` 目录（连其测试），安装器不再注册钩子、不再生成白名单。冷备份与归档位置见部署区外的 `_cold-backup-link-removal-20261225`（不入仓库、含密钥配置）。
 > - 下文保留拆除前依据、边界、计划步骤与风险表，作为历史实施记录。
 ## 一、什么是「ZCode 旧链路」（拆除边界）
 
@@ -19,7 +19,7 @@
 | 配置页「唤醒链路」二选一与「经 ZCode」四组模型下拉 | `CHAT_TRIO_ZCODE` / `LEARN_TRIO` / `DIARY_TRIO` / `SELFCHECK_TRIO`，数据源 `/api/models` 读 `~/.zcode/` 本地配置 | **拆** |
 | `wake/safe.mjs` / `wake/prompt.mjs` / `lib/deliver.mjs` / `lib/inbound.mjs` | 最小间隔/静默/熔断/额度护栏、拼 prompt、出站恢复与入站 | **保留（共用件）**：`safe.mjs` 只改过时注释（第 2 天或不做），`prompt.mjs` 只删 `TOOL_AUDIT_PROMPT` 一个导出 |
 | `.learner-prompt.md` / `.diary-prompt.md` 与 `task-guard.mjs` 的 `prepareTaskRun` | 任务入口前置读取渲染的文件；**直连 prompt 由代码内嵌生成，但前置读文件失败会把直连也卡死** | **Day 1 上午先解耦，解耦后这两份隐藏文件才归档** |
-| `_guard/fish-guard.mjs` 与 `fishpond/.zcode` 钩子注册 | 挂在 ZCode 会话上的 PreToolUse 钩子；直连不经过它（最后触发 12-12 19:58） | **本机环境项**：Day 2 由主人单独决定（若还会在 `fishpond` 开 ZCode 人工会话，可保留） |
+| `_guard/fish-guard.mjs` 与 `fishpond/.zcode` 钩子注册 | 挂在 ZCode 会话上的 PreToolUse 钩子；直连不经过它（最后触发 12-12 19:58） | **已清除（2026-12-26）**：主人确认直连不需要；仓库 `guard/` 同步删除，安装器不再注册 |
 | 上线脚本 `fish-online.ps1` / `fish-offline.ps1` / `watchdog.mjs` / `restart-adapter.mjs` | 拉起与守护 NapCat、watchdog、适配器 | **保留**：下线/重启脚本里“连带杀子进程”段在直连下自动空转，无害不改 |
 | `maintenance.mjs`（会话清理）、`apiAutomations`、`apiTaskRemove` | ZCode 任务库 `tasks-index.sqlite` 的清理与管理，不参与鱼的运行 | **第 3 项待定**：实测现状见下方第二节 |
 
