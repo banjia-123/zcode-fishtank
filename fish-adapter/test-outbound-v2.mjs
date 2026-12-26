@@ -1,14 +1,15 @@
-// T2 出站结构化离线用例（改造任务书 v6 S1.5）：新格式 / 老格式并存 / 审计双扫 / 三级兜底 /
-// 字段校验（D15）/ 部分成功（D4b）/ 计数落盘（D13）/ 审计脱敏（D12）。不起真进程，mock OneBot。
+// T2 出站结构化离线用例（改造任务书 v6 S1.5）：新格式 / 老格式并存 / 审计双扫 /
+// 字段校验（D15）/ 部分成功（D4b）/ 计数落盘（D13）/ 审计脱敏（D12）/ 信箱路径移除契约。不起真进程，mock OneBot。
 // 跑法：node test-outbound-v2.mjs，退出码 0 = 全过
 import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, unlinkSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, unlinkSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInbound, isBusy } from './lib/inbound.mjs';
 import { createOutbound, typingDelayMs, shouldQuoteDecision } from './lib/outbound.mjs';
 import { stripOsHead, sweepStalePerChat } from './lib/outbound.mjs';
-import { parseOutboxBody, startOutboxPolling, bridgeDirs } from './lib/bridge.mjs';
+import { bridgeDirs, writeInboxFile } from './lib/bridge.mjs';
+import * as bridgeNs from './lib/bridge.mjs';
 import { sameStickerRecentlyUsed, sameSuffixRecentlyUsed } from './lib/outbound.mjs';
 
 // 审计日志、计数器都落在 STATE_ROOT（一次性临时目录）下——测试不碰生产文件
@@ -20,7 +21,7 @@ const cfg = {
   onebot: { selfId: '10000' },
   bridge: { mode: 'file', fishpondDir: tmp.replace(/\\/g, '/') },
   botName: '测试鱼',
-  p1: { busyWindowMs: 300000, busyMsgThreshold: 3, busyUserThreshold: 2, nonMustThrottleMs: 120000, staleMinutes: 10, maxPendingPerPoll: 50 },
+  p1: { busyWindowMs: 300000, busyMsgThreshold: 3, busyUserThreshold: 2, nonMustThrottleMs: 120000, staleMinutes: 10 },
   allow: { groups: ['100', '200', '300', '400', '500', '600', '700', '800'], private: ['1'], allowAllWhenEmpty: false },
   ownerQQ: '1',
   limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 1, maxDailyTotal: 200, maxRepliesPerGroupPer5Min: 50, maxWindow5MinMs: 300000, maxSegments: 4, busyMaxSegments: 2, maxTotalChars: 150 },
@@ -175,18 +176,17 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   ok(r.action === 'sent' && s.length === 5 && r.truncated === 3, '7 超行截断 truncated=3', `sent=${s.length} truncated=${r.truncated}`);
 }
 
-// 用例 8 · 带代码块围栏的合法结构 → 能解析（S1.4 二级兜底）
+// 用例 8 · 信箱回滚路径已移除（2026-12-26）：bridge 不再导出发件箱轮询与发件箱文件解析
 {
-  const raw = '```json\n{"lines":["围栏里的话"],"chatType":"group","chatId":"500"}\n```';
-  const parsed = parseOutboxBody(raw);
-  ok(parsed.degraded === 'fence' && Array.isArray(parsed.body.lines) && parsed.body.lines[0] === '围栏里的话', '8 剥围栏解析', JSON.stringify(parsed.degraded));
+  ok(!('startOutboxPolling' in bridgeNs) && !('parseOutboxBody' in bridgeNs), '8 bridge 不再导出 startOutboxPolling / parseOutboxBody', Object.keys(bridgeNs).join(','));
 }
 
-// 用例 9 · 完全不是 JSON 的一段话 → 整段当 text，不丢
+// 用例 9 · 入站留档只是留档：写文件、不建待处理索引、不建发件箱目录
 {
-  const raw = '这不是JSON，就是一段话';
-  const parsed = parseOutboxBody(raw);
-  ok(parsed.degraded === 'plaintext' && parsed.body.text === raw, '9 坏 JSON 整段当文本', JSON.stringify(parsed.degraded));
+  const inbox = join(tmp, '.inbox');
+  const name = writeInboxFile(cfg, { messageId: 9001, chatType: 'group', chatId: '700', userId: '1', text: '留档样本' });
+  ok(existsSync(join(inbox, name)) && !existsSync(join(inbox, '.index.json')), '9a 留档文件在、没有 .index.json 索引', name);
+  ok(!existsSync(join(tmp, '.outbox')), '9b 不再创建 .outbox 目录');
 }
 
 // 用例 10 · 跨行拼接密钥：["sk-", "abcdefghijklmnop"] → 整条丢弃（先整段后逐行，顺序不可换）
@@ -209,22 +209,16 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   ok(r.action === 'sent' && segs(b).length === 5, '11b busy 不砍新格式行数', `sent=${segs(b).length}`);
 }
 
-// 用例 12 · 缺 inboxFile（文件桥真实轮询）：正常发送 + outbox/inbox 文件都被删（D3：以适配器注入名为准）
+// 用例 12 · patrol 未启用时的入站（上面用例 11 走的就是这条分支）也只留档：
+//            这是原信箱回滚的入口——以前消息会进待处理索引等会话来消费
 {
-  const outbox = join(tmp, '.outbox');
   const inbox = join(tmp, '.inbox');
-  mkdirSync(outbox, { recursive: true });
-  mkdirSync(inbox, { recursive: true });
-  writeFileSync(join(outbox, '9900000000-12345.json'), JSON.stringify({ lines: ['轮询发送'], chatType: 'group', chatId: '700' }), 'utf8');
-  writeFileSync(join(inbox, '9900000000-12345.json'), '{}', 'utf8');
-  const stop = startOutboxPolling(cfg, (body, m) => outbound.processMessage(body, m), 50);
-  await new Promise((r) => setTimeout(r, 600));
-  stop();
-  ok(!existsSync(join(outbox, '9900000000-12345.json')), '12a outbox 已删');
-  ok(!existsSync(join(inbox, '9900000000-12345.json')), '12b inbox 联动删除（模型无 inboxFile 也不重复回复）');
+  const archived = readdirSync(inbox).filter((f) => /^\d+-/.test(f)).length;
+  ok(archived >= 2 && !existsSync(join(inbox, '.index.json')), `12 patrol 关闭时入站只留档、不进索引（留档 ${archived} 份）`);
+  ok(!existsSync(join(tmp, '.outbox')), '12b 全程没有创建 .outbox');
 }
 
-// 用例 13 · 老格式路径收到对象参数 → 不崩、正常发（D7 回滚兼容）
+// 用例 13 · 收到 {text} 对象参数 → 不崩、正常发（D7 入参归一化）
 {
   const r = await outbound.processMessage({ text: '对象形态的老格式' }, meta('800', 'c13.json'));
   ok(r.action === 'sent', '13 对象形态老格式正常发', JSON.stringify(r));

@@ -4,7 +4,8 @@
 //       glmDirect.enabled=true 直连所选供应商的接口 wake/direct.mjs；经 ZCode 回退链路已于 2026-12-25 移除）
 //       → outbound（审计/限额/表情闸/分段）→ NapCat HTTP
 // webhook 老链路已切除（2026-11-28）：POST ZCode /api/bots/webhook 入站 + /zcode 出站回调
-// 整条退役——patrol 秒回是唯一链路，file 桥只留 inbox 留档与 outbox 轮询代码（回滚见 README）
+// 整条退役——patrol 秒回是唯一链路；更早的信箱回滚路径（发件箱轮询）于 2026-12-26 移除，
+// lib/bridge.mjs 只剩 inbox 留档与存档滚动清理
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
@@ -35,7 +36,7 @@ import { buildPrompt, buildTestPrompt, fishpondDir, loadPersona, DIRECT_PROBE_PR
 import { rulesOfPersona, wrapRuleEcho } from './lib/rule-echo.mjs';
 import { noteNameOutcome } from './lib/name-tier.mjs';
 import { appendNote } from './lib/sticky.mjs';
-import { startOutboxPolling, ensureBridgeDirs, sweepInboxArchive, sweepEmojiTrash } from './lib/bridge.mjs';
+import { ensureBridgeDirs, sweepInboxArchive, sweepEmojiTrash } from './lib/bridge.mjs';
 import { rotateOversizedLogs } from './lib/rotate.mjs';
 
 const PKG_ROOT = dirname(dirname(fileURLToPath(import.meta.url))); // adapter.mjs → fish-adapter/ → 包根
@@ -273,7 +274,6 @@ if (PATROL) {
     // inboxFile 传批次被回复消息的 id：出站的"每消息回复数"按它计数（同批共享、跨批独立）——
     // patrol 不带真文件名，不传会退化成按整群累计（两批后全被 limit-replies-per-message 误拦）
     // 引用概率化（2026-11-28）：must 不挂（@ 通知已指向）/多人批必挂/慢回复必挂/单人闲聊 20% 挂。
-    // 信箱回滚路径（outbox 轮询）不走这里，无引用行为差异问题
     const quoteAgeSec = (Date.now() - Number(last.receivedAt ?? Date.now())) / 1000;
     const quote = shouldQuoteDecision({ must: Boolean(mustMsg.must), batchLen: batch.length, ageSec: quoteAgeSec });
     const outMeta = {
@@ -383,7 +383,7 @@ const server = createServer((req, res) => {
           ok: true,
           pid: process.pid,
           uptimeMs: Math.round(process.uptime() * 1000),
-          mode: 'file-bridge',
+          mode: 'file-bridge', // 历史标签，沿用不改（test-adapter 断言此值）
           patrol: {
             enabled: PATROL,
             napcatConnected: onebot.connected, // WS 已连上 NapCat = 鱼真正在线（控制台"鱼已上线"判定）
@@ -589,13 +589,10 @@ setInterval(async () => {
 }, Number(process.env.FISH_HEALTH_INTERVAL_MS) || 120_000).unref();
 
 server.listen(cfg.listen.port, '127.0.0.1', () => {
-  log('boot', `fish-adapter listening on 127.0.0.1:${cfg.listen.port} (mode=file-bridge)`);
+  log('boot', `fish-adapter listening on 127.0.0.1:${cfg.listen.port} (mode=file-bridge)`); // mode 是历史标签，沿用不改（/stats 同值）
   log('boot', `selfId=${cfg.onebot.selfId}`);
   log('boot', `whitelist groups=${JSON.stringify(cfg.allow.groups)} private=${JSON.stringify(cfg.allow.private)}`);
   ensureBridgeDirs(cfg); // inbox 留档目录保证存在（writeInboxFile 自带 ensure，双保险）
-  // 老链路关闭（2026-11-20 用户拍板提前关）：outbox 轮询停——信箱任务已删、无生产者，patrol 秒回是唯一出站。
-  // 回滚 = 恢复下面一行 startOutboxPolling + 重启（信箱任务书快照在 console/tasks-manual.json）
-  // startOutboxPolling(cfg, (text, meta) => outbound.processMessage(text, meta));
   // inbox 留档 + 表情回收站 7 天滚动清理；运行日志 2MB 轮转：启动 10s 清一遍存量，之后每 6 小时一轮
   const housekeep = () => {
     sweepInboxArchive(cfg);
@@ -604,7 +601,7 @@ server.listen(cfg.listen.port, '127.0.0.1', () => {
   };
   setTimeout(housekeep, 10_000).unref?.();
   setInterval(housekeep, 6 * 3600_000).unref?.();
-  log('boot', '文件桥：仅 inbox 留档 + 存档滚动清理（inbox/表情回收站 7 天、运行日志 2MB 轮转）');
+  log('boot', '存档：inbox 留档 + 滚动清理（inbox/表情回收站 7 天、运行日志 2MB 轮转）');
   onebot.start();
 });
 

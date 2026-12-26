@@ -1,13 +1,12 @@
 // 防刷屏冒烟测试：段数收缩 / busy 收缩 / 字数闸门 / 段间延迟 / 5min 滚动窗口 defer / 回归
 // v6：群号与 message_id 换新（test-outbound-v2 的 state 落盘会跨进程泄漏，这里全部错开）；
-//     T3 断言改按文本字数统计；T4 写 outbox 前先建目录
+//     T3 断言改按文本字数统计
 import { cleanOnExit } from './test-setup.mjs';
-import { mkdtempSync, writeFileSync, existsSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, existsSync, copyFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInbound, isBusy } from './lib/inbound.mjs';
 import { createOutbound } from './lib/outbound.mjs';
-import { startOutboxPolling } from './lib/bridge.mjs';
 import { ROOT_DIR } from './lib/util.mjs';
 
 // —— 跨进程状态隔离（D13 落盘副作用）：counters.json 的 dailyCount/roll 窗口会被上一轮
@@ -25,7 +24,7 @@ const cfg = {
   onebot: { selfId: '10000' },
   bridge: { mode: 'file', fishpondDir: tmp.replace(/\\/g, '/') },
   botName: '测试鱼',
-  p1: { busyWindowMs: 300000, busyMsgThreshold: 3, busyUserThreshold: 2, nonMustThrottleMs: 120000, staleMinutes: 10, maxPendingPerPoll: 10 },
+  p1: { busyWindowMs: 300000, busyMsgThreshold: 3, busyUserThreshold: 2, nonMustThrottleMs: 120000, staleMinutes: 10 },
   allow: { groups: ['100', '200', '310', '450', '500', '610', '620'], private: ['1'], allowAllWhenEmpty: false },
   ownerQQ: '1',
   limits: { maxRepliesPerMessage: 2, maxProactivePerGroupPerMinute: 1, maxDailyTotal: 200, maxRepliesPerGroupPer5Min: 5, maxWindow5MinMs: 300000, maxSegments: 4, busyMaxSegments: 2, maxTotalChars: 150 },
@@ -77,7 +76,7 @@ const ok = (cond, name, extra = '') => {
   ok(r.action === 'sent' && sent.length === 2 && total === 160, 'T3 超长截断', `got ${sent.length}段${total}字`);
 }
 
-// T4 5min 滚动窗口：g:450 发满 5 条后第 6 条 defer；defer 经文件桥保留不删
+// T4 5min 滚动窗口：g:450 发满 5 条后第 6 条 defer（defer 由 patrol 投递层排入延迟重试，见 lib/deliver.mjs）
 {
   for (let i = 1; i <= 5; i++) {
     const r = await outbound.processMessage(`第${i}条`, meta('450', `t4-${i}.json`));
@@ -86,14 +85,6 @@ const ok = (cond, name, extra = '') => {
   ok(true, 'T4a 同群连发5条（窗口=5）');
   const r6 = await outbound.processMessage('第6条', meta('450', 't4-6.json'));
   ok(r6.action === 'defer' && r6.reason === 'limit-window', 'T4b 第6条defer', JSON.stringify(r6));
-  // 文件桥 defer 保留：第 6 条走真实轮询，文件应原样保留
-  const outbox = join(tmp, '.outbox');
-  mkdirSync(outbox, { recursive: true }); // v6：轮询外的手动写入先建目录
-  writeFileSync(join(outbox, 't4-6.json'), JSON.stringify({ text: '第6条', chatType: 'group', chatId: '450', userId: '1', inboxFile: 't4-6.json' }), 'utf8');
-  const stop = startOutboxPolling(cfg, outbound.processMessage, 50);
-  await new Promise((r) => setTimeout(r, 300));
-  stop();
-  ok(existsSync(join(outbox, 't4-6.json')), 'T4c defer文件保留待错峰');
 }
 
 // T5 回归：SILENT / 审计 / 私聊不受群窗口限制

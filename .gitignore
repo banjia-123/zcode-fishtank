@@ -15,7 +15,6 @@ fish-adapter/告警-*.txt
 *.bak-*
 node_modules/
 .inbox/
-.outbox/
 
 # 系统文件
 Thumbs.db

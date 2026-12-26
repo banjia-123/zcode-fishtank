@@ -332,11 +332,11 @@ export function createInbound(cfg, onebot, patrol = null) {
     const tierTag = ` tier=${hit.tier}${hit.name ? `(${hit.name})` : ''}${nameMuted ? '[muted]' : ''}`;
 
     // 投递两分支：patrol（唯一链路）/ inbox 纯留档（patrol 未启用的退化跑法）
-    // webhook 老链路已切除（2026-11-28）：POST ZCode /api/bots/webhook 的分支随老链路退役
-    // patrol 模式：push 进该群缓冲（攒批窗口在 peer.mjs），inbox 只留档不进索引——
-    // 文件留着做失败重放与回滚
+    // webhook 老链路已切除（2026-11-28）：POST ZCode /api/bots/webhook 的分支随老链路退役；
+    // 信箱回滚路径（发件箱轮询 + 待处理索引）已于 2026-12-26 移除——留档不再有消费者
+    // patrol 模式：push 进该群缓冲（攒批窗口在 peer.mjs），inbox 只留档——文件留着做失败复盘
     if (patrol) {
-      writeInboxFile(cfg, payload, { archive: true });
+      writeInboxFile(cfg, payload);
       // S3.1 便签：收到就 append（纯本地不调模型）——patrol 开时才记
       appendNote(chatKey, isGroup ? 'group' : 'private', { from: senderName, uid: String(event.user_id), text });
       patrol.push(chatKey, {

@@ -30,8 +30,7 @@
     "busyMsgThreshold": 10,
     "busyUserThreshold": 3,
     "nonMustThrottleMs": 120000,
-    "staleMinutes": 10,
-    "maxPendingPerPoll": 6
+    "staleMinutes": 10
   },
   "patrol": {
     "enabled": true,

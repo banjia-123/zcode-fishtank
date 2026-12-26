@@ -2,7 +2,8 @@
 // ① silent → ② 验签外层 → ③ [SILENT] → ④ 禁词 → ⑤ 出站审计（整段+逐行双扫，命中整条丢弃）
 // → ⑥ 限额 → ⑦ 分段发送（部分成功即成功，不整条重发）
 // 入参归一化（D7，永久保留）：老格式 {text} / 新格式 {lines,reply_to,sticker,voice,silent} / 纯字符串
-// HTTP 回调（/zcode）与文件桥（outbox 轮询）共用 processMessage 核心。
+// 调用方：patrol 链路（lib/deliver.mjs 包装）与试聊台。HTTP 回调（/zcode）与文件桥（outbox 轮询）
+// 这两个老调用方已分别于 2026-11-28、2026-12-26 移除。
 import { auditAlert, hotJson, log, ROOT_DIR } from './util.mjs';
 import { isBusy } from './inbound.mjs';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -296,8 +297,8 @@ const STATE_DIR = join(ROOT_DIR, 'state');
 const COUNTERS_FILE = join(STATE_DIR, 'counters.json');
 
 // —— D7 · 入参归一化（永久保留，不许删）——
-// 老代码假设入参是字符串；信箱回滚路径（outbox 轮询 → processMessage）传的是老格式 JSON，
-// 这里不归一模型输出的 JSON 会变成 text='' → 鱼彻底沉默。这一个函数是回滚能成立的前提。
+// 三种入参形态都要认：patrol 传 {lines,...} 对象，试聊台与测试传 {text} 或纯字符串。不归一的话传错
+// 形态会变成 text='' → 鱼彻底沉默（当年为信箱回滚路径而加；那条路径 2026-12-26 已移除，归一化照旧保留）。
 function normalize(raw) {
   if (typeof raw === 'string') return { text: raw };
   if (raw && Array.isArray(raw?.lines)) {
@@ -372,7 +373,8 @@ export function createOutbound(cfg, onebot, inboundState) {
   async function processMessage(raw, meta) {
     const batch = normalize(raw);
     const isNew = Array.isArray(batch.lines);
-    // D3：模型输出里的 inboxFile 一律忽略——删哪个信箱文件是适配器的责任，不能让鱼决定
+    // D3：inboxFile 只认调用方传进来的 meta（patrol 拿它当"每消息回复数"的计数键），不认模型输出——
+    // 当年是防模型自己决定删哪个信箱文件；信箱已移除，这道防线留着无妨
     const inboxFile = typeof meta.inboxFile === 'string' ? meta.inboxFile : null;
     const chatType = meta.chatType === 'group' ? 'group' : 'private';
     const chatId = meta.chatId != null ? String(meta.chatId) : null;

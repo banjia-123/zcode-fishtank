@@ -48,7 +48,7 @@ const COLLECT = [
   { files: ['persona.md'], base: FISHPOND, rel: 'fishpond' },
   { files: ['wake.jsonl', 'audit.log', 'sessions.jsonl', 'diary-deleted.jsonl', 'chat-test.jsonl'], base: join(ROOT_DIR, 'logs'), rel: 'fish-adapter/logs' },
 ];
-// 白名单外一律不收：attachments/.inbox/.outbox/.zcode（短缓存）、adapter.log/wake-trace.jsonl（可丢大日志）、
+// 白名单外一律不收：attachments/.inbox/.zcode（短缓存与本地工具配置）、adapter.log/wake-trace.jsonl（可丢大日志）、
 // config.json 与 fish-adapter/backups/（密钥副本——用户裁决不备，见头注释）
 
 function isUnder(p, root) {

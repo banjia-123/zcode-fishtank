@@ -9,7 +9,7 @@ QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 所选供应商
 ```
 入站  NapCat WS → 白名单(fail-closed) → 去重 → 名字分级(@必回/句中名想接就接)
       → 引用解析 → 图片下载(attachments/ + 图片池) → 攒批(普通 5s / @ 1.5s)
-      → inbox 留档（只存档，消息不进信箱）
+      → inbox 留档（只存档，没有任何消费者）
 
 唤醒  攒批到期 flush → buildPrompt(persona + 规则 + 长期记忆/行话/名册 + 便签 + 表情索引 + 消息段)
       → FIFO 闸门(本地拦截不花钱：静默时段/日限/私聊限额)
@@ -21,22 +21,12 @@ QQ群/私聊 ⇄ NapCat(OneBot v11 WS:3001) ⇄ 本适配器 ⇄ 所选供应商
       → 限额(检查即预占额度) → 引用概率化(@不挂/多人批必挂/慢回复必挂/闲聊20%) → 拟真打字分段 → NapCat HTTP:3000 发送
 ```
 
-老链路（信箱轮询 `.inbox/.outbox ⇄ ZCode 会话`）已退役：outbox 轮询代码保留作回滚路径，
-inbox 仅做留档与滚动清理。webhook 链路已于 2026-11-28 整条切除；「经 ZCode」会话回退链路与工具面自检
+老链路（信箱轮询 `.inbox/.outbox ⇄ ZCode 会话`）已退役：发件箱轮询 2026-11-20 停用，回滚代码于
+2026-12-26 移除（它要靠 ZCode 定时会话配合才能工作，而那条路线已整条拆除；要翻旧实现看 git 历史），
+inbox 只做留档与滚动清理。webhook 链路已于 2026-11-28 整条切除；「经 ZCode」会话回退链路与工具面自检
 已于 2026-12-25 整条移除（`wake/app-server.mjs` 等已删除）。**`patrol.enabled: true` 是唤醒主开关；
-`glmDirect.enabled` 必须为 `true`，为 `false` 适配器拒绝启动（fail-closed）**——临时不让她说话改 `patrol.enabled: false`。
-
-> **启用回滚链路前必读（2026-11-29 审计：前置条件从代码注释搬进文档，启用前逐条核对）**
-> 1. **启用方式是解注释，不是开关**：`adapter.mjs` 里 `startOutboxPolling(...)` 一行处于注释状态，
->    恢复它并重启适配器才会启用。这是更早的信箱文件回滚路径，与已移除的 ZCode 会话回退无关。
-> 2. **投递目标信任信箱文件内容**：轮询链路对出站 `chatId` 没有白名单校验（patrol 链路靠
->    入站白名单天然约束，信箱链路没有这层）——启用前先想清楚"谁能往 `.outbox` 写文件"。
-> 3. **`.index.json` 索引非原子写入**：`writeFileSync` 直接落盘（bridge.mjs），适配器中途崩溃
->    可能留半成品索引——启用后遇索引解析失败，删掉 `.index.json` 让适配器重建即可。
-> 4. **信箱文件可能半成品**：ZCode 侧写文件被中断时 outbox 里会有坏 JSON——轮询侧有三级解析
->    兜底（degraded 处理，不静默丢），但兜底行为是"降级处理"不是"原样恢复"，别指望无损。
-> 5. **启用后第一件事**：看 `logs/dropped.jsonl` 与 adapter.log，确认没有静默丢消息；再跑一次
->    迁移自检语义的检查（适配器在跑时**不要**动 fishpond 的日志文件）。
+`glmDirect.enabled` 必须为 `true`，为 `false` 适配器拒绝启动（fail-closed）**——临时不让她说话改 `patrol.enabled: false`
+（关着开关时收到的消息同样只留档）。
 
 ## 文件
 
@@ -54,7 +44,7 @@ inbox 仅做留档与滚动清理。webhook 链路已于 2026-11-28 整条切除
 | `lib/rule-echo.mjs` | 设定回声拦截：回复里原样出现人格设定的要求句 → 打回重写（包在出站调用外面，出站模块不动） |
 | `wake/safe.mjs` | 唤醒闸门（FIFO/静默时段/日限）+ wake.jsonl 留痕 |
 | `wake/prompt.mjs` | 唤醒 prompt 组装（persona 占位符现填） |
-| `lib/bridge.mjs` | 文件桥（inbox 留档 + 退役的 outbox 轮询回滚路径） |
+| `lib/bridge.mjs` | inbox 留档 + 存档滚动清理（文件名沿用原“文件桥”；信箱回滚路径已于 2026-12-26 移除） |
 | `lib/util.mjs` / `lib/rotate.mjs` / `lib/ops-log.mjs` | 日志/审计/轮转/运维流水 |
 | `config.json` | 全部配置（**含 token，绝不能放进 fishpond**；example 见 config.example.json） |
 
@@ -392,7 +382,7 @@ maxPerDay }, todayRewrites }`，控制台卡片顶部显示的就是它——适
 **人工节奏快照**（2026-11-28 裁决：无自动任务计划；`backup.mjs --uninstall` 已移除注册，想恢复自动随时 `--install`）到 `工作区/fishpond-backup/backup-YYYY-MM-DD/`，保留 14 份；控制台运维页可手动「立即备份」。
 
 - **备份内容**（白名单式，`--list` 可自查）：`fishpond/memory/**`（记忆/行话/名册/游标/队列/全部 .bak）、`persona.md`、`diary/**`、`emojis/**`、`fishpond/logs/**`（`logs/chat/<日>.jsonl` 按日切片的聊天史——2026-11-29 切片版，主文件 chat.jsonl 已冻结退役 / speak.jsonl 冷却+统计源）、`fishpond/state/**`（便签）、`fish-adapter/logs/` 留痕本体（wake.jsonl/audit.log/sessions.jsonl/diary-deleted.jsonl/chat-test.jsonl）+ 每份快照带 `manifest.json`（文件清单/字节数）
-- **明确不备**：`config.json` 与 `fish-adapter/backups/`（含 NapCat token 与各厂商 key——密钥不落第二处，盘坏后重配 token 约 5 分钟）；attachments/.inbox/.outbox（短缓存）；adapter.log/wake-trace.jsonl（可丢大日志）；`fish-adapter/state/archive/`（切片化迁移的保底原件——聊天史由备份内的切片覆盖，原件仅作回滚用）
+- **明确不备**：`config.json` 与 `fish-adapter/backups/`（含 NapCat token 与各厂商 key——密钥不落第二处，盘坏后重配 token 约 5 分钟）；attachments/.inbox（短缓存）；adapter.log/wake-trace.jsonl（可丢大日志）；`fish-adapter/state/archive/`（切片化迁移的保底原件——聊天史由备份内的切片覆盖，原件仅作回滚用）
 - **忘记防线**：控制台运维页状态行显示"距上次备份 N 天"（≥3 天警示色）——人工模式的唯一安全网是看到它；`备份.cmd` 双击兜底。
 - **恢复（灾难手册）**：
   1. 重装 ZCode/NapCat/适配器（仓库克隆 + config.example.json 重填 token）
