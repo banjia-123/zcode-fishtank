@@ -39,16 +39,6 @@ export const DOWNLOAD_URLS = () =>
   (process.env.FISH_INSTALL_MIRRORS ?? '|https://gh-proxy.com/|https://ghfast.top/')
     .split('|').map((p) => p + NAPCAT_URL);
 
-// ZCode CLI 探测顺序（可选键：只影响 ZCode 回退链路；纯直连不需要，
-// 直连已启用时适配器根本不查它）：FISH_INSTALL_ZCODE_PROBE 测试注入优先；真实机器按常见安装位置逐个 existsSync
-export const ZCODE_PROBE_PATHS = () => [
-  process.env.FISH_INSTALL_ZCODE_PROBE,
-  'C:/Program Files (x86)/ZCode/resources/glm/zcode.cjs',
-  'D:/Program Files (x86)/ZCode/resources/glm/zcode.cjs',
-  'C:/Program Files/ZCode/resources/glm/zcode.cjs',
-  'D:/Program Files/ZCode/resources/glm/zcode.cjs',
-].filter(Boolean);
-
 // —— 问答：TTY 下走 readline（prompt 即时显示）；管道/自动化下（探针喂答案）一次性读入
 // stdin 按行排队——readline/promises 在输入 EOF 时立刻 close，第二个 question 会永远挂起
 //（2026-11-29 探针实锤），所以管道模式绝不碰 readline
@@ -85,11 +75,6 @@ export const askName = async (q, def = '') => {
 };
 export const genToken = () => randomBytes(20).toString('hex');
 
-export function findZcodeCli() {
-  for (const p of ZCODE_PROBE_PATHS()) { try { if (existsSync(p)) return p; } catch { /* 不可读 = 没装 */ } }
-  return null;
-}
-
 // config.example.json 里的全部占位符（顺序：先长后短，防止 <自生成强随机token> 抢先吃掉
 // 控制台 token 那个更长的占位符的前半）
 function fillPlaceholders(text, { fishQQ, ownerQQ, group, name, shortName, token }) {
@@ -104,7 +89,7 @@ function fillPlaceholders(text, { fishQQ, ownerQQ, group, name, shortName, token
 }
 
 // config.json 幂等生成：已存在 → 读回（fresh:false，问都不问）；不存在 → 问答 → 从 example
-// 填充 → 探测/询问 ZCode CLI → 落盘（fresh:true）。token 与控制台 token 同源同值
+// 填充 → 落盘（fresh:true）。token 与控制台 token 同源同值
 export async function ensureConfig() {
   const cfgPath = join(PKG, 'fish-adapter', 'config.json');
   if (existsSync(cfgPath)) {
@@ -136,7 +121,6 @@ export async function ensureConfig() {
     cfg.glmDirect = { enabled: true, provider: 'zhipu', apiKey: '', model: 'GLM-5.3-Flash', reasoningEffort: 'low' };
     cfg.patrol.enabled = false;
   }
-  delete cfg.patrol.cliPath;
   writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
   console.log(apiKey
     ? '  ✓ config.json 已生成（直连已启用：装完拉起就能上线；token 自动生成，NapCat 配置与它同源）'
