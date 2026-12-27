@@ -464,6 +464,7 @@ const server = createServer((req, res) => {
           stage,
           segments: result.segments ?? null,
           emoji: result.emoji ?? null,
+          face: result.face ?? null, // QQ 小黄豆名（2026-12-27 起）：测试发送预览也能核对 face 段是否被识别
         }));
         return;
       }
