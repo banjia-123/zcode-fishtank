@@ -46,6 +46,7 @@ inbox 只做留档与滚动清理。webhook 链路已于 2026-11-28 整条切除
 | `wake/prompt.mjs` | 唤醒 prompt 组装（persona 占位符现填） |
 | `lib/bridge.mjs` | inbox 留档 + 存档滚动清理（文件名沿用原“文件桥”；信箱回滚路径已于 2026-12-26 移除） |
 | `lib/util.mjs` / `lib/rotate.mjs` / `lib/ops-log.mjs` | 日志/审计/轮转/运维流水 |
+| `lib/qface-names.mjs` | QQ 小黄豆编号→名字（内置自 NapCat 官方表）；`util.mjs` 的 `plainText` 把 face 段转成 `[表情:名字]`（质量闸标记剥离认此前缀） |
 | `config.json` | 全部配置（**含 token，绝不能放进 fishpond**；example 见 config.example.json） |
 
 ## 部署要点

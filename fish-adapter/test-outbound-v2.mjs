@@ -2,7 +2,7 @@
 // 字段校验（D15）/ 部分成功（D4b）/ 计数落盘（D13）/ 审计脱敏（D12）/ 信箱路径移除契约。不起真进程，mock OneBot。
 // 跑法：node test-outbound-v2.mjs，退出码 0 = 全过
 import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, unlinkSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, existsSync, unlinkSync, appendFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInbound, isBusy } from './lib/inbound.mjs';
@@ -641,6 +641,33 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   cfg.limits.maxRepliesPerGroupPer5Min = maxWin;
 
   unlinkSync(join(STATE_ROOT, 'config.json')); // 还原默认
+}
+
+// —— 并发限额预占（原「daily 计数竞态」挂账销账测试：C1 预占已在代码里修好，这里补上并发回归锁）——
+// 关键约束：限额检查与预占（dailyCount += 1 / rl.push / 计数字典自增）之间没有 await，
+// 因此即使多条 processMessage 同时并发进入，也不能出现"都通过检查再各自发出去"的超发。
+// 1) 5 分钟滚动窗口并发不超：窗口上限 3，同时塞 10 条 → 恰好 3 条 sent，其余全部 defer，预占计数为 3
+{
+  // counters.json 是跨实例共享的落盘状态（D13）：每个新实例创建前清掉，让它从 0 起步，不继承前面用例的累计数
+  rmSync(join(STATE_ROOT, 'state', 'counters.json'), { force: true });
+  const cfgC = { ...cfg, limits: { ...cfg.limits, maxRepliesPerGroupPer5Min: 3, maxDailyTotal: 100, maxRepliesPerMessage: 5 } };
+  const obC = createOutbound(cfgC, onebot, new Map());
+  const results = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+    obC.processMessage(`并发窗口${i}`, { chatType: 'group', chatId: '777', userId: '1', inboxFile: `conc-w-${i}`, source: 'test' })));
+  const nSent = results.filter((r) => r.action === 'sent').length;
+  const nDefer = results.filter((r) => r.action === 'defer' && r.reason === 'limit-window').length;
+  ok(nSent === 3 && nDefer === 7 && obC.stats().dailyCount === 3, `CC1 并发 10 条抢 5min 窗口 3 个名额：恰好 3 发 7 defer、预占计数 3（不超发）`, JSON.stringify({ nSent, nDefer, daily: obC.stats().dailyCount }));
+}
+// 2) 每日上限并发不超：日上限 4，同时塞 10 条 → 恰好 4 条 sent，其余全部 drop(limit-daily)，预占计数为 4
+{
+  rmSync(join(STATE_ROOT, 'state', 'counters.json'), { force: true });
+  const cfgD = { ...cfg, limits: { ...cfg.limits, maxDailyTotal: 4, maxRepliesPerGroupPer5Min: 100, maxRepliesPerMessage: 5 } };
+  const obD = createOutbound(cfgD, onebot, new Map());
+  const results = await Promise.all(Array.from({ length: 10 }, (_, i) =>
+    obD.processMessage(`并发日限${i}`, { chatType: 'group', chatId: '778', userId: '1', inboxFile: `conc-d-${i}`, source: 'test' })));
+  const nSent = results.filter((r) => r.action === 'sent').length;
+  const nDailyDrop = results.filter((r) => r.action === 'dropped' && r.reason === 'limit-daily').length;
+  ok(nSent === 4 && nDailyDrop === 6 && obD.stats().dailyCount === 4, `CC2 并发 10 条抢每日上限 4 个名额：恰好 4 发 6 limit-daily、预占计数 4（不超发）`, JSON.stringify({ nSent, nDailyDrop, daily: obD.stats().dailyCount }));
 }
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

@@ -7,7 +7,7 @@ import { STATE_ROOT, cleanOnExit } from './test-setup.mjs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, guardStats, fitLineBudget, renderRuleLine, RULES_HEAD, RULES_FOOTER } from './wake/reply-guard.mjs';
+import { splitSentences, compileRules, evaluateRuleTable, stripFishMarks, stripInboundEcho, validateRule, validateRules, DEFAULT_RULES, judgeReply, guardedText, guardStats, fitLineBudget, renderRuleLine, RULES_HEAD, RULES_FOOTER, localDayKey } from './wake/reply-guard.mjs';
 
 let pass = 0, fail = 0;
 function ok(cond, name, detail = '') {
@@ -243,7 +243,7 @@ console.log('RG10 旁路改稿');
   }
   {
     mkdirSync(join(STATE_ROOT, 'state'), { recursive: true });
-    writeFileSync(dayPath, JSON.stringify({ day: new Date().toISOString().slice(0, 10), n: 50 }));
+    writeFileSync(dayPath, JSON.stringify({ day: localDayKey(), n: 50 }));
     let called = 0;
     await guardedText({ text: '辛苦啦', meta: {}, cfg, fetchImpl: async () => { called++; return { ok: true, json: async () => ({ choices: [{ message: { content: 'x' } }] }) }; } });
     ok(called === 0, 'RG10p 当日改稿次数满：不再请求（保险）');
@@ -284,7 +284,7 @@ console.log('RG11 运行态 guardStats');
   writeFileSync(cfgPath, JSON.stringify({ replyGuard: { enabled: false, rewrite: { enabled: true, maxAttempts: 9 } } }));
   const d2 = guardStats();
   ok(d2.enabled === false && d2.rewrite.enabled === true && d2.rewrite.maxAttempts === 3 && d2.rewrite.maxPerDay === 50, 'RG11b 配置写了什么就报什么；遍数与改稿流程同一口径钳到 3', JSON.stringify(d2));
-  writeFileSync(dayPath, JSON.stringify({ day: new Date().toISOString().slice(0, 10), n: 7 }));
+  writeFileSync(dayPath, JSON.stringify({ day: localDayKey(), n: 7 }));
   ok(guardStats().todayRewrites === 7, 'RG11c 当日的改稿计数照报');
   writeFileSync(dayPath, JSON.stringify({ day: '2000-01-01', n: 7 }));
   ok(guardStats().todayRewrites === 0, 'RG11d 别的日子的计数不算今天');
@@ -295,6 +295,10 @@ console.log('RG11 运行态 guardStats');
   let d3 = null;
   try { d3 = guardStats(); } catch { threw = true; }
   ok(!threw && d3?.enabled === true && d3.rewrite.enabled === false && d3.rewrite.maxAttempts === 2, 'RG11f 配置是坏 JSON：不抛，回落缺省', JSON.stringify(d3));
+  // 按本地日切（2026-12-27 起，原先按 UTC 会在北京时间早 8 点换日）：
+  // 本地 12-27 00:30 对应 UTC 12-26 16:30——若退回 toISOString 日期会得到 12-26，本断言即失败
+  ok(localDayKey(new Date(2026, 11, 27, 0, 30)) === '2026-12-27', 'RG11g localDayKey 按本地年月日：本地凌晨 0:30 仍算当天（不随 UTC 提前到早 8 点换日）', localDayKey(new Date(2026, 11, 27, 0, 30)));
+  ok(localDayKey(new Date(2026, 11, 27, 7, 59)) === '2026-12-27' && localDayKey(new Date(2026, 11, 27, 23, 59)) === '2026-12-27', 'RG11h localDayKey 早 8 点前与午夜前都算同一个本地日');
   rmSync(cfgPath);
   rmSync(dayPath);
 }

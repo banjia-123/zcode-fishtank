@@ -429,9 +429,15 @@ export function judgeReply(text, meta = {}) {
   }
 }
 
+/** 本机本地日期 YYYY-MM-DD（每日改稿保险与卡片今日计数共用）。原先按 UTC 日切，会在北京时间早 8 点换日。 */
+export function localDayKey(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 /** 每日改稿次数保险（防误伤风暴时改稿请求×3）：当日计数满就不再发改稿请求，fail-open。 */
 function bumpDay() {
-  const day = new Date().toISOString().slice(0, 10);
+  const day = localDayKey();
   let n = 0;
   try { const j = JSON.parse(readFileSync(DAY_FILE, 'utf8')); if (j.day === day) n = j.n; } catch { /* 新的一天或没有文件 */ }
   n++;
@@ -451,14 +457,14 @@ function readRewriteCfg() {
 /**
  * 给控制台 /stats 用的运行态（现读配置，不缓存；永不抛）：页面靠它显示"适配器进程此刻认的开关"，
  * 也是"开关真的生效了"的凭据。没带这段代码的适配器 /stats 里没有 replyGuard 字段，页面据此提示要先重启。
- * todayRewrites = 当日已发的改稿请求数（每日保险用的那个计数，与 bumpDay 同口径：按 UTC 日期，跨日清零）。
+ * todayRewrites = 当日已发的改稿请求数（每日保险用的那个计数，与 bumpDay 同口径：按本机本地日期，午夜跨日清零）。
  */
 export function guardStats() {
   const rc = readRewriteCfg();
   let todayRewrites = 0;
   try {
     const j = JSON.parse(readFileSync(DAY_FILE, 'utf8'));
-    if (j?.day === new Date().toISOString().slice(0, 10)) todayRewrites = Number(j.n) || 0;
+    if (j?.day === localDayKey()) todayRewrites = Number(j.n) || 0;
   } catch { /* 没有计数文件 = 今天还没改过稿 */ }
   return { enabled: enabledOf(), rewrite: { ...rc }, todayRewrites };
 }
