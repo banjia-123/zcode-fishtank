@@ -224,8 +224,8 @@ function renderOverview() {
       }),
       kpiCard({
         label: '今日 Tokens', value: notEnabled ? '—' : fmtNum(w.tokens.input + w.tokens.output + (w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0)),
-        unit: notEnabled || degraded ? '' : ((w.taskTokens?.runs ?? 0) > 0 ? `含任务${fmtNum((w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0))}` : ''),
-        foot: notEnabled ? '尚未启用' : `唤醒 ${fmtNum(w.tokens.input + w.tokens.output)} · 任务 ${fmtNum((w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0))}（学习${w.taskTokens?.detail?.learn ?? 0}+日记${w.taskTokens?.detail?.diary ?? 0}+自检${w.taskTokens?.detail?.selfcheck ?? 0}次）`,
+        unit: notEnabled || degraded ? '' : ((w.taskTokens?.runs ?? 0) > 0 ? `含学习日记${fmtNum((w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0))}` : ''),
+        foot: notEnabled ? '尚未启用' : `唤醒 ${fmtNum(w.tokens.input + w.tokens.output)} · 学习日记 ${fmtNum((w.taskTokens?.input ?? 0) + (w.taskTokens?.output ?? 0))}（学习 ${w.taskTokens?.detail?.learn ?? 0} 次、日记 ${w.taskTokens?.detail?.diary ?? 0} 次` + ((w.taskTokens?.detail?.selfcheck ?? 0) > 0 ? `、探针 ${w.taskTokens.detail.selfcheck} 次` : '') + '）',
         na: notEnabled, degraded,
       }),
       kpiCard({
@@ -349,7 +349,7 @@ function renderWkStats(sw) {
       <div class="stat"><div class="k">说话率</div><div class="v">${c.speakRate == null ? '—' : c.speakRate}<small>%</small></div></div>
       <div class="stat"><div class="k">平均响应</div><div class="v">${c.avgModelMs == null ? '—' : fmtMs(c.avgModelMs)}<small>· 排除超时</small></div></div>
       <div class="stat"><div class="k">段数均值</div><div class="v">${c.avgLines ?? '—'}<small>· 仅已回</small></div></div>
-      <div class="stat"><div class="k">Tokens</div><div class="v">${fmtNum(t.input + t.output + (sw.taskTokens?.input ?? 0) + (sw.taskTokens?.output ?? 0))}<small>缓存 ${fmtNum(t.cacheRead)}${(sw.taskTokens?.runs ?? 0) > 0 ? ` · 任务 ${fmtNum((sw.taskTokens?.input ?? 0) + (sw.taskTokens?.output ?? 0))}` : ''}</small></div></div>
+      <div class="stat"><div class="k">Tokens</div><div class="v">${fmtNum(t.input + t.output + (sw.taskTokens?.input ?? 0) + (sw.taskTokens?.output ?? 0))}<small>缓存 ${fmtNum(t.cacheRead)}${(sw.taskTokens?.runs ?? 0) > 0 ? ` · 学习日记 ${fmtNum((sw.taskTokens?.input ?? 0) + (sw.taskTokens?.output ?? 0))}` : ''}</small></div></div>
       ${sw.search ? `<div class="stat"><div class="k">联网搜索</div><div class="v">${sw.search.granted ?? 0}<small>轮可搜 · 搜了 ${sw.search.searches ?? 0} 次</small></div></div>` : ''}
     </div>
     ${chips ? `<div class="stats-row2">本地拦截 ${c.skipped ?? 0} 次：${chips}</div>` : (c.skipped ? `<div class="stats-row2">本地拦截 ${c.skipped} 次（没花钱）</div>` : '')}`;
@@ -941,7 +941,7 @@ function currentProviderId() {
   return cfgState.providers[id] ? id : 'custom';
 }
 const currentProvider = () => cfgState.providers[currentProviderId()] ?? PROVIDER_FALLBACK;
-const draftKey = (direct) => (direct ? `direct:${currentProviderId()}` : 'zcode');
+const draftKey = () => `direct:${currentProviderId()}`;
 // 从表单读一组字段的当前值（不存在的元素不读——比如自定义供应商时档位格是静态的）
 function readDraft(defs) {
   const draft = {};
@@ -1130,7 +1130,7 @@ function renderModelCard() {
       ${subhead('直连', '群聊唤醒 · 学习 · 写日记')}
       <div id="cfg-provider-slot">${providerRows()}</div>
       ${renderRow([KEY_DEF])}
-      <div id="cfg-direct-chat-slot">${renderRow(chatTrioDirect(), modelDraft[draftKey(true)])}</div>
+      <div id="cfg-direct-chat-slot">${renderRow(chatTrioDirect(), modelDraft[draftKey()])}</div>
     </div>
   </div>`;
 }
@@ -1475,7 +1475,7 @@ async function applyConfig() {
     const rekeyed = patch['glmDirect.apiKey'] && patch['glmDirect.apiKey'] !== '****';
     const prov = patch['glmDirect.provider'] ?? cfgState.original?.glmDirect?.provider ?? 'zhipu';
     const willDirect = patchWillDirect(patch);
-    const route = willDirect ? `直连${directName(prov)}` : '经 ZCode';
+    const route = `直连${directName(prov)}`;
     // 动了直连这一段：适配器要重启才换，但日记不用——日记任务每次运行时现读配置（server.mjs 的日记直连分支）
     const directTouched = switching !== undefined || Object.keys(patch).some((k) => k.startsWith('glmDirect.'));
     // 动了搜索走哪家或搜索密钥：同样是重启后才换；搜索卡里显示的是配置里的值，适配器实际在跑的那家要等重启
@@ -2035,7 +2035,7 @@ async function loadOps() {
       ['状态', `<span class="send-ok">在线</span>`], ['PID', h.pid], ['运行时长', up >= 60 ? `${Math.floor(up / 60)} 小时 ${up % 60} 分` : `${up} 分钟`],
       ['模式', h.mode], ['WS 连 NapCat', h.patrol?.napcatConnected ? '✓ 已连接' : '✗ 未连接'],
       ['模型链路', transportText(h.patrol)],
-      ['运行方式', '直连（不经 ZCode，无工具面）'],
+      ['请求形态', 'OpenAI 兼容直连 · 默认不带工具'],
     ].map(([k, v]) => `<div class="side-card-row" style="display:flex;justify-content:space-between;padding:6px 0;font-size:11.5px;border-bottom:1px solid var(--line)"><span class="k" style="color:var(--dim)">${k}</span><span style="font-family:var(--mono);font-size:11px;color:#b9c9d1">${v}</span></div>`).join('');
     const w = h.quotas?.wakes, s = h.quotas?.says;
     // 每行带一条用量进度条（2026-12-23 第二轮）：左卡「进程」七行、这张卡只有三行文字，并排等高时下半张是空的。
@@ -2313,7 +2313,7 @@ async function loadAutomations() {
 function runStatusText(run, kind) {
   if (!run || run.status === 'error' && !run.error && !run.finishedAt) return '<span style="color:var(--mute)">还没跑过——点下面按钮开始第一次</span>';
   if (run.status === 'running') {
-    const how = '直连执行：读素材、一次出结果，通常几秒内到一两分钟';
+    const how = '直连执行：读素材、一次出结果，通常几秒到几十秒';
     return `<div><span class="bdg warnb">运行中 ${Math.round(run.elapsedMs / 1000)}s</span></div>
       <div style="font-size:11px;color:var(--mute);margin-top:4px">${kind === 'learn' ? how : '写今天的吐槽日记，几秒到一分钟'}——完成后自动刷新</div>`;
   }
@@ -2348,11 +2348,11 @@ async function triggerTask(kind) {
 }
 
 $('#am-learn-go').addEventListener('click', () => {
-  if (!confirm('立即学习？\n· 按配置页「学习任务模型」运行（有模型成本），读约 400 行积压消息\n· 产出行话候选，稍后去审阅页转正\n确定？')) return;
+  if (!confirm('立即学习？\n· 按配置页「脑子（模型）」卡里的直连模型运行（与聊天同一模型，消耗模型额度）\n· 从游标处读积压消息（一批最多 1200 行，下方卡片可看积压量）\n· 产出行话、记忆与名册候选，稍后去审阅页转正\n确定？')) return;
   triggerTask('learn');
 });
 $('#am-diary-go').addEventListener('click', () => {
-  if (!confirm('写今日日记？\n· 按配置页「日记任务模型」运行，一两分钟\n· 产物出现在下方日记列表\n确定？')) return;
+  if (!confirm('写今日日记？\n· 按配置页「脑子（模型）」卡里的直连模型运行（与聊天同一模型，消耗模型额度）\n· 通常几秒到一分钟，写好后出现在下方日记列表\n确定？')) return;
   triggerTask('diary');
 });
 $('#am-refresh').addEventListener('click', () => { loadAutomations().then(() => toast('已刷新')).catch((e) => toast(e.message)); });

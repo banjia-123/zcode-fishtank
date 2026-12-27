@@ -104,10 +104,10 @@
     <div class="nav-item" data-page="chattest">试聊台</div>
     <div class="nav-item" data-page="emoji">表情包</div>
     <div class="nav-item" data-page="ops">运维</div>
-    <div class="nav-item" data-page="automations">自动化任务</div>
+    <div class="nav-item" data-page="automations">学习与日记</div>
     <div class="nav-foot">
       <code>127.0.0.1:3201</code><br>
-      独立进程 · 零依赖 · 只读骨架<br>
+      独立进程 · 零依赖 · 仅本机访问<br>
       <span style="color:var(--mute)">本控制台不会结束 QQ 进程</span>
     </div>
   </nav>
@@ -337,7 +337,7 @@
       <div class="page-head">
         <div>
           <h1>试聊台</h1>
-          <div class="sub">直接和鱼对话——不进聊天记录 / 不占额度 / 不发出站；返回原始输出（含思考过程），改完 persona 立即试效果。⚠️ 完整隔离环境：不带长期记忆/行话/名册/便签——测人格语气可以，测记忆效果不行（记忆效果只能看群里真实表现）</div>
+          <div class="sub">直接和鱼对话——不进聊天记录 / 不发出站；返回原始输出（含思考过程），改完人格卡立即试效果。⚠️ 完整隔离环境：不带长期记忆/行话/名册/便签——测人格语气可以，测记忆效果不行（记忆效果只能看群里真实表现）</div>
         </div>
         <div class="page-actions">
           <button class="btn ghost" id="chattest-clear">清空对话</button>
@@ -349,7 +349,7 @@
           <div class="frow"><div class="flabel">消息</div><div><textarea id="chattest-text" maxlength="500" placeholder="想对她说什么就写什么（Ctrl+Enter 发送）"></textarea></div></div>
           <div class="frow"><div class="flabel"></div><div>
             <button class="btn primary" id="chattest-go">发送</button>
-            <span class="sub" id="chattest-hint">每轮都真调模型（按量计费），但不计入鱼的正式额度</span>
+            <span class="sub" id="chattest-hint">每轮都真调模型（消耗直连模型额度），但不计入鱼的唤醒与说话限额</span>
           </div></div>
         </div>
       </div>
@@ -410,12 +410,12 @@
         </div>
       </div>
     </div>
-    <!-- ================= 自动化任务（学习/日记按钮手动触发，模型在配置页设置） ================= -->
+    <!-- ================= 学习与日记（学习/日记按钮手动触发，模型在配置页设置） ================= -->
     <section class="page hidden" id="page-automations">
       <div class="page-head">
         <div>
-          <h1>自动化任务</h1>
-          <div class="sub" id="am-sub">学习 / 写日记为按钮手动触发——不按不跑；模型在配置页「脑子（模型）」组设置</div>
+          <h1>学习与日记</h1>
+          <div class="sub" id="am-sub">学习、写日记均由按钮手动触发——不按不跑；模型用配置页「脑子（模型）」卡里的同一组直连模型与密钥</div>
         </div>
         <div class="page-actions">
           <button class="btn ghost" id="am-refresh">刷新</button>
@@ -491,7 +491,7 @@
         <div class="card-body">
           <div style="font-size:10.5px;color:var(--mute);line-height:1.7;margin-bottom:10px">
             人工节奏（2026-11-28 裁决：无自动任务计划）——<b>建议每周至少备份一次</b>；下方状态行会显示距上次备份的天数，超过 3 天变警示色。
-            config.json 含密钥<b>明确不备</b>（盘坏后重配 token）。恢复步骤见 fish-adapter/README「备份与恢复」——游标必须与 chat.jsonl 成对恢复。
+            config.json 含密钥<b>明确不备</b>（盘坏后重配 token）。恢复步骤见 fish-adapter/README「备份与恢复」——游标必须与 logs/chat/ 日切片成对恢复。
           </div>
           <div style="display:flex;gap:8px;align-items:center">
             <button class="btn" id="bk-run">立即备份</button>

@@ -1705,7 +1705,7 @@ function apiTaskStatus() {
   const directModel = glmDirectReady(gStat)
     ? { providerId: `direct:${gStat.provider ?? 'zhipu'}`, modelId: String(gStat.model ?? ''), options: { reasoningLevel: String(gStat.reasoningEffort || '默认') } }
     : null;
-  const models = { learn: directModel, diary: directModel, selfcheck: null };
+  const models = { learn: directModel, diary: directModel };
   return { tasks: { runs, backlog, diaryBacklog, vocabMtime, models } };
 }
 
