@@ -670,5 +670,39 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   ok(nSent === 4 && nDailyDrop === 6 && obD.stats().dailyCount === 4, `CC2 并发 10 条抢每日上限 4 个名额：恰好 4 发 6 limit-daily、预占计数 4（不超发）`, JSON.stringify({ nSent, nDailyDrop, daily: obD.stats().dailyCount }));
 }
 
+// —— QQ 原生小黄豆发送通道（[小黄豆:名字] → OneBot face 段，独立于图片表情包 emojiGate）——
+{
+  const lastGroupMsg = () => [...calls].reverse().find((c) => c.cmd === 'send_group_msg')?.p.message;
+  // FC1 老格式 text 句尾小黄豆：剥掉标记、在文字末尾拼 face 段（同一条消息，id=182 笑哭）
+  let r = await outbound.processMessage({ text: '哈哈[小黄豆:笑哭]' }, meta('880', 'fc1.json'));
+  ok(r.action === 'sent' && JSON.stringify(lastGroupMsg()) === JSON.stringify([{ type: 'text', data: { text: '哈哈' } }, { type: 'face', data: { id: 182 } }]),
+    'FC1 句尾 [小黄豆:笑哭] 转成原生 face 段跟在文字后同条发出', JSON.stringify(lastGroupMsg()));
+  // FC2 新格式多行：小黄豆只跟在最后一条文字末尾，不单独成行、不在前面行出现
+  r = await outbound.processMessage({ lines: ['第一句正经的', '第二句收尾[小黄豆:doge]'] }, meta('880', 'fc2.json'));
+  ok(r.action === 'sent' && JSON.stringify(lastGroupMsg()) === JSON.stringify([{ type: 'text', data: { text: '第二句收尾' } }, { type: 'face', data: { id: 179 } }]),
+    'FC2 新格式 lines 里小黄豆挂末行发出（doge → id 179）', JSON.stringify(lastGroupMsg()));
+  // FC3 纯小黄豆无文字：不因 empty 丢弃，发一条只含 face 段的消息
+  r = await outbound.processMessage({ text: '[小黄豆:doge]' }, meta('880', 'fc3.json'));
+  ok(r.action === 'sent' && JSON.stringify(lastGroupMsg()) === JSON.stringify([{ type: 'face', data: { id: 179 } }]),
+    'FC3 纯小黄豆无文字也正常发出（不触发 empty 丢弃）', JSON.stringify(lastGroupMsg()));
+  // FC4 未知名字剥掉不泄漏字面 + 一条最多 1 个（跳过未知取首个合法，多余合法也剥掉）
+  r = await outbound.processMessage({ text: '好[小黄豆:不存在名][小黄豆:微笑][小黄豆:发呆]' }, meta('880', 'fc4.json'));
+  ok(r.action === 'sent' && JSON.stringify(lastGroupMsg()) === JSON.stringify([{ type: 'text', data: { text: '好' } }, { type: 'face', data: { id: 14 } }]),
+    'FC4 未知名字与多余小黄豆剥掉、只发首个合法小黄豆（微笑 id 14）', JSON.stringify(lastGroupMsg()));
+  r = await outbound.processMessage({ text: '哼[小黄豆:完全乱写]' }, meta('880', 'fc5.json'));
+  ok(r.action === 'sent' && JSON.stringify(lastGroupMsg()) === JSON.stringify([{ type: 'text', data: { text: '哼' } }]),
+    'FC5 全部小黄豆名字非法时按纯文字发，字面不泄漏', JSON.stringify(lastGroupMsg()));
+  // FC6 小黄豆记录在 speak.jsonl 的独立 face 字段，不占图片 emoji 字段（不进图片使用次数/冷却）
+  {
+    const speakPath = join(bridgeDirs(cfg).base, 'logs', 'speak.jsonl');
+    const tailLines = readFileSync(speakPath, 'utf8').trimEnd().split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const row = [...tailLines].reverse().find((x) => x.face === '微笑'); // fc4 那条带微笑 face 的记录
+    ok(!!row && !row.emoji, 'FC6 speak.jsonl 小黄豆记 face 字段、不污染图片 emoji 计数', JSON.stringify(row));
+  }
+  // FC7 质量闸图片标记 [表情: xxx.png] 与小黄豆互不误伤：写私藏图名仍按图片走（库内不存在的 .png 按旧规则剥标记）
+  r = await outbound.processMessage({ text: '看图[表情: test.png][小黄豆:doge]' }, meta('880', 'fc7.json'));
+  ok(r.action === 'sent' && lastGroupMsg().some((s) => s.type === 'face' && s.data.id === 179) && lastGroupMsg().some((s) => s.type === 'image'), 'FC7 图片表情包与小黄豆可同时挂在末条上', JSON.stringify(lastGroupMsg()));
+}
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);

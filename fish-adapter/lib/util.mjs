@@ -50,14 +50,14 @@ export function auditAlert(kind, rule, raw, chatKey = '') {
   try { appendFileSync(join(LOG_DIR, 'audit.log'), line + '\n'); } catch { /* 日志失败不阻断 */ }
 }
 
-// QQ 小黄豆 face 段 → [表情:名字]（2026-12-27 起；原先一律写 [表情]，鱼分不清对方在笑哭还是生气）。
-// 刻意保留「表情」前缀：质量闸的标记剥离正则（FISH_MARK_RE）会整段摘掉 [表情…]，不计入句长判定。
-// 查不到编号时先看段自带的 name，再没有才回退成旧的 [表情]，保证非空占位语义不变。
+// QQ 小黄豆 face 段 → [小黄豆:名字]（2026-12-27 晚由 [表情:名字] 改为独立前缀：与出站私藏图片标记
+// [表情: 文件名.png] 彻底分开，模型不会把别人的小黄豆照抄成 [表情:笑哭] 而被图片提取器当图名剥掉）。
+// 保留「小黄豆」标签前缀也便于质量闸标记剥离识别；查不到名字时回退 [小黄豆]（非空占位语义不变）。
 function faceLabel(data) {
   const id = String(data?.id ?? '');
   const raw = FACE_NAMES[id] ?? (typeof data?.name === 'string' ? data.name.trim() : '');
   const name = String(raw ?? '').replace(/[\[\]\r\n]/g, '').trim().slice(0, 12);
-  return name ? `[表情:${name}]` : '[表情]';
+  return name ? `[小黄豆:${name}]` : '[小黄豆]';
 }
 
 // OneBot v11 message → 纯文本（段数组为主，兼容 CQ 码字符串格式）

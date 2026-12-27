@@ -80,7 +80,7 @@ function rule(id, tag, severity, hint, expr, exclude, rate) {
 }
 
 /** 适配器占位标记：表情 / 图片 / 协议标记，判定前整段摘掉。普通中文方括号（【】与文字 [1]）不受影响。 */
-const FISH_MARK_RE = /\[(?:表情|图片|SILENT|face)[^\]\n]{0,80}\]|\[[^\]\n]{0,60}\.(?:png|jpe?g|gif|webp)\]/gi;
+const FISH_MARK_RE = /\[(?:表情|小黄豆|图片|SILENT|face)[^\]\n]{0,80}\]|\[[^\]\n]{0,60}\.(?:png|jpe?g|gif|webp)\]/gi;
 
 /**
  * 句子结束标志：全角标点、波浪号和换行。故意不认 ASCII 的 ! ? 和省略号——

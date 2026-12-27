@@ -9,6 +9,7 @@ import { isBusy } from './inbound.mjs';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { bridgeDirs } from './bridge.mjs';
+import { FACE_NAMES } from './qface-names.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (min, max) => min + Math.random() * (max - min);
@@ -27,6 +28,26 @@ const EMOJI_SHORT = /\[([^\[\]]{1,40}\.(?:jpe?g|png|gif|webp))\]/gi;
 // 括号，两条字面漏出站）。正则放宽为"开括号+图名"即可，前瞻要求图名后紧跟闭括号/空白/行尾/中文标点
 // （防"（xx.jpg 的梗）"这类括号内引用被误转——图名后紧跟非空白才保留）；剥除时完整括号优先，半开退而剥
 const EMOJI_SHORT_FULL = /（([^（）]{1,40}\.(?:jpe?g|png|gif|webp))(?=）|[\n\r]|$|[，。！？；、])/g;
+
+// —— QQ 原生小黄豆（face 段，2026-12-27 晚新增）：与私藏图片表情包分开的独立标记 [小黄豆:名字] ——
+// 模型在正文句尾写 [小黄豆:笑哭] → 剥掉标记、反查官方中文名对应 QSid，转成 OneBot { type:'face' } 段
+// 跟在最后一条文字后面一起发出（同一条消息，不另发图片气泡）。一条回复最多发 1 个小黄豆；
+// 不认识的名字或第二个及以后的小黄豆一律剥掉字面、记日志，绝不漏 [小黄豆:…] 字面到群里。
+// 不占私藏图片的 emojiGate / 同图冷却额度（那是管图片刷屏的，小黄豆是文字标点级的轻点缀）。
+const FACE_MARK = /\[小黄豆[:：]\s*([^\]]{1,20}?)\s*\]/g;
+const FACE_ID_BY_NAME = new Map(Object.entries(FACE_NAMES).map(([id, name]) => [name, Number(id)]));
+function extractFaceMark(rawText) {
+  const raw = String(rawText ?? '');
+  const hits = raw.includes('[') ? [...raw.matchAll(FACE_MARK)] : [];
+  let pick = null, ignored = 0;
+  for (const m of hits) {
+    const id = FACE_ID_BY_NAME.get(m[1].trim());
+    if (id != null && !pick) pick = { id, name: m[1].trim() };
+    else ignored += 1;
+  }
+  const text = raw.replace(FACE_MARK, '').replace(/[ \t]{2,}/g, ' ').trim();
+  return { text, pick, ignored };
+}
 
 // 表情文件名 → 库内绝对路径；不合法/不存在返回 null（降级纯文本）
 function resolveEmojiFile(cfg, name) {
@@ -219,12 +240,13 @@ export function sameSuffixRecentlyUsed(cfg, chatKey, suffix, cooldownSec, now = 
 
 // 发言记录（v3 §8.2 feedback 迭代基础）：鱼每次成功发言追加一行，供"像人/像AI"标注
 // emojiPath：随行的表情绝对路径（记 basename）——控制台表情包页"使用次数/从未使用"的数据源（G2 起累积）
-function recordSpeak(cfg, chatKey, text, source, emojiPath) {
+function recordSpeak(cfg, chatKey, text, source, emojiPath, faceName = null) {
   try {
     const dir = join(bridgeDirs(cfg).base, 'logs');
     appendFileSync(join(dir, 'speak.jsonl'), JSON.stringify({
       ts: new Date().toISOString(), chat: chatKey, text: text.slice(0, 500), source,
       ...(emojiPath ? { emoji: basename(emojiPath) } : {}),
+      ...(faceName ? { face: faceName } : {}), // 小黄豆单列 face 字段：不进 emoji 字段，避免污染图片条数闸与使用统计
     }) + '\n', 'utf8');
   } catch (e) {
     // 记录失败不阻断发送，但必须留痕——静默吞掉 = 表情统计/同图冷却的数据源无声消失
@@ -398,18 +420,25 @@ export function createOutbound(cfg, onebot, inboundState) {
     let textLines;
     let truncated = 0;
     let inlineEmoji = null; // 行内标记兜底提取的结果（isNew 分支赋值；sticker 字段显式给出时仍优先）
+    let facePick = null, faceIgnored = 0; // QQ 小黄豆（face 段）：独立于图片表情包 emojiPath 的第二条轻表情通道
     if (isNew) {
+      // 先剥小黄豆标记并记下首个合法小黄豆（图片标记留在各行里按原逻辑提取）
+      const faceLines = batch.lines.map((s) => {
+        const f = extractFaceMark(String(s ?? ''));
+        if (!facePick && f.pick) facePick = f.pick;
+        faceIgnored += f.ignored;
+        return f.text;
+      });
       // 行内标记兜底提取（2026-11-28）：模型把表情写在 lines 里（而非 sticker 字段）是常态——
       // 此前新格式只认 sticker 字段，行内 [表情: xxx]/[xxx.ext]/（xxx.ext）一律只剥不转图，图静默丢失
       // （11-28 实战：全角括号三连漏字面）。先提取后剥除；sticker 字段显式给出时仍优先（含非法降级语义）
-      for (const s of batch.lines) {
-        const t = String(s);
+      for (const t of faceLines) {
         for (const m of [...t.matchAll(EMOJI_MARK), ...t.matchAll(EMOJI_SHORT), ...t.matchAll(EMOJI_SHORT_FULL)]) {
           const p = resolveEmojiFile(cfg, m[1].trim());
           if (p && !inlineEmoji) inlineEmoji = p;
         }
       }
-      const wanted = batch.lines.filter((s) => typeof s === 'string' && s.trim()).map((s) => stripEmojiMarks(String(s).trim(), cfg)).filter(Boolean);
+      const wanted = faceLines.filter((s) => s.trim()).map((s) => stripEmojiMarks(s, cfg)).filter(Boolean);
       if (wanted.length > 5) {
         truncated += wanted.length - 5;
         log('outbound', `WARN outbound lines-overflow n=${wanted.length} kept=5 [${source}]`);
@@ -421,7 +450,9 @@ export function createOutbound(cfg, onebot, inboundState) {
       textLines = kept;
       joinedRaw = kept.join('\n');
     } else {
-      joinedRaw = String(batch.text ?? '');
+      const fx = extractFaceMark(String(batch.text ?? ''));
+      facePick = fx.pick; faceIgnored = fx.ignored;
+      joinedRaw = fx.text;
     }
     const emoji0 = isNew
       ? { text: joinedRaw, emojiPath: batch.sticker != null ? resolveEmojiFile(cfg, batch.sticker) : inlineEmoji }
@@ -436,6 +467,7 @@ export function createOutbound(cfg, onebot, inboundState) {
         })();
     let text = emoji0.text;
     let emojiPath = emoji0.emojiPath;
+    if (faceIgnored > 0) log('outbound', `face mark ignored n=${faceIgnored}（未知小黄豆名字或超过 1 个上限的多余小黄豆已剥标记） [${source}]`);
     // 新格式 sticker 校验失败的降级日志（字段非法/文件不在库内 → 纯文本发）
     if (isNew && batch.sticker != null && !emojiPath) {
       log('outbound', `WARN outbound sticker 非法已忽略: ${String(batch.sticker).slice(0, 40)} [${source}]`);
@@ -494,7 +526,7 @@ export function createOutbound(cfg, onebot, inboundState) {
       text = beforeSuffix;
     }
 
-    if (!text.trim() && !emojiPath) return drop('empty');
+    if (!text.trim() && !emojiPath && !facePick) return drop('empty');
 
     // ② [SILENT] 过滤（对整段——模型可能两种格式都写）
     if (SILENT_MARK.test(text) || SILENT_BARE.test(text)) return drop('silent');
@@ -642,6 +674,7 @@ export function createOutbound(cfg, onebot, inboundState) {
       if (!segments.length && text.trim()) segments = [text.trim().slice(0, maxChars)];
     }
     const emojiSeg = emojiPath ? { type: 'image', data: { file: 'file:///' + emojiPath.replace(/\\/g, '/') } } : null;
+    const faceSeg = facePick ? { type: 'face', data: { id: facePick.id } } : null;
     // 引用目标（S1.2）：新格式 reply_to 优先（D15 校验：纯数字 15~20 位，非法则 WARN 忽略），回落文件名正则（老行为）
     let replyToId = null;
     const replyCandidate = isNew && batch.reply_to != null ? String(batch.reply_to) : String(meta.replyToMessageId ?? '');
@@ -660,11 +693,12 @@ export function createOutbound(cfg, onebot, inboundState) {
     // 干跑（控制台测试发送预检）：⓪-⑤ 四道闸 + ⑥ 分段全部走完后原路返回——
     // 不发送、不扣任何额度（计数器变更全在真发成功之后，⓪-⑤ 只读），预检结论与真发一致
     if (meta.dryRun === true) {
-      log('outbound', `dry-run → ${chatKey} segments=${segments.length || (emojiSeg ? 1 : 0)}${emojiPath ? ' +emoji' : ''} [${source}]`);
+      log('outbound', `dry-run → ${chatKey} segments=${segments.length || (emojiSeg || faceSeg ? 1 : 0)}${emojiPath ? ' +emoji' : ''}${facePick ? ' +face' : ''} [${source}]`);
       return {
         action: 'dry-run',
-        segments: segments.length || (emojiSeg ? 1 : 0),
+        segments: segments.length || (emojiSeg || faceSeg ? 1 : 0),
         emoji: emojiPath ? true : null,
+        face: facePick ? facePick.name : null,
         replyTo: replyToId,
         truncated,
       };
@@ -700,8 +734,10 @@ export function createOutbound(cfg, onebot, inboundState) {
       let r = null;
       let sent = 0;
       let lastErr = null;
-      if (!segments.length && emojiSeg) {
-        const message = [emojiSeg];
+      if (!segments.length && (emojiSeg || faceSeg)) {
+        const message = [];
+        if (faceSeg) message.push(faceSeg);
+        if (emojiSeg) message.push(emojiSeg);
         if (replyToId != null) message.unshift({ type: 'reply', data: { id: replyToId } });
         r = await sendMsg(message);
         if (r && r.status === 'ok') sent = 1; else lastErr = r;
@@ -711,7 +747,7 @@ export function createOutbound(cfg, onebot, inboundState) {
           // 下限 1500ms 同旧算法（防洪节奏不变）；typingSecPerChar=0 可热切回旧随机
           if (i > 0) await sleep(typingDelayMs(segments[i - 1], typingSecPerChar()));
           const message = [{ type: 'text', data: { text: segments[i] } }];
-          if (i === segments.length - 1 && emojiSeg) message.push(emojiSeg);
+          if (i === segments.length - 1) { if (faceSeg) message.push(faceSeg); if (emojiSeg) message.push(emojiSeg); }
           if (i === 0 && replyToId != null) message.unshift({ type: 'reply', data: { id: replyToId } }); // 引用只挂首条
           r = await sendMsg(message);
           if (!r || r.status !== 'ok') { lastErr = r; break; }
@@ -724,8 +760,8 @@ export function createOutbound(cfg, onebot, inboundState) {
       if (sent > 0) {
         const partial = sent < (segments.length || 1) ? `${sent}/${segments.length || 1}` : null;
         if (partial) log('outbound', `WARN outbound partial ${partial} chat=${chatKey} err=${JSON.stringify(lastErr).slice(0, 120)} [${source}]`);
-        recordSpeak(cfg, chatKey, text, source, emojiPath);
-        log('outbound', `sent → ${chatKey} (${isReply ? 'reply' : 'proactive'} daily=${dailyCount} lines=${sent}${partial ? ` partial=${partial}` : ''}${truncated ? ` truncated=${truncated}` : ''}${emojiPath ? ' +emoji' : ''}) [${source}]`);
+        recordSpeak(cfg, chatKey, text, source, emojiPath, facePick ? facePick.name : null);
+        log('outbound', `sent → ${chatKey} (${isReply ? 'reply' : 'proactive'} daily=${dailyCount} lines=${sent}${partial ? ` partial=${partial}` : ''}${truncated ? ` truncated=${truncated}` : ''}${emojiPath ? ' +emoji' : ''}${facePick ? ` +face:${facePick.name}` : ''}) [${source}]`);
         return { action: 'sent', truncated, inboxFile };
       }
       log('outbound', `onebot send failed: ${JSON.stringify(lastErr).slice(0, 200)} [${source}]`);
