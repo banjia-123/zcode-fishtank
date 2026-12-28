@@ -476,8 +476,9 @@
           <div class="card-head"><h2>进程</h2><span class="hint" id="ops-proc-hint"></span></div>
           <div class="card-body" id="ops-proc"></div>
         <div class="card-body" style="border-top:1px solid var(--line);padding-top:10px">
-          <button class="btn danger" id="ops-shutdown">关闭控制台</button>
-          <span class="send-meta" style="margin-left:8px">关的是控制台进程；鱼若在线会<b>先自动下线</b>再退出。崩溃/强杀不影响鱼。桌面图标可随时拉起。</span>
+          <button class="btn" id="ops-shutdown">关闭控制台</button>
+          <button class="btn danger" id="ops-shutdown-fish" style="margin-left:8px">下线并关闭控制台</button>
+          <span class="send-meta" style="margin-left:8px">「关闭控制台」只退控制台进程、<b>鱼继续在线</b>；红色按钮才让鱼先下线再一起关。崩溃/强杀不影响鱼。桌面图标可随时拉起。</span>
         </div>
         </div>
         <div class="card">

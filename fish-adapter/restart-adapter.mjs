@@ -1,6 +1,6 @@
-// 重启 fish-adapter：杀旧进程（命令行含 adapter.mjs）→ 重新拉起 → 等 /health 就绪
+// 重启 fish-adapter：杀旧进程（命令行含 adapter.mjs）→ 重新拉起 → 等 /health 就绪 + NapCat WS 真连上
 // 用法：node restart-adapter.mjs [--json]
-//   --json：结果走 stdout JSON（控制台 spawn 用），stage 枚举 stop_old / spawn / health_check / ready
+//   --json：结果走 stdout JSON（控制台 spawn 用），stage 枚举 stop_old / spawn / health_check / napcat / ready
 // 注意：匹配条件是 adapter.mjs——cwd 不在命令行里，别用 'fish-adapter' 匹配（踩过的坑）
 import { execFileSync, spawn } from 'node:child_process';
 import { get } from 'node:http';
@@ -89,6 +89,31 @@ const waitHealth = (port, timeoutMs) => new Promise((resolve) => {
 });
 if (!(await waitHealth(PORT, 10_000))) die('health_check', `/health 10s 内未就绪（看 logs/adapter.log 排查 boot 失败原因）`);
 
-emit({ ok: true, pid: child.pid, stage: 'ready', ms: Date.now() - T0 },
-  `fish-adapter 已重启 pid=${child.pid}（${Date.now() - T0}ms 就绪，boot 日志见 logs/adapter.log）`);
+// ④ 假就绪补丁（2026-12-28 顾问 A3）：/health 只代表 HTTP 端口起来了，onebot.start() 在 listen 回调里才发起、
+// WS 连不上也不挡 boot。必须再确认 /stats 的 patrol.napcatConnected === true（非巡逻模式不要求 WS），鱼才算真在线。
+const waitNapcat = (port, timeoutMs) => new Promise((resolve) => {
+  const t0 = Date.now();
+  const retry = () => (Date.now() - t0 > timeoutMs ? resolve(false) : setTimeout(tryOnce, 500));
+  const tryOnce = () => {
+    const req = get({ host: '127.0.0.1', port, path: '/stats', timeout: 1500 }, (res) => {
+      let s = '';
+      res.on('data', (c) => { s += c; });
+      res.on('end', () => {
+        let j = null;
+        try { j = JSON.parse(s); } catch { /* 半截响应，下轮重试 */ }
+        if (j?.ok && (j.patrol?.enabled === false || j.patrol?.napcatConnected === true)) resolve(true);
+        else retry();
+      });
+    });
+    req.on('error', retry);
+    req.on('timeout', () => { req.destroy(); retry(); });
+  };
+  tryOnce();
+});
+if (!(await waitNapcat(PORT, 10_000))) {
+  die('napcat', `/health 已过但 /stats 显示 NapCat 10s 内未连上（进程在跑、鱼未上线；查 logs/adapter.log 与 NapCat 状态）`);
+}
+
+emit({ ok: true, pid: child.pid, stage: 'ready', napcatConnected: true, ms: Date.now() - T0 },
+  `fish-adapter 已重启 pid=${child.pid}（${Date.now() - T0}ms 就绪，NapCat 已连接，boot 日志见 logs/adapter.log）`);
 logOp('restart', true, { actor: ACTOR, ms: Date.now() - T0, detail: { pid: child.pid } });

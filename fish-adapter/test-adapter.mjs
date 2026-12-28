@@ -12,6 +12,7 @@ import { writeFileSync, mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { get as httpGet } from 'node:http';
 
 let pass = 0, fail = 0;
 function ok(cond, name, detail = '') {
@@ -119,6 +120,19 @@ const spawnAdapter = (cfg) => {
     ok(j3.ok === true && j3.pid > 0 && j3.mode === 'file-bridge' && j3.patrol?.enabled === false, 'AD3 /stats 结构（pid/mode/patrol.enabled）', JSON.stringify(j3).slice(0, 120));
     // 无巡逻链路 → quotas.wakes 为 null（合理降级）；says（出站额度）任何模式都有
     ok(j3.quotas?.says != null && j3.quotas?.wakes === null, 'AD3b /stats 额度快照：says 恒有、wakes 在无巡逻模式降级为 null', JSON.stringify(j3.quotas ?? null).slice(0, 100));
+
+    // AD3c Host 头校验（防 DNS rebinding 读群号）：自定义 Host: evil.example.com → /stats 与 /health 都 403；Host: localhost:<port> 放行
+    const httpGetHost = (p, hostHeader) => new Promise((resolve) => {
+      const rq = httpGet({ host: '127.0.0.1', port: PORT, path: p, headers: { Host: hostHeader }, timeout: 2000 }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      rq.on('error', () => resolve(0));
+    });
+    const [evilStats, evilHealth, localStats] = await Promise.all([
+      httpGetHost('/stats', 'evil.example.com'), httpGetHost('/health', 'evil.example.com:3200'), httpGetHost('/stats', `localhost:${PORT}`),
+    ]);
+    ok(evilStats === 403 && evilHealth === 403 && localStats === 200, 'AD3c /stats 与 /health 拒绝非环回 Host（403），放行 localhost', JSON.stringify({ evilStats, evilHealth, localStats }));
 
     // /outbound/test 鉴权闸：无 token → 403 E_TOKEN（不进出站链）
     const r4 = await fetch(`http://127.0.0.1:${PORT}/outbound/test`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });

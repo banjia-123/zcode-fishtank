@@ -1348,15 +1348,19 @@ function apiOps() {
   return { ops: { state: 'ready', items: r.rows.slice(-20).reverse() } };
 }
 
-// POST /api/actions/shutdown {confirm:'SHUTDOWN'}：关闭控制台（联动语义=主动关才下线鱼：
-// 适配器在线时先走 offline 全家桶，再退出自己。SIGTERM/强杀/崩溃路径完全不碰鱼——安全铁律）
+// POST /api/actions/shutdown {confirm:'SHUTDOWN', offlineFish?}：关闭控制台
+// 2026-12-28 起默认只退出控制台自己、不动在线的鱼（顾问 A2：原先重启控制台点红按钮就连鱼一起下线，全靠人记纪律）；
+// 只有显式传 offlineFish:true（运维页单独的「下线并关闭控制台」红色按钮）才先走 offline 全家桶再退出。
+// SIGTERM/强杀/崩溃路径始终不碰鱼（安全铁律）。
 async function apiShutdown(body) {
   if (body.confirm !== 'SHUTDOWN') throw httpErr(400, 'E_BAD_PARAM', 'confirm 必须是 SHUTDOWN（关闭控制台不可逆，二次确认）');
   let fishOffline = false;
-  const st = await fetchAdapter('/stats', 1500);
-  if (st && st.status === 200 && st.body?.ok) {
-    const off = await apiModeAction({ target: 'offline', confirm: 'OFFLINE' });
-    fishOffline = Boolean(off.ok);
+  if (body.offlineFish === true) {
+    const st = await fetchAdapter('/stats', 1500);
+    if (st && st.status === 200 && st.body?.ok) {
+      const off = await apiModeAction({ target: 'offline', confirm: 'OFFLINE' });
+      fishOffline = Boolean(off.ok);
+    }
   }
   logConsoleOp('shutdown', { fishOffline });
   // 响应发出后延迟退出（给前端留收包时间）；exit 前不再做任何事

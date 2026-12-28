@@ -372,6 +372,13 @@ const server = createServer((req, res) => {
   });
   req.on('end', async () => {
     try {
+      // Host 头校验（2026-12-28 顾问 A1）：/health 与 /stats 只认环回 Host——防浏览器开恶意页经 DNS rebinding
+      // 用 evil.com 域名读本机端口，把 health.groups（群号）与 buffers.chatKey（私聊号）读走。端口不绑死（测试用随机端口）
+      if (req.method === 'GET' && (req.url === '/health' || req.url === '/stats')
+        && !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(String(req.headers.host ?? ''))) {
+        res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify({ ok: false, code: 'E_FORBIDDEN_HOST' }));
+        return;
+      }
       if (req.method === 'GET' && req.url === '/health') {
         res.writeHead(200).end('ok');
         return;

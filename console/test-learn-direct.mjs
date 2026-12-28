@@ -4,7 +4,9 @@
 // 跑法：node test-learn-direct.mjs，退出码 0 = 全过
 import { existsSync, mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { acquireLock, releaseLock } from '../fish-adapter/lib/review-lock.mjs';
 import { applyLearnResult, atomicWrite, buildLearnPrompt, memoryFactsOf, mergeLearnResult, parseLearnReply, collectLearnMaterial, runLearnDirect, serializeEntriesFile } from './learn-direct.mjs';
 
 let pass = 0, fail = 0;
@@ -317,6 +319,30 @@ const sse = (frames) => {
   try { atomicWrite(d, 'x'); } catch (e) { err3 = e.code || e.message; }
   ok(err3 !== '' && !existsSync(d + '.tmp') && existsSync(join(d, 'inner')), 'L9n 改名失败：抛错、临时文件清掉、目标原样', err3);
   rmSync(P3.dir, { recursive: true, force: true });
+}
+
+// ── L10 review.lock 互斥（2026-12-28 顾问 A4）：审阅持锁期间学习落盘整体拒绝且不碰文件；放锁后恢复正常；异常路径也放锁 ──
+{
+  const dir = mkdtempSync(join(tmpdir(), 'learn-lock-test-'));
+  mkdirSync(join(dir, 'memory'), { recursive: true });
+  mkdirSync(join(dir, 'emojis'), { recursive: true });
+  const vp = join(dir, 'memory', 'vocab.json');
+  writeFileSync(vp, serializeEntriesFile({ entries: [{ word: '旧词', meaning: 'x', status: 'confirmed' }] }));
+  const emptyMerged = { addVocab: [{ word: '新词', meaning: 'y', status: 'candidate' }], addRoster: [], nickUpdates: [], memoryLines: [], emojiAdds: {}, skipped: [] };
+  const lockErr = acquireLock();
+  ok(lockErr === null, 'L10a 前提：测试能拿到 review.lock', String(lockErr));
+  try {
+    let e1 = '';
+    try { applyLearnResult({ fishpond: dir, merged: emptyMerged, cursor: { date: '2026-01-02', line: 1 } }); } catch (e) { e1 = e.message; }
+    ok(e1.includes('审阅锁被占用') && JSON.parse(readFileSync(vp, 'utf8')).entries.length === 1 && !existsSync(join(dir, 'memory', '.learner-cursor')),
+      'L10b 锁被占：落盘整笔拒绝、数据文件与游标原样未动', e1);
+  } finally { releaseLock(); }
+  ok(!existsSync(join(dirname(dirname(fileURLToPath(import.meta.url))), 'fish-adapter', 'state', 'review.lock')),
+    'L10c 放锁后 review.lock 文件已清除');
+  applyLearnResult({ fishpond: dir, merged: emptyMerged });
+  ok(JSON.parse(readFileSync(vp, 'utf8')).entries.length === 2 && acquireLock() === null, 'L10d 放锁后正常落盘，且锁已归还（可再次获取）');
+  releaseLock();
+  rmSync(dir, { recursive: true, force: true });
 }
 
 console.log(`\n${fail === 0 ? 'ALL PASS' : 'FAILED'}：${pass} 通过 / ${fail} 失败`);

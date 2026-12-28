@@ -354,7 +354,8 @@ maxPerDay }, todayRewrites }`，控制台卡片顶部显示的就是它——适
    `fish-adapter/`、`console/`、`fishpond/`（部署区）。改代码的固定流程：
    **仓库副本改 → `cp` 绝对路径同步部署区 → 重启 → 验证 → commit**。
    ① cp 一律用绝对路径（相对路径在 PowerShell 下会被吃掉一层）；② 严禁直接改部署区
-   （下次同步会被仓库副本覆盖丢失）。
+   （下次同步会被仓库副本覆盖丢失）。同步后可在仓库根跑 `node sync-check.mjs`（只读逐字节比对
+   代码文件，绝不自动 cp；有缺失/不同退出码 1）确认双目录一致。
 2. **全套测试在部署区跑全绿**：以部署区 `fish-adapter` / `console` 下 `node test-*.mjs` 全绿为准（部署目录布局一致）。
 3. **测试隔离**：测试经 `test-setup.mjs` 把 `FISH_ADAPTER_ROOT` 指向一次性临时目录；
    测试端口专用 3296 / 3297 / 3298 / 3299（避开生产 3200/3201 与 NapCat 3000/3001）。假端点与假 NapCat 用随机端口。

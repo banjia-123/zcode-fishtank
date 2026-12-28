@@ -14,6 +14,7 @@ import { readFileSync, readdirSync, statSync, writeFileSync, renameSync, unlinkS
 import { join } from 'node:path';
 import { callChat } from './diary-direct.mjs';
 import { readLearnerCursor, sliceDates, sliceLineCount, slicePath, writeLearnerCursor } from './chat-slices.mjs';
+import { acquireLock, releaseLock } from '../fish-adapter/lib/review-lock.mjs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const normWord = (s) => String(s ?? '').trim().toLowerCase();
@@ -223,51 +224,60 @@ export function atomicWrite(file, data) {
 // 全部写成功才推游标。中途失败重跑是安全的——vocab / 名册再合并时"已收录 / 已登记"会跳过，记忆候选靠 memoryFacts
 // 去重，表情靠索引现状，所以已经写进去的不会被写第二遍。现状一律以落盘时读到的文件为准。
 // writeFile 可注入（测试模拟"写到一半失败"）。返回写了哪些文件（进任务流水），结构与此前一致
+// 全程持 review.lock（2026-12-28 顾问 A4）：与 memory-review --apply 人工审阅互斥——原先落盘前若主人刚好批准条目，
+// 本函数锁外读到的旧状态后写回去，会把刚 confirmed 的条目覆盖回 candidate（或盖掉刚加的候选）。锁内重读现状再合并。
+// 锁被占直接抛错（游标未推进、未写任何文件，上层记 error 可安全重跑），finally 必放锁。
 export function applyLearnResult({ fishpond, merged, cursor = null, writeFile = atomicWrite }) {
-  const wrote = [];
-  const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
-  if (merged.addVocab.length) {
-    const p = join(fishpond, 'memory', 'vocab.json');
-    const v = readJson(p);
-    v.entries.push(...merged.addVocab);
-    writeFile(p, serializeEntriesFile(v));
-    wrote.push({ file: 'memory/vocab.json', added: merged.addVocab.length });
-  }
-  if (merged.addRoster.length || merged.nickUpdates.length) {
-    const p = join(fishpond, 'memory', 'roster.json');
-    const r = readJson(p);
-    r.entries.push(...merged.addRoster);
-    // 改名：按 uid 在"落盘时读到的"名册里找到条目再改。merge 递出来的是素材收集时那份对象里的引用，改它不会进文件
-    //（2026-12-19 修：此前改名并没有真的写进名册，流水里却记着改名数）。期间被转正的条目不动（铁律：confirmed 逐字节不动）
-    let renamed = 0;
-    for (const u of merged.nickUpdates) {
-      const target = r.entries.find((e) => String(e.uid) === String(u.entry.uid));
-      if (!target) { merged.skipped.push(`nickChange:${u.entry.nick}→${u.nick}（落盘时名册里已没有此人）`); continue; }
-      if (target.status === 'confirmed') { merged.skipped.push(`nickChange:${target.nick}→${u.nick}（期间已转正，条目不动）`); continue; }
-      target.nick = u.nick;
-      renamed++;
+  const lockErr = acquireLock();
+  if (lockErr) throw new Error(`审阅锁被占用，本次学习未落盘（可稍后重试）：${lockErr}`);
+  try {
+    const wrote = [];
+    const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
+    if (merged.addVocab.length) {
+      const p = join(fishpond, 'memory', 'vocab.json');
+      const v = readJson(p);
+      v.entries.push(...merged.addVocab);
+      writeFile(p, serializeEntriesFile(v));
+      wrote.push({ file: 'memory/vocab.json', added: merged.addVocab.length });
     }
-    writeFile(p, serializeEntriesFile(r));
-    wrote.push({ file: 'memory/roster.json', added: merged.addRoster.length, renamed });
+    if (merged.addRoster.length || merged.nickUpdates.length) {
+      const p = join(fishpond, 'memory', 'roster.json');
+      const r = readJson(p);
+      r.entries.push(...merged.addRoster);
+      // 改名：按 uid 在"落盘时读到的"名册里找到条目再改。merge 递出来的是素材收集时那份对象里的引用，改它不会进文件
+      //（2026-12-19 修：此前改名并没有真的写进名册，流水里却记着改名数）。期间被转正的条目不动（铁律：confirmed 逐字节不动）
+      let renamed = 0;
+      for (const u of merged.nickUpdates) {
+        const target = r.entries.find((e) => String(e.uid) === String(u.entry.uid));
+        if (!target) { merged.skipped.push(`nickChange:${u.entry.nick}→${u.nick}（落盘时名册里已没有此人）`); continue; }
+        if (target.status === 'confirmed') { merged.skipped.push(`nickChange:${target.nick}→${u.nick}（期间已转正，条目不动）`); continue; }
+        target.nick = u.nick;
+        renamed++;
+      }
+      writeFile(p, serializeEntriesFile(r));
+      wrote.push({ file: 'memory/roster.json', added: merged.addRoster.length, renamed });
+    }
+    if (merged.memoryLines.length) {
+      const p = join(fishpond, 'memory', 'candidates.md');
+      const t = readFileSync(p, 'utf8');
+      writeFile(p, (t.endsWith('\n') ? t : t + '\n') + merged.memoryLines.join('\n') + '\n');
+      wrote.push({ file: 'memory/candidates.md', added: merged.memoryLines.length });
+    }
+    if (Object.keys(merged.emojiAdds).length) {
+      const p = join(fishpond, 'emojis', 'index.json');
+      const idx = readJson(p);
+      Object.assign(idx, merged.emojiAdds);
+      writeFile(p, JSON.stringify(idx, null, 1) + '\n');
+      wrote.push({ file: 'emojis/index.json', added: Object.keys(merged.emojiAdds).length });
+    }
+    if (cursor) {
+      writeLearnerCursor(fishpond, cursor); // 本来就是原子写（chat-slices.mjs）
+      wrote.push({ file: 'memory/.learner-cursor', to: `${cursor.date}:${cursor.line}` });
+    }
+    return wrote;
+  } finally {
+    releaseLock();
   }
-  if (merged.memoryLines.length) {
-    const p = join(fishpond, 'memory', 'candidates.md');
-    const t = readFileSync(p, 'utf8');
-    writeFile(p, (t.endsWith('\n') ? t : t + '\n') + merged.memoryLines.join('\n') + '\n');
-    wrote.push({ file: 'memory/candidates.md', added: merged.memoryLines.length });
-  }
-  if (Object.keys(merged.emojiAdds).length) {
-    const p = join(fishpond, 'emojis', 'index.json');
-    const idx = readJson(p);
-    Object.assign(idx, merged.emojiAdds);
-    writeFile(p, JSON.stringify(idx, null, 1) + '\n');
-    wrote.push({ file: 'emojis/index.json', added: Object.keys(merged.emojiAdds).length });
-  }
-  if (cursor) {
-    writeLearnerCursor(fishpond, cursor); // 本来就是原子写（chat-slices.mjs）
-    wrote.push({ file: 'memory/.learner-cursor', to: `${cursor.date}:${cursor.line}` });
-  }
-  return wrote;
 }
 
 // 纯逻辑：vocab / roster 的序列化——与现有文件同款（1 空格骨架缩进、entries 条目各占一行紧凑 JSON，

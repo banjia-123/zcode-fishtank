@@ -2110,14 +2110,13 @@ $('#ops-refresh').addEventListener('click', () => { loadOps().then(() => toast('
 $('#ops-open-logs').addEventListener('click', () => {
   api('/api/actions/open-logs', { method: 'POST', body: {} }).catch((e) => toast(e.message));
 });
-$('#ops-shutdown').addEventListener('click', async () => {
-  const online = $('#modeSwitch').dataset.online === '1';
-  const msg = online
-    ? '关闭控制台：鱼当前在线，会先自动下线鱼，然后控制台进程退出。\n（外部强杀/崩溃不会触发此联动）\n确定？'
-    : '关闭控制台进程？（桌面「鱼缸控制台」图标可随时拉起）\n确定？';
+const shutdownConsole = async (offlineFish) => {
+  const msg = offlineFish
+    ? '下线并关闭控制台：鱼若在线会先自动下线，然后控制台进程退出。\n（外部强杀/崩溃不会触发此联动；只想关网页后台请点旁边的「关闭控制台」）\n确定？'
+    : '关闭控制台进程？（鱼不受影响、继续在线；桌面「鱼缸控制台」图标可随时拉起）\n确定？';
   if (!confirm(msg)) return;
   try {
-    const r = await api('/api/actions/shutdown', { method: 'POST', body: { confirm: 'SHUTDOWN' }, timeoutMs: 60_000 });
+    const r = await api('/api/actions/shutdown', { method: 'POST', body: { confirm: 'SHUTDOWN', ...(offlineFish ? { offlineFish: true } : {}) }, timeoutMs: 60_000 });
     toast(r.data.fishOffline ? '鱼已下线，控制台即将退出' : '控制台即将退出');
     $('#ops-proc').innerHTML = '<div class="na-box"><div class="t">控制台正在退出…</div><div class="d">桌面「鱼缸控制台」图标可随时拉起。</div></div>';
   } catch (e) {
@@ -2125,7 +2124,9 @@ $('#ops-shutdown').addEventListener('click', async () => {
     if (String(e.message).includes('fetch') || String(e.message).includes('Failed')) toast('控制台已退出');
     else toast('关闭失败：' + e.message);
   }
-});
+};
+$('#ops-shutdown').addEventListener('click', () => shutdownConsole(false));
+$('#ops-shutdown-fish').addEventListener('click', () => shutdownConsole(true));
 
 // ── 人格卡编辑（G8b：persona.md 主人创作的人格设定——与 core.md 记忆闸门无关，保存即生效）──
 const personaState = { hash: null, original: '' };
