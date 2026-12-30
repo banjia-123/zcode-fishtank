@@ -71,7 +71,7 @@ function emojiDigest(personaDir) {
   try {
     return readCached(join(personaDir, 'emojis', 'index.json'), (raw) => Object.entries(JSON.parse(raw))
       .slice(0, 30)
-      .map(([k, v]) => `  ${k}｜${String(typeof v === 'string' ? v : v?.desc ?? '').slice(0, 46)}`)
+      .map(([k, v]) => `  ${k}｜${String(typeof v === 'string' ? v : v?.desc ?? '').slice(0, 80)}`) // 2026-12-30 由 46 放宽到 80：原截断切掉适用场景尾词（库内描述平均 55 字）
       .join('\n'));
   } catch (e) { log('wake', `WARN 表情索引读取失败，本轮 prompt 不带表情段（"600 条 0 表情"修复成果会无声退化）: ${e.message}`); return ''; }
 }

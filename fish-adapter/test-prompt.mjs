@@ -295,6 +295,20 @@ try {
     ok(pl.includes('400 字以内') && !pl.includes('最多 5 段、每段 60 字内'), 'LF-P1 长文轮 prompt 放宽 5×60、给出 400 字上限');
     ok(pn.includes('最多 5 段、每段 60 字内') && !pn.includes('本轮主人点名要你详细说说'), 'LF-P2 非长文轮 prompt 与默认 5×60 规则逐字不变');
   }
+  // EMOJI-DESC 索引描述截断 80：库内 60 字描述的场景尾词完整保留，不被旧 46 截掉
+  {
+    const dirE = mkdtempSync(join(tmpdir(), 'fish-emoji-'));
+    try {
+      writeFileSync(join(dirE, 'persona.md'), '# 人格\n毒舌。', 'utf8');
+      mkdirSync(join(dirE, 'emojis'), { recursive: true });
+      const longDesc = '幸灾乐祸专用表情，前半句铺垫到四十六个字以外才出现的适用场景：吃瓜看戏撞见有人翻车装死跑路时甩这张';
+      writeFileSync(join(dirE, 'emojis', 'index.json'), JSON.stringify({ 'doge.png': longDesc }), 'utf8');
+      const pe = buildPrompt({}, [mkMsg('<group_message from="群友" uid="2">哈哈</group_message>')], { personaDir: dirE });
+      ok(pe.includes(longDesc), 'EMOJI-DESC 60+ 字索引描述的场景尾词完整进 prompt（不截 46 字）');
+    } finally {
+      try { rmSync(dirE, { recursive: true, force: true }); } catch { /* 临时目录 */ }
+    }
+  }
 } finally {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* 清理失败无妨（临时目录） */ }
 }
