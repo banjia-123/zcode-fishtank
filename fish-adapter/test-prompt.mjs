@@ -287,6 +287,14 @@ try {
   } finally {
     try { rmSync(dir19, { recursive: true, force: true }); } catch { /* 临时目录 */ }
   }
+  // LF prompt：仅长文轮放宽 5×60 为「400 字以内、分 3~6 段」，默认轮原句不变
+  {
+    const batch = [mkMsg('<group_message from="主人" uid="1">你详细说说</group_message>')];
+    const pl = buildPrompt({}, batch, { personaDir: dir, longForm: true });
+    const pn = buildPrompt({}, batch, { personaDir: dir });
+    ok(pl.includes('400 字以内') && !pl.includes('最多 5 段、每段 60 字内'), 'LF-P1 长文轮 prompt 放宽 5×60、给出 400 字上限');
+    ok(pn.includes('最多 5 段、每段 60 字内') && !pn.includes('本轮主人点名要你详细说说'), 'LF-P2 非长文轮 prompt 与默认 5×60 规则逐字不变');
+  }
 } finally {
   try { rmSync(dir, { recursive: true, force: true }); } catch { /* 清理失败无妨（临时目录） */ }
 }

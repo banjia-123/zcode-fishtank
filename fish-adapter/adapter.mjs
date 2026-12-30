@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
-import { createOutbound, shouldQuoteDecision } from './lib/outbound.mjs';
+import { createOutbound, shouldQuoteDecision, isLongFormBatch } from './lib/outbound.mjs';
 import { guardStats, guardedText } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
@@ -218,7 +218,9 @@ if (PATROL) {
     // 带搜索规则 + 请求里带工具；不授予 = 两样都没有，与搜索上线前逐字节相同。打回重写那次调用不授予（草稿里的信息够改写）。
     // 账户被拒后的暂停期（available().ok=false）也不授予——搜不了还带工具只是白走一遍两段请求
     const searchTurn = searchState.usable && searchClient.available().ok && isSearchTurn(cfg, batch);
-    const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, ...(searchTurn ? { search: searchClient.limits.maxPerWake } : {}) });
+    // 长文通道：仅当本批含「主人本人发的、带触发词（详细说说）的消息」时置位；出站凭 meta.longForm 走长文合并分支
+    const longForm = isLongFormBatch(cfg, batch);
+    const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, longForm, ...(searchTurn ? { search: searchClient.limits.maxPerWake } : {}) });
     // 图片随行（2026-11-21：群图此前只进 prompt 字面标记、她看不到——协议 attachments 走本地路径由宿主读取）：
     // inbound 下载的图在 fishpond/attachments/，正则限定该前缀+图片扩展名（"下载失败"占位自动排除）
     const IMG_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
@@ -283,6 +285,7 @@ if (PATROL) {
       inboxFile: mustMsg.messageId,
       replyToMessageId: quote ? mustMsg.messageId : null,
       source: 'patrol',
+      longForm, // 透传进 guardProcess → outbound.processMessage，打回重写与 defer 重试共用同一 outMeta
     };
     // 投递（lib/deliver.mjs）：原出站链路审计/限额/表情/分段一道不绕，外面多两层恢复——
     // ① 打回重写（2026-11-28）：草稿被缀冷却/缀-only/OS 首段拦下 → 带着原因让模型重写一版，
@@ -297,7 +300,7 @@ if (PATROL) {
         () => rulesOfPersona(loadPersona(cfg, P_DIR)), // 每次取最新的 persona：热改即生效
         { chatKey },
       ),
-      rewrite: (draft, intercept) => wakeSafe(chatKey, buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, draft, intercept }), {
+      rewrite: (draft, intercept) => wakeSafe(chatKey, buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, draft, intercept, longForm }), {
         batchId: `${info.batchId}-rw`,
         msgs: batch.length,
         must: Boolean(mustMsg.must),

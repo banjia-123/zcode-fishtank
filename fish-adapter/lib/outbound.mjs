@@ -321,6 +321,27 @@ const COUNTERS_FILE = join(STATE_DIR, 'counters.json');
 // —— D7 · 入参归一化（永久保留，不许删）——
 // 三种入参形态都要认：patrol 传 {lines,...} 对象，试聊台与测试传 {text} 或纯字符串。不归一的话传错
 // 形态会变成 text='' → 鱼彻底沉默（当年为信箱回滚路径而加；那条路径 2026-12-26 已移除，归一化照旧保留）。
+// 长文通道（2026-12-30 主人拍板）：主人本人的某条消息里明确出现触发词「详细说说」才开启，
+// 字数上限 400。判定看的是"那条含触发词的消息"的 userId——同批里群友喊触发词、或群友喊而主人没说，
+// 都不算；ownerQQ 未填（仍是模板尖括号占位）也一律关。prompt 的 longForm 文案与此处上限同步改。
+export const LONG_FORM_TRIGGER = '详细说说';
+export const LONG_FORM_MAX_CHARS = 400;
+export function isLongFormBatch(cfg, batch) {
+  const owner = String(cfg?.ownerQQ ?? '').trim();
+  if (!owner || /[<>]/.test(owner)) return false;
+  if (!Array.isArray(batch)) return false;
+  return batch.some((m) => m && String(m.userId ?? '').trim() === owner && String(m.text ?? '').includes(LONG_FORM_TRIGGER));
+}
+// 超上限时优先回退到最后一个句末标点收束（不掐半句话），且收束结果绝不超 max；句点太靠前才按上限硬截
+export function clipLongFormText(text, max = LONG_FORM_MAX_CHARS) {
+  const s = String(text ?? '').replace(/\n{3,}/g, '\n\n').trim();
+  if (s.length <= max) return s;
+  const head = s.slice(0, max);
+  const m = head.match(/[\s\S]*[。！？!?…]/);
+  if (m && m[0].length >= Math.floor(max * 0.6)) return m[0];
+  return head;
+}
+
 function normalize(raw) {
   if (typeof raw === 'string') return { text: raw };
   if (raw && Array.isArray(raw?.lines)) {
@@ -403,6 +424,7 @@ export function createOutbound(cfg, onebot, inboundState) {
     const userId = meta.userId != null ? String(meta.userId) : null;
     const source = meta.source ?? 'http';
     const rewriteable = meta.rewriteable === true;
+    const longForm = meta.longForm === true; // 仅代码侧经 isLongFormBatch 置位（adapter outMeta），模型无法伪造
     let pendingIntercept = null; // 缀类拦截的打回信息：等原文过完 ②~④.5 安全闸再交出（见 ①.7 与交出点）
 
     const drop = (reason, extra = '') => {
@@ -631,7 +653,20 @@ export function createOutbound(cfg, onebot, inboundState) {
     // 行来源解耦（D2）：新格式以 lines 为准（5 条硬上限，不受 maxTotalChars/maxSegments 约束）；
     // 老格式维持原逻辑（maxSegments 分段 + maxTotalChars 总字数闸门，宁说一半不刷屏）
     let segments;
-    if (isNew) {
+    if (longForm) {
+      // 长文模式：跳过 maxSegments（默认 4 / 忙时 2）与 maxTotalChars（默认 150）短句截断，保留多行排版，
+      // 合并成单条多行 QQ 气泡发出（无段间打字延迟、不刷屏）；总字数收束在 LONG_FORM_MAX_CHARS（400）内。
+      // 上方禁词、QQ 号/密钥/敏感出站审计已对完整 text 跑过，一道不绕；小黄豆 face 与梗图段照常挂末尾。
+      const cleaned = stripOsHead(text, chatKey);
+      const clipped = clipLongFormText(cleaned, LONG_FORM_MAX_CHARS);
+      segments = [clipped || text.trim().slice(0, LONG_FORM_MAX_CHARS)];
+      if (clipped && clipped.length < text.trim().length) {
+        truncated += 1;
+        log('outbound', `long-form clip → ${chatKey}（${text.trim().length}→${clipped.length} 字，句末收束、单条气泡发出）`);
+      } else {
+        log('outbound', `long-form → ${chatKey}（${segments[0].length} 字合并单条气泡，跳过短句分段/字数闸）`);
+      }
+    } else if (isNew) {
       segments = textLines; // 纯表情轮走下方 !segments.length && emojiSeg 分支，无需在此重置
     } else {
       const maxSegs = isBusy(chatKey, cfg)

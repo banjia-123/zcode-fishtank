@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInbound, isBusy } from './lib/inbound.mjs';
 import { createOutbound, typingDelayMs, shouldQuoteDecision } from './lib/outbound.mjs';
-import { stripOsHead, sweepStalePerChat } from './lib/outbound.mjs';
+import { stripOsHead, sweepStalePerChat, isLongFormBatch, clipLongFormText, LONG_FORM_TRIGGER, LONG_FORM_MAX_CHARS } from './lib/outbound.mjs';
 import { bridgeDirs, writeInboxFile } from './lib/bridge.mjs';
 import * as bridgeNs from './lib/bridge.mjs';
 import { sameStickerRecentlyUsed, sameSuffixRecentlyUsed } from './lib/outbound.mjs';
@@ -702,6 +702,41 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   // FC7 质量闸图片标记 [表情: xxx.png] 与小黄豆互不误伤：写私藏图名仍按图片走（库内不存在的 .png 按旧规则剥标记）
   r = await outbound.processMessage({ text: '看图[表情: test.png][小黄豆:doge]' }, meta('880', 'fc7.json'));
   ok(r.action === 'sent' && lastGroupMsg().some((s) => s.type === 'face' && s.data.id === 179) && lastGroupMsg().some((s) => s.type === 'image'), 'FC7 图片表情包与小黄豆可同时挂在末条上', JSON.stringify(lastGroupMsg()));
+}
+
+// LF · 长文通道（2026-12-30）：主人本人含触发词「详细说说」才开；≤400 字合并单条多行气泡；安全审计不绕
+{
+  ok(LONG_FORM_TRIGGER === '详细说说' && LONG_FORM_MAX_CHARS === 400, 'LF0 触发词与字数上限常量符合拍板值');
+  ok(isLongFormBatch(cfg, [{ userId: '1', text: '你给自己列个传，详细说说' }]) === true, 'LF1a 主人本人含触发词 → 命中');
+  ok(isLongFormBatch(cfg, [{ userId: '2', text: '伊莎你详细说说' }]) === false, 'LF1b 群友喊触发词 → 不命中');
+  ok(isLongFormBatch(cfg, [{ userId: '2', text: '详细说说刚才那个' }, { userId: '1', text: '嗯' }]) === false, 'LF1c 群友带触发词+主人只说别的 → 不命中（必须含触发词那条本人是主人）');
+  ok(isLongFormBatch(cfg, [{ userId: '1', text: '详细介绍一下' }]) === false, 'LF1d 只说近义词不含完整触发词 → 不命中');
+  ok(isLongFormBatch({ ownerQQ: '<你的QQ号>' }, [{ userId: '<你的QQ号>', text: '详细说说' }]) === false, 'LF1e ownerQQ 仍是模板占位 → 关闭');
+
+  const shortKeep = clipLongFormText('第一段。\n\n第二段！');
+  ok(shortKeep === '第一段。\n\n第二段！', 'LF2a 未超 400 字保留原换行不截断');
+  const tailFull = '甲'.repeat(310) + '。' + '乙'.repeat(120); // 总长 431，最后句点在 311（≥0.6*400）
+  ok(clipLongFormText(tailFull).endsWith('。') && clipLongFormText(tailFull).length === 311, 'LF2b 超 400 优先回退句末收束、不掐半句');
+  const noStop = '长'.repeat(500);
+  ok(clipLongFormText(noStop).length === 400, 'LF2c 无句点超长兜底硬截 400，绝不超上限');
+
+  const para = (i) => `第${i}段：吾当年在旧港机房值守的时候，遇到过一回服务器集体罢工的事，那天夜里风扇声大得像下暴雨，一群人查到后半夜才摸着门道。`;
+  const longText = Array.from({ length: 10 }, (_, i) => para(i + 1)).join('\n');
+  const rCtrl = await outbound.processMessage({ text: longText }, { ...meta('981', 'lf-ctrl.json'), dryRun: true });
+  ok(rCtrl.action === 'dry-run' && rCtrl.segments <= 4 && rCtrl.truncated >= 1, 'LF3a 对照：同一长文不开 longForm 仍被默认段数/字数闸截断', JSON.stringify(rCtrl));
+
+  const b = calls.length;
+  const rL = await outbound.processMessage({ text: `${longText}[小黄豆:白眼]` }, { ...meta('982', 'lf-ok.json'), longForm: true });
+  const sentMsgs = segs(b);
+  const textParts = sentMsgs.flatMap((c) => c.p.message).filter((s) => s.type === 'text');
+  const bodyText = textParts.map((s) => s.data.text).join('\n');
+  ok(rL.action === 'sent' && sentMsgs.length === 1 && textParts.length === 1, 'LF4 长文真发合并为单条 QQ 气泡（非多段连发、无段间延迟）', `sent=${sentMsgs.length}`);
+  ok(bodyText.length <= LONG_FORM_MAX_CHARS && bodyText.length > 150 && bodyText.includes('\n') && bodyText.endsWith('。'), 'LF5 长文保留多行与完整句意、字数 >150 且 ≤400（突破默认 150 字总闸）', `len=${bodyText.length}`);
+  ok(sentMsgs[0].p.message.some((s) => s.type === 'face') && !bodyText.includes('[小黄豆'), 'LF6 长文末句仍能带小黄豆且标记不外漏');
+
+  const bSec = calls.length;
+  const rSec = await outbound.processMessage({ text: `${para(1)}\n配置在 d:/users/someone/app/config.json 里。\n${para(2)}` }, { ...meta('983', 'lf-sec.json'), longForm: true });
+  ok(rSec.action === 'dropped' && rSec.reason === 'audit-win-path' && segs(bSec).length === 0, 'LF7 长文同样过出站安全审计：含敏感路径照样整条丢弃、零发送');
 }
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

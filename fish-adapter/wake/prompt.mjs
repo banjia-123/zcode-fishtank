@@ -134,7 +134,7 @@ export function rewriteFeedback(draft, intercept) {
 // 不给时与打回重写上线前逐字一致
 // search（可选，2026-12-19）：本轮授予了联网搜索时传本轮最多搜几次（数字）。给出时"不使用任何工具"那条换成
 // 搜索规则；不给时整段 prompt 与搜索上线前逐字一致——经 ZCode 的回退链路与一切非主人轮次都走"不给"
-export function buildPrompt(cfg, batch, { personaDir, chatKey, draft, intercept, search }) {
+export function buildPrompt(cfg, batch, { personaDir, chatKey, draft, intercept, search, longForm = false }) {
   const persona = loadPersona(cfg, personaDir);
 
   const segs = [];
@@ -176,7 +176,9 @@ export function buildPrompt(cfg, batch, { personaDir, chatKey, draft, intercept,
     '【输出规则（严格遵守）】',
     '- 想说话就直接输出回复正文，不要任何前言、引号、解释',
     '- 不要输出"被 @ 了""得回""有人叫吾"这类内心 OS——那是你收到消息后的处理过程，群友看不到也不该看到',
-    '- 可以分几段（行），最多 5 段、每段 60 字内；短句优先',
+    longForm // 长文轮上限与 outbound LONG_FORM_MAX_CHARS（400）同步；默认 false 时输出与原先逐字一致
+      ? '- 本轮主人点名要你详细说说：把事讲清楚、给足细节和例子，分 3~6 段自然行文，全文严格控制在 400 字以内；语气仍按人格卡（冷淡、不客套），本条仅本轮有效，优先于平时「短句优先/极简」的习惯，不要写前言、客套话或总结腔'
+      : '- 可以分几段（行），最多 5 段、每段 60 字内；短句优先',
     '- （动作）缀如（喝茶）（目移）是语气点缀不是口癖：一条最多 1 个，且多数消息不该带——连着几条都带就是复读机，光文字照样成立就不用缀',
     '- emoji（🍉😂🥺🌙）是文字的一部分：句尾随手缀一个当语气点缀挺自然，一条至多 1~2 个；但语气靠字本身立住，别把 emoji 当正文',
     '- 不想说话就只输出 [SILENT]，别的什么都不输出',
