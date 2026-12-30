@@ -15,7 +15,7 @@ import { loadConfig, log, ROOT_DIR } from './lib/util.mjs';
 import { OneBotClient } from './lib/onebot.mjs';
 import { createInbound, dedupHas } from './lib/inbound.mjs';
 import { createOutbound, shouldQuoteDecision, isLongFormBatch } from './lib/outbound.mjs';
-import { guardStats, guardedText } from './wake/reply-guard.mjs';
+import { guardStats, guardedText, stripFishMarks } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
@@ -315,7 +315,11 @@ if (PATROL) {
     // S3.1：鱼的回复也记便签（sent 才记——[SILENT]/被审计丢弃的不进，否则它看不到自己说过什么）。
     // 记 finalText：被拦后发的是重写版或机械降级版，便签要贴近实际说出去的话
     const noteKind = last.chatType === 'private' ? 'private' : 'group';
-    const noteSent = () => appendNote(chatKey, noteKind, { from: cfg.botName || '鱼', uid: 'bot', text: finalText });
+    // 便签记“群里实际看到的纯文本”，先剥 [小黄豆:]/[表情:] 内部标记（2026-12-30 观察实锤）：
+    // 原先记未剥标记的 finalText，下一轮上下文里满屏她自己上一轮的 [小黄豆:撇嘴] 字面，诱导模型照着句句模仿、
+    // 且名字越写越集中；剥掉后她看到的自己历史发言与群友看到的一致，不再给表情格式当示范。
+    const noteText = (s) => stripFishMarks(String(s ?? '')).replace(/\s+/g, ' ').trim();
+    const noteSent = () => appendNote(chatKey, noteKind, { from: cfg.botName || '鱼', uid: 'bot', text: noteText(finalText) });
     if (out.action === 'sent') {
       noteSent();
     } else if (out.action === 'defer') {

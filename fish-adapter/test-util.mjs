@@ -45,5 +45,13 @@ ok(plainText({ message: '[CQ:face,id=182]你在说什么[CQ:at,qq=123456]' }) ==
 ok(plainText({ message: '[CQ:face,id=999999]' }) === '[小黄豆]', 'UT5b 未知 CQ face 回退 [小黄豆]');
 ok(plainText({}) === '' && plainText(null) === '' && plainText({ message: [] }) === '', 'UT6 空消息/缺字段不抛、返回空串');
 
+// UT7 便签写入前剥内部标记（adapter noteText 同款处理 + sticky.mjs 的换行转空格/60 字截断）
+{
+  const noteText = (s) => stripFishMarks(String(s ?? '')).replace(/\s+/g, ' ').trim();
+  const sticky = (s) => String(s ?? '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 60);
+  const note = sticky(noteText('累了就去睡。\n别硬撑[小黄豆:撇嘴][表情: cat.png]'));
+  ok(note === '累了就去睡。 别硬撑', 'UT7 记进便签的自己发言剥掉小黄豆与梗图标记、收敛空白，不留格式示范', note);
+}
+
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);
 process.exit(fail ? 1 : 0);
