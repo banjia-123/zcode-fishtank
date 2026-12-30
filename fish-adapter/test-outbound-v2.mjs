@@ -751,6 +751,10 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   const b3 = calls.length;
   await outbound.processMessage({ text: '普通一句话。' }, { ...meta('985', 'pc3.json') });
   ok(textOf(segs(b3)) === '普通一句话。', 'PC3 不带小黄豆时句号原样保留', textOf(segs(b3)));
+  const spRows = readFileSync(join(bridgeDirs(cfg).base, 'logs', 'speak.jsonl'), 'utf8').split('\n')
+    .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  ok(spRows.some((r) => r.chat === 'g:985' && r.text === '行吧，你说了算') && !spRows.some((r) => r.text === '行吧，你说了算。'),
+    'PC4 speak.jsonl 留痕与实发文本一致（记剥句号后的文本，不留群里没发出去的句号）');
 }
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

@@ -802,7 +802,10 @@ export function createOutbound(cfg, onebot, inboundState) {
       if (sent > 0) {
         const partial = sent < (segments.length || 1) ? `${sent}/${segments.length || 1}` : null;
         if (partial) log('outbound', `WARN outbound partial ${partial} chat=${chatKey} err=${JSON.stringify(lastErr).slice(0, 120)} [${source}]`);
-        recordSpeak(cfg, chatKey, text, source, emojiPath, facePick ? facePick.name : null);
+        // 留痕与实发对齐（2026-12-30）：记实际发出的前 sent 个文本段（含句号被小黄豆顶替、分段/字数截断后的真实文本），
+        // 不再记处理中途的 text 变量——避免 speak.jsonl 里留着群里根本没发出去的句号或尾部段
+        const sentText = segments.length ? segments.slice(0, sent).join('\n') : text;
+        recordSpeak(cfg, chatKey, sentText, source, emojiPath, facePick ? facePick.name : null);
         log('outbound', `sent → ${chatKey} (${isReply ? 'reply' : 'proactive'} daily=${dailyCount} lines=${sent}${partial ? ` partial=${partial}` : ''}${truncated ? ` truncated=${truncated}` : ''}${emojiPath ? ' +emoji' : ''}${facePick ? ` +face:${facePick.name}` : ''}) [${source}]`);
         return { action: 'sent', truncated, inboxFile };
       }
