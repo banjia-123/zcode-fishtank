@@ -731,12 +731,26 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   const textParts = sentMsgs.flatMap((c) => c.p.message).filter((s) => s.type === 'text');
   const bodyText = textParts.map((s) => s.data.text).join('\n');
   ok(rL.action === 'sent' && sentMsgs.length === 1 && textParts.length === 1, 'LF4 长文真发合并为单条 QQ 气泡（非多段连发、无段间延迟）', `sent=${sentMsgs.length}`);
-  ok(bodyText.length <= LONG_FORM_MAX_CHARS && bodyText.length > 150 && bodyText.includes('\n') && bodyText.endsWith('。'), 'LF5 长文保留多行与完整句意、字数 >150 且 ≤400（突破默认 150 字总闸）', `len=${bodyText.length}`);
+  ok(bodyText.length <= LONG_FORM_MAX_CHARS && bodyText.length > 150 && bodyText.includes('\n') && !bodyText.endsWith('。'), 'LF5 长文保留多行与完整内容、字数 >150 且 ≤400；末尾挂小黄豆时句号按新规则被顶替', `len=${bodyText.length}`);
   ok(sentMsgs[0].p.message.some((s) => s.type === 'face') && !bodyText.includes('[小黄豆'), 'LF6 长文末句仍能带小黄豆且标记不外漏');
 
   const bSec = calls.length;
   const rSec = await outbound.processMessage({ text: `${para(1)}\n配置在 d:/users/someone/app/config.json 里。\n${para(2)}` }, { ...meta('983', 'lf-sec.json'), longForm: true });
   ok(rSec.action === 'dropped' && rSec.reason === 'audit-win-path' && segs(bSec).length === 0, 'LF7 长文同样过出站安全审计：含敏感路径照样整条丢弃、零发送');
+}
+
+// PC · 小黄豆顶替句号：句末「。」在小黄豆前剥除，问号/感叹号保留，不带小黄豆不动
+{
+  const textOf = (sents) => sents.flatMap((c) => c.p.message).filter((s) => s.type === 'text').map((s) => s.data.text).join('|');
+  const b1 = calls.length;
+  const r1 = await outbound.processMessage({ text: '行吧，你说了算。[小黄豆:白眼]' }, { ...meta('985', 'pc1.json') });
+  ok(r1.action === 'sent' && textOf(segs(b1)) === '行吧，你说了算' && segs(b1)[0].p.message.some((s) => s.type === 'face'), 'PC1 小黄豆前的句末句号被剥掉，face 段正常附带', textOf(segs(b1)));
+  const b2 = calls.length;
+  await outbound.processMessage({ text: '这也能信？[小黄豆:疑问]' }, { ...meta('985', 'pc2.json') });
+  ok(textOf(segs(b2)) === '这也能信？', 'PC2 问号属于语气标点，不剥', textOf(segs(b2)));
+  const b3 = calls.length;
+  await outbound.processMessage({ text: '普通一句话。' }, { ...meta('985', 'pc3.json') });
+  ok(textOf(segs(b3)) === '普通一句话。', 'PC3 不带小黄豆时句号原样保留', textOf(segs(b3)));
 }
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

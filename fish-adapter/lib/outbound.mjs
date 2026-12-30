@@ -710,6 +710,13 @@ export function createOutbound(cfg, onebot, inboundState) {
     }
     const emojiSeg = emojiPath ? { type: 'image', data: { file: 'file:///' + emojiPath.replace(/\\/g, '/') } } : null;
     const faceSeg = facePick ? { type: 'face', data: { id: facePick.id } } : null;
+    // 小黄豆顶替句号（2026-12-30 主人拍板）：末段挂了原生小黄豆时剥掉句末的「。」（「话。」→「话😏」），更像群友随手表情收尾；
+    // 问号/感叹号等语气标点保留，不带小黄豆的回复一字不动。剥完若空串则去掉该文本段（走纯表情发送分支）
+    if (faceSeg && segments.length) {
+      const li = segments.length - 1;
+      const next = segments[li].replace(/。\s*$/, '');
+      if (next.trim()) segments[li] = next; else segments.splice(li, 1);
+    }
     // 引用目标（S1.2）：新格式 reply_to 优先（D15 校验：纯数字 15~20 位，非法则 WARN 忽略），回落文件名正则（老行为）
     let replyToId = null;
     const replyCandidate = isNew && batch.reply_to != null ? String(batch.reply_to) : String(meta.replyToMessageId ?? '');
