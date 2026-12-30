@@ -40,8 +40,10 @@ const die = (stage, error) => {
 // spawn 出来的独立进程（Windows 不随父退出），只杀父 = 每次重启泄漏一个持会话的孤儿进程；
 // 直连（glmDirect.enabled=true，2026-12-12）下适配器没有子进程，这段自然空转，无需分支。
 // 子进程按 ParentProcessId 匹配，控制台的学习任务子进程（父=控制台进程）不受影响
+// 排除 test-adapter（2026-12-30 顾问 B3）：测试 runner 命令行是 "node test-adapter.mjs"，同样含子串 adapter.mjs，
+// 不排除会在"一边跑测试、一边点控制台重启"时把测试进程连带杀掉
 const psScript = [
-  "$adapters = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { ([string]$_.CommandLine) -match 'adapter\\.mjs' -and ([string]$_.CommandLine) -notmatch 'restart' }",
+  "$adapters = Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { ([string]$_.CommandLine) -match 'adapter\\.mjs' -and ([string]$_.CommandLine) -notmatch 'restart' -and ([string]$_.CommandLine) -notmatch 'test-adapter' }",
   "$ids = @($adapters | ForEach-Object { $_.ProcessId })",
   "$adapters | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; Write-Host ('stopped old adapter PID ' + $_.ProcessId) }",
   "if ($ids.Count -gt 0) { Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $ids -contains $_.ParentProcessId } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; Write-Host ('stopped adapter child PID ' + $_.ProcessId) } }",
