@@ -16,7 +16,7 @@ const DEPLOY = di >= 0 && args[di + 1] ? args[di + 1] : join(ROOT, '..');
 
 const SKIP_DIRS = new Set(['node_modules', 'state', 'logs', 'backups', '.git', 'tmp']);
 // 只比代码与页面文件：不碰 config.json（部署区私有密钥，仓库只有 config.example.json）、不碰数据与文档
-const KEEP_EXT = new Set(['.mjs', '.js', '.html', '.py']);
+const KEEP_EXT = new Set(['.mjs', '.js', '.html', '.py', '.css']);
 
 function collect(base, subRoot) {
   const out = new Map(); // 相对 subRoot 的正斜杠路径 → 绝对路径

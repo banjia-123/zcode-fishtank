@@ -12,7 +12,7 @@
 :root{
   --bg:#061a3a; --panel:rgba(8,22,50,.3); --panel-2:rgba(170,215,255,.06); --panel-3:rgba(170,215,255,.11);
   --line:rgba(168,214,255,.16); --line-2:rgba(168,214,255,.24);
-  --text:#e3eefb; --dim:#a6bdd6; --mute:#8fa9c4;
+  --text:#e3eefb; --dim:#a6bdd6; --mute:#9cb5cf;
   --aqua:#66c6ff; --aqua-dim:rgba(70,150,235,.3); --aqua-soft:rgba(102,198,255,.13);
   --pink:#f5a8c8; --glass-blur:blur(2px) saturate(150%);
   --ok:#5fc58f; --warn:#e3b253; --err:#e8766e; --info:#7fb0e6;
@@ -255,8 +255,13 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:rgba(102,198,2
 .chart .bar.night-bar i{background:linear-gradient(180deg,#4778b4,#2a4f84)}
 .chart .bar.zero i{background:rgba(170,215,255,.08)}
 .xaxis{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;margin-top:6px;padding-left:26px}
-.xaxis span{font-size:10.5px;color:#6b86a8;font-family:var(--mono);text-align:center}
+.xaxis span{font-size:10.5px;color:#95b0cc;font-family:var(--mono);text-align:center}
 .legend{display:flex;gap:14px;align-items:center;padding:8px 14px 12px;font-size:10.5px;color:var(--mute)}
+/* 2026-12-31 第 2 项可读性优化：按钮括号长说明挪到下方短注（.btn-sub）；10.5~11px 小字减轻继承的重 text-shadow
+   防字边发糊，并提亮几处比 --mute 更暗的硬编码小字色（图表刻度、配置开关说明、空状态副行） */
+.btn-sub{margin-top:5px;font-size:11px;color:var(--mute);line-height:1.5}
+.kpi-foot,.legend,.xaxis span,thead th,.stat .k,.detail-note,.na-box .d,.card-head .hint,.page-head .sub,.mi-meta,.rc-src,.frow .unit,.nav-foot,.frow .flabel small,.btn-sub{text-shadow:0 1px 1px rgba(2,8,24,.28)}
+.frow .flabel small,.na-box .d,.nav-foot{color:var(--mute)}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:1px;margin-right:5px;vertical-align:-1px}
 
 /* ── 表格 ── */

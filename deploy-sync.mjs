@@ -14,7 +14,7 @@ import { dirname, join, resolve, sep, posix } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
-const CODE_EXTS = new Set(['.mjs', '.js', '.py', '.html']);
+const CODE_EXTS = new Set(['.mjs', '.js', '.py', '.html', '.css']);
 const FORBIDDEN_SEGS = new Set(['state', 'logs', 'backups', 'node_modules', '.git', 'attachments', '.trash', 'inbox', 'backups']);
 
 export function isAllowedRel(rel) {
