@@ -66,8 +66,11 @@ async function fetchImageBuffer(url, fetchImpl) {
 // 定位并准备源图：① 主人这条消息自带的本地已下载图 ② 本条 replyMessageId 指向的被引用消息里的图片 URL（下载到临时目录）
 // 统一转成一张按魔数验明正身的 Buffer + 扩展名 + 可用于视觉调用的源文件路径（引用下载的新建临时文件，用完由调用方清理）
 export async function locateSource({ msg, fishpondDir, onebot, fetchImpl }) {
-  const m = String(msg?.text ?? '').match(IMG_REL_RE);
-  if (m) {
+  // 优先偷动图原文件（入站对动图写的是 [动图: 原.gif...] + 紧跟的抽帧 [图片: ...png]）：不让首帧静态图冒充原动图
+  const ANIM_MARK_RE = /\[动图[:：]\s*(attachments\/[^\s\]]+?\.(?:gif|webp))/i;
+  for (const re of [ANIM_MARK_RE, IMG_REL_RE]) {
+    const m = String(msg?.text ?? '').match(re);
+    if (!m) continue;
     const base = resolve(fishpondDir, 'attachments');
     const abs = resolve(fishpondDir, m[1]);
     if (abs.startsWith(base + sep) && existsSync(abs)) {

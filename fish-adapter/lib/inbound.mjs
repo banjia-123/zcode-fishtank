@@ -5,6 +5,7 @@ import { writeInboxFile, bridgeDirs } from './bridge.mjs';
 import { detectNameTier, isNameMuted } from './name-tier.mjs';
 import { appendNote } from './sticky.mjs';
 import { recordImg } from './imgpool.mjs';
+import { fixExtByMagic, runInboundPrep, buildImageSlotText, SHRINK_THRESHOLD } from './image-prep.mjs';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -115,15 +116,15 @@ const IMG_MAX_BYTES = 10 * 1024 * 1024;
 
 // 共享下载管线（D5 收敛）：消息图片与卡片封面同构——fetch/10s 超时/大小上限/写盘。
 // 失败抛错，降级语义（占位文案/日志）归调用方。原先两处各写一份（卡片侧大小上限还硬编码）
-async function downloadImage(url, destAbs) {
-  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+async function downloadImage(url, destAbs, fetchImpl) {
+  const res = await (fetchImpl ?? fetch)(url, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length === 0 || buf.length > IMG_MAX_BYTES) throw new Error('bad size ' + buf.length);
   writeFileSync(destAbs, buf);
 }
 
-async function attachImages(cfg, event, text, chatKey) {
+export async function attachImages(cfg, event, text, chatKey, deps = {}) {
   const urls = collectImages(event);
   if (!urls.length) return text;
   const base = bridgeDirs(cfg).base;
@@ -136,15 +137,32 @@ async function attachImages(cfg, event, text, chatKey) {
     const at = out.indexOf('[图片]');
     if (at === -1) break; // 占位与 url 数不齐的异常报文：剩余保持原样
     let rel = `attachments/inbox/${Date.now()}-${event.message_id ?? 'noid'}-img${n}${guessImageExt(url)}`;
+    let slotText = null, recordRel = rel;
     try {
-      await downloadImage(url, join(base, rel));
-      // 复核池（2026-11-26 按需复核）：图话题的后续批次可重新附带这张图（TTL 5 分钟内）
-      recordImg(chatKey, rel);
+      await downloadImage(url, join(base, rel), deps.fetchImpl);
+      // 先按真实魔数纠正扩展名（URL 无扩展名时 GIF 曾被猜成 .jpg），再对动图抽连续帧/对超大静态图缩图（B 方案）
+      const fixed = fixExtByMagic(join(base, rel), rel);
+      rel = fixed.rel;
+      const absPath = fixed.absPath;
+      const needPrep = fixed.realExt === '.gif' || fixed.realExt === '.webp' || fixed.buf.length > SHRINK_THRESHOLD;
+      if (needPrep) {
+        try {
+          const prep = await (deps.prepImpl || runInboundPrep)(absPath, dir, rel.split('/').pop().replace(/\.[^.]+$/, ''));
+          const built = buildImageSlotText(rel, null, prep, base);
+          slotText = built.text; recordRel = built.recordRel;
+        } catch (e) {
+          log('inbound', `WARN 图片抽帧/压缩预处理失败，按原路径降级（可能不被模型直读）: ${e.message}`);
+        }
+      }
+      slotText = slotText ?? `[图片: ${rel}]`;
+      recordRel = slotText === `[图片: ${rel}]` && recordRel !== rel ? rel : recordRel;
+      // 复核池（2026-11-26 按需复核）：普通图存原图，动图存一帧代表帧 PNG（池图补回也是模型能直读的 PNG）
+      recordImg(chatKey, recordRel);
     } catch (e) {
       rel = null;
       log('inbound', `image download failed (msg=${event.message_id} #${n}): ${e.message}`);
     }
-    out = out.slice(0, at) + (rel ? `[图片: ${rel}]` : '[图片: 下载失败]') + out.slice(at + '[图片]'.length);
+    out = out.slice(0, at) + (rel ? slotText : '[图片: 下载失败]') + out.slice(at + '[图片]'.length);
   }
   return out;
 }
