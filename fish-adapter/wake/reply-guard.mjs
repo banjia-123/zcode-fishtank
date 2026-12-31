@@ -225,6 +225,7 @@ export function evaluateRuleTable(text, compiled, options = {}) {
   const hits = [];
   for (const entry of compiled) {
     const r = entry.rule;
+    if (Array.isArray(options.skipIds) && options.skipIds.includes(r.id)) continue; // 按场景豁免指定规则（不改共享 compiled 数组）
     let hitCount = 0;
     const examples = [];
     if (entry.expr) {
@@ -412,7 +413,8 @@ export function judgeReply(text, meta = {}) {
   try {
     if (!enabledOf()) return null;
     if (typeof text !== 'string' || !text.trim()) return null;
-    const report = evaluateRuleTable(stripFishMarks(text), compiledOf());
+    // 长文轮跳过 long-sentence：400 字详细展开自然有多句超 35 字，不该判脏触发改稿或污染脏率统计（开改稿前小修包）
+    const report = evaluateRuleTable(stripFishMarks(text), compiledOf(), { skipIds: meta.longForm === true ? ['long-sentence'] : undefined });
     const line = {
       ts: new Date().toISOString(),
       chat: String(meta.chatId ?? meta.chat ?? ''),
@@ -491,14 +493,17 @@ export async function guardedText({ text, meta = {}, cfg, fetchImpl }) {
   // 行数上限按首稿算：原稿有几行最多改出几行，且不超过出站普通段数上限——防止改稿把原本能发全的行拆多后被出站砍掉
   const origLines = clean.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).length || 1;
   const maxSegs = Math.floor(Number(cfg?.limits?.maxSegments));
-  const lineCap = Math.max(1, Math.min(origLines, Number.isFinite(maxSegs) && maxSegs > 0 ? maxSegs : 4));
+  // 长文轮出站本就合并单气泡（不走 maxSegments 段数截断），改稿行数不套默认 4 段上限，允许到 8 行防压掉内容
+  const lineCap = meta.longForm === true
+    ? Math.max(origLines, 8)
+    : Math.max(1, Math.min(origLines, Number.isFinite(maxSegs) && maxSegs > 0 ? maxSegs : 4));
   for (let attempt = 1; attempt <= rc.maxAttempts; attempt++) {
     if (bumpDay() > rc.maxPerDay) { appendLine({ ts: new Date().toISOString(), chat: String(meta.chatId ?? ''), source: String(meta.source ?? ''), phase: 'rewrite-skip', why: '当日改稿次数已满' }); break; }
     const t0 = Date.now();
     try {
       const rr = await rewriteCall({ prompt: buildRewritePrompt(cur, curRep, lineCap), cfg, fetchImpl });
       const cand = fitLineBudget(stripInboundEcho(rr.reply), lineCap);
-      const rep2 = evaluateRuleTable(stripFishMarks(cand), compiledOf(), { attempt });
+      const rep2 = evaluateRuleTable(stripFishMarks(cand), compiledOf(), { attempt, skipIds: meta.longForm === true ? ['long-sentence'] : undefined });
       cur = cand;
       curRep = rep2;
       // 留痕带正文：before 只在第一遍记（那是首稿），after 是这一遍的改稿版——看改稿改得对不对、有没有改过头，

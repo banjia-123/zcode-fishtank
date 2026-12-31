@@ -2,6 +2,7 @@
 // prompt 组装 / 解析容错 / 合并铁律（candidate 强制、confirmed 不动、主人与鱼不进名册、门槛、追加式账本）/
 // 序列化保真（roundtrip）/ 临时鱼缸真读 / 编排重试与带图请求体（fetch 注入，不联网）。
 // 跑法：node test-learn-direct.mjs，退出码 0 = 全过
+import '../fish-adapter/test-setup.mjs'; // 首行导入：设 FISH_ADAPTER_ROOT 隔离目录，review.lock 不再借用生产锁（顾问 B7）
 import { existsSync, mkdtempSync, writeFileSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -337,11 +338,18 @@ const sse = (frames) => {
     ok(e1.includes('审阅锁被占用') && JSON.parse(readFileSync(vp, 'utf8')).entries.length === 1 && !existsSync(join(dir, 'memory', '.learner-cursor')),
       'L10b 锁被占：落盘整笔拒绝、数据文件与游标原样未动', e1);
   } finally { releaseLock(); }
-  ok(!existsSync(join(dirname(dirname(fileURLToPath(import.meta.url))), 'fish-adapter', 'state', 'review.lock')),
-    'L10c 放锁后 review.lock 文件已清除');
+  const isoLock = join(process.env.FISH_ADAPTER_ROOT, 'state', 'review.lock');
+  ok(isoLock.startsWith(process.env.FISH_ADAPTER_ROOT) && !existsSync(isoLock) && !existsSync(join(dirname(dirname(fileURLToPath(import.meta.url))), 'fish-adapter', 'state', 'review.lock')),
+    'L10c 放锁后隔离 review.lock 已清除，且全程未碰生产锁路径');
   applyLearnResult({ fishpond: dir, merged: emptyMerged });
   ok(JSON.parse(readFileSync(vp, 'utf8')).entries.length === 2 && acquireLock() === null, 'L10d 放锁后正常落盘，且锁已归还（可再次获取）');
   releaseLock();
+  // L10e releaseLock 只删本进程 pid 的锁：文件里是别的 pid（模拟已被新进程接管）时不动锁文件
+  mkdirSync(dirname(isoLock), { recursive: true });
+  writeFileSync(isoLock, '99999999');
+  releaseLock();
+  ok(existsSync(isoLock) && readFileSync(isoLock, 'utf8') === '99999999', 'L10e 锁归属他人（pid 不符）时 releaseLock 不误删');
+  rmSync(isoLock, { force: true });
   rmSync(dir, { recursive: true, force: true });
 }
 

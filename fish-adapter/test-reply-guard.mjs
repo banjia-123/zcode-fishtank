@@ -303,5 +303,15 @@ console.log('RG11 运行态 guardStats');
   rmSync(dayPath);
 }
 
+// RG12 长文轮跳过 long-sentence：多句超 35 字的长文不再判 dirty，普通轮照旧命中（防开改稿时长文被误改/脏率虚高）
+{
+  const s = '今天我在群里看到一件事觉得特别有意思所以想跟你们详细讲一讲这个事的来龙去脉和其中细节';
+  const txt = s + '。' + s + '。';
+  const norm = judgeReply(txt, {});
+  const lf = judgeReply(txt, { longForm: true });
+  ok(norm && norm.report.hits.some((h) => h.id === 'long-sentence') && norm.dirty === true, 'RG12a 对照：普通轮多句超 35 字仍命中 long-sentence 判 dirty');
+  ok(lf && !lf.report.hits.some((h) => h.id === 'long-sentence') && lf.dirty === false, 'RG12b 长文轮 judgeReply 跳过 long-sentence 且不判 dirty');
+}
+
 console.log(`\n${fail ? '✗' : '✓'} test-reply-guard：${pass} 过 / ${fail} 挂`);
 process.exit(fail ? 1 : 0);
