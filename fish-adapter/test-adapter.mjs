@@ -38,7 +38,8 @@ const mkCfg = (over = {}) => ({
 
 const spawnAdapter = (cfg) => {
   const env = { ...process.env, FISH_ADAPTER_ROOT: STATE_ROOT };
-  return spawn(process.execPath, [ADAPTER], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  // 带 --test-adapter-child 标记：restart-adapter.mjs 杀进程按 -notmatch 'test-adapter' 过滤，子串命中后测试子进程不被误杀（B6）
+  return spawn(process.execPath, [ADAPTER, '--test-adapter-child'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
 };
 
 // —— AD1 配置形状 fail-fast（A4）：groups 缺失 → 拒绝启动，非零退出 ——

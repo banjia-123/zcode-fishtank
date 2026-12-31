@@ -1506,9 +1506,10 @@ async function applyConfig() {
 async function doRestart() {
   toast('正在重启适配器…');
   try {
-    const r = await api('/api/actions/restart', { method: 'POST', body: { confirm: 'RESTART' }, timeoutMs: 30_000 });
+    const r = await api('/api/actions/restart', { method: 'POST', body: { confirm: 'RESTART' }, timeoutMs: 55_000 });
     if (r.data.ok) { toast(`适配器已重启（pid=${r.data.pid}，${r.data.ms}ms 就绪）`); renderHealth(); }
-    else toast('重启失败：停在 ' + (r.data.stage ?? '?') + '，看 fish-adapter/logs/adapter.log');
+    else if (r.data.stage === 'napcat') toast('适配器进程已拉起、端口已就绪，但 QQ（NapCat WS）还没连上——通常仍在自动重连，先别反复点重启，等半分钟看顶栏状态');
+    else toast('重启失败：停在 ' + (r.data.stage ?? '?') + (r.data.error ? `（${r.data.error}）` : '') + '，看 fish-adapter/logs/adapter.log');
   } catch (e) { toast('重启失败：' + e.message); }
 }
 

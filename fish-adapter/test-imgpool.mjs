@@ -43,6 +43,8 @@ ok(poolExtrasFor([{ text: '这个角色是谁', must: true }], 'g:must1', new Se
 ok(poolExtrasFor([{ text: '这个角色是谁', must: false }], 'g:must1', new Set()).length === 0, 'I6b2 非 must 无图字仍不附带（不误拉旧图）');
 recordImg('g:must2', 'attachments/inbox/old-m-img1.jpg', Date.now() - 400_000);
 ok(poolExtrasFor([{ text: '这个角色是谁', must: true }], 'g:must2', new Set()).length === 0, 'I6b3 must 但池图已过 5 分钟 TTL 不带');
+recordImg('p:must9', 'attachments/inbox/pm-1-img1.jpg');
+ok(poolExtrasFor([{ text: '这个角色是谁', must: true }], 'p:must9', new Set()).length === 0, 'I6b4 私聊 must 恒真也不自动补池图（防 5 分钟内每轮重附旧图）');
 
 // I7 串台修复：附件按文件名 ts 前缀从新到旧（稳定）——纯复核轮池图"旧前新后"与批内轮"新前旧后"语义统一
 {

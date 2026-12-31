@@ -29,7 +29,10 @@ export function pickImgs(chatKey, { ttlMs = TTL_MS } = {}) {
  * 误触发无害（看得到但可无视）；非 must 且不含图字的普通闲聊仍不附（防无关指代把旧图拉回来串台）。
  */
 export function poolExtrasFor(batch, chatKey, existingFilenames) {
-  const isImgTopic = (batch ?? []).some((m) => /图|photo|pic/i.test(String(m.text ?? '')) || m?.must === true);
+  // must 补图只限群聊（2026-12-31 顾问审计 B3）：私聊 must 恒为 true（inbound 规则），若认 must 会让私聊
+  // 发一张图后 5 分钟内每一轮都重附旧图、白耗 vision token；私聊图话同批或主人重发即可。群聊人多隔窗拆批才需补。
+  const groupMust = String(chatKey ?? '').startsWith('g:') && (batch ?? []).some((m) => m?.must === true);
+  const isImgTopic = groupMust || (batch ?? []).some((m) => /图|photo|pic/i.test(String(m.text ?? '')));
   if (!isImgTopic) return [];
   const known = new Set(existingFilenames ?? []);
   return pickImgs(chatKey)

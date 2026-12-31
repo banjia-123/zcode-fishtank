@@ -874,9 +874,9 @@ function apiRestart(body) {
       { cwd: ADAPTER_DIR, timeout: 60_000, windowsHide: true, maxBuffer: 64 * 1024 },
       (err, stdout) => {
         if (err) {
-          let stage = 'spawn';
-          try { const j = JSON.parse(stdout); stage = j.stage ?? 'spawn'; } catch { /* 无 JSON */ }
-          resolve({ ok: false, stage, exitCode: err.code ?? null, output: String(stdout || '').trim().split(/\r?\n/).slice(-3) });
+          let stage = 'spawn', errText = '';
+          try { const j = JSON.parse(stdout); stage = j.stage ?? 'spawn'; errText = j.error ? String(j.error) : ''; } catch { /* 无 JSON */ }
+          resolve({ ok: false, stage, error: errText, exitCode: err.code ?? null, output: String(stdout || '').trim().split(/\r?\n/).slice(-3) });
           return;
         }
         try { resolve(JSON.parse(stdout)); } catch { resolve({ ok: false, stage: 'output', error: '脚本输出不是 JSON' }); }
