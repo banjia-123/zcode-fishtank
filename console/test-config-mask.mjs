@@ -556,6 +556,8 @@ if (!(await portFree())) {
       const sBeforeV = sent();
       const rV = await call('/config', 'PATCH', { patch: { 'video.enabled': false }, baseVersion: (await getConfig()).baseVersion });
       ok(rV.status === 200 && (rV.json.data?.diff ?? []).some((x) => x.path === 'video.enabled' && x.to === false) && (rV.json.data?.warnings ?? []).some((w) => String(w).includes('即时生效') && String(w).includes('不用重启')) && sent() === sBeforeV, 'CM111c 看视频开关进白名单、提示免重启即时生效、不触发模型实测', brief(rV));
+      const hk = (await getConfig())?.hotConfigKeys;
+      ok(Array.isArray(hk) && ['video.enabled', 'replyGuard.enabled'].every((k) => hk.includes(k)) && hk.length === 4, 'CM111d /api/config 下发单源热读键清单 hotConfigKeys（4 个键）', JSON.stringify(hk));
       await stop();
       // 接线（静态）：适配器 /stats 带 replyGuard、控制台原样转发、页面有第七张卡并按运行态显示"适配器当前"。
       // 运行态本身的口径由 test-reply-guard.mjs 的 RG11 锁
@@ -565,7 +567,7 @@ if (!(await portFree())) {
       ok(/replyGuard:\s*guardStats\(\)/.test(srcAdapter) && /import\s*\{[^}]*guardStats[^}]*\}\s*from\s*'\.\/wake\/reply-guard\.mjs'/.test(srcAdapter), 'CM112 适配器 /stats 带上 replyGuard 运行态（静态：接线在）');
       ok(/patrol:\s*d\.patrol,[\s\S]{0,400}replyGuard:\s*d\.replyGuard/.test(srcServer), 'CM113 控制台 /api/health 把运行态原样转发给页面（静态）');
       ok(srcApp.includes("'出口质量闸'") && ['replyGuard.enabled', 'replyGuard.rewrite.enabled', 'replyGuard.rewrite.maxAttempts'].every((k) => srcApp.includes(`path: '${k}'`))
-        && /adapter\?\.replyGuard/.test(srcApp) && /startsWith\('replyGuard\.'\)/.test(srcApp), 'CM114 页面有第七张卡、三个字段都在、运行态取自 /api/health、应用后的横幅认得这些字段（静态）');
+        && /adapter\?\.replyGuard/.test(srcApp) && /hotConfigKeys/.test(srcApp), 'CM114 页面有第七张卡、三个字段都在、运行态取自 /api/health、应用后的横幅按下发 hotConfigKeys 认热读字段（静态）');
     }
 
     // ── 阶段 K：Kimi 的两条线路（2026-12-24）——订阅套餐（Kimi Code）与开放平台按量是两家，密钥互不通用 ──

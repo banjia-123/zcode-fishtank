@@ -1264,6 +1264,7 @@ async function loadConfig(reload) {
   cfgState.pending = null;
   taskCapCache = { direct: d.config.glmDirect?.enabled === true && Boolean(d.config.glmDirect?.apiKey) };
   cfgState.defs = fieldDefs();
+  cfgState.hotConfigKeys = Array.isArray(d.hotConfigKeys) ? d.hotConfigKeys : ['replyGuard.enabled', 'replyGuard.rewrite.enabled', 'replyGuard.rewrite.maxAttempts', 'video.enabled'];
   for (const k of Object.keys(modelDraft)) delete modelDraft[k];
   $('#cfg-forms').innerHTML = GROUPS.map((_, gi) => (gi === 3 ? renderModelCard(direct) : renderCard(gi))).join('');
   layoutCfgColumns(); // 七张卡刚画完：量高度、分两列（见上面的 layoutCfgColumns）
@@ -1485,7 +1486,7 @@ async function applyConfig() {
     // 出口质量闸的字段是适配器现读的：应用后即时生效。只改了它就不提"重启后生效"，免得白重启一次；混着别的字段时
     // 另补一句，免得让人以为它也要等重启。适配器还没带这次更新的代码时（重启后才带）照实说——开关先存着，重启后才认。
     // 要在 loadConfig 刷新 cfgState.guard 之前算（重启不会发生在这两句之间，旧值有效）
-    const guardKeys = Object.keys(patch).filter((k) => k.startsWith('replyGuard.') || k === 'video.enabled');
+    const guardKeys = Object.keys(patch).filter((k) => (cfgState.hotConfigKeys ?? ['replyGuard.enabled', 'replyGuard.rewrite.enabled', 'replyGuard.rewrite.maxAttempts', 'video.enabled']).includes(k));
     const onlyGuard = guardKeys.length > 0 && guardKeys.length === Object.keys(patch).length;
     const guardLoaded = cfgState.guard?.stats != null;
     const guardHot = '质量闸与看视频开关是适配器现读的配置';

@@ -19,6 +19,7 @@ import { tmpdir, homedir } from 'node:os';
 import { createDirectClient } from '../fish-adapter/wake/direct.mjs';
 import { DIRECT_PROVIDERS, SEARCH_PROVIDERS, SEARCH_PROVIDER_IDS, directBaseUrlOf, directProviderOf, resolveSearchProvider } from '../fish-adapter/wake/providers.mjs';
 import { createSearchClient } from '../fish-adapter/wake/search.mjs';
+import { HOT_CONFIG_KEYS } from '../fish-adapter/lib/hot-config.mjs';
 import { runDiaryDirect, extractChatLines } from './diary-direct.mjs';
 import { applyLearnResult, collectLearnMaterial, memoryFactsOf, mergeLearnResult, runLearnDirect } from './learn-direct.mjs';
 import { sliceLineCount, readLearnerCursor, writeLearnerCursor, backlogOf, clampCursor } from './chat-slices.mjs';
@@ -576,7 +577,7 @@ function apiGetConfig() {
   for (const p of SECRET_PATHS) if (getPath(masked, p)) setPath(masked, p, SECRET_MASK);
   // 前端从不回显密钥，但它们不该出现在任何响应体里（2026-11-29 审计中危⑥；glmDirect.apiKey 2026-12-12 随直连加入）。
   // searchProviders = 搜索供应商档案（函数字段序列化时自动丢掉，只剩数据），搜索卡按它画下拉与引擎行
-  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA), directProviders: DIRECT_PROVIDERS, searchProviders: SEARCH_PROVIDERS };
+  return { config: masked, maskedPaths: [...SECRET_PATHS], baseVersion: st.baseVersion, schemaKeys: Object.keys(SCHEMA), directProviders: DIRECT_PROVIDERS, searchProviders: SEARCH_PROVIDERS, hotConfigKeys: HOT_CONFIG_KEYS };
 }
 
 // PATCH /api/config {patch, baseVersion} → {diff, warnings, applyToken, expiresAt}（30s 一次性）
