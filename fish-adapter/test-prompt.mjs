@@ -1,7 +1,7 @@
 // S2-E/S3-A 离线测试：唤醒报文合成器（wake/prompt.mjs）
 // 覆盖：persona 内嵌 / 段提取去重声明 / must 与 tier2 提示 / persona 缺失不炸 / 私聊段 / 便签注入位置
 import './test-setup.mjs';
-import { buildPrompt, buildTestPrompt } from './wake/prompt.mjs';
+import { buildPrompt, buildTestPrompt, buildEmojiSceneIndex } from './wake/prompt.mjs';
 import { fillPlaceholders, toPlaceholders } from './lib/placeholder.mjs';
 import { appendNote } from './lib/sticky.mjs';
 import { chatKeyToPeerKey } from './lib/peer-store.mjs';
@@ -305,6 +305,17 @@ try {
       writeFileSync(join(dirE, 'emojis', 'index.json'), JSON.stringify({ 'doge.png': longDesc }), 'utf8');
       const pe = buildPrompt({}, [mkMsg('<group_message from="群友" uid="2">哈哈</group_message>')], { personaDir: dirE });
       ok(pe.includes(longDesc), 'EMOJI-DESC 60+ 字索引描述的场景尾词完整进 prompt（不截 46 字）');
+      ok(pe.includes('按场景速查') && /幸灾乐祸：doge\.png/.test(pe) && pe.indexOf('按场景速查') < pe.indexOf('完整索引'), 'EMOJI-SCENE1 prompt 带场景速查短清单且排在完整索引之前');
+
+      const pureObj = {
+        'a.png': '吐槽嫌弃对方用的白眼表情',
+        'b.jpg': '吐槽无语都能用', 'c.png': '吐槽专用3', 'd.png': '吐槽4', 'e.png': '吐槽5超名额',
+        'run.gif': '跑路装死先溜时',
+      };
+      const sc = buildEmojiSceneIndex(pureObj);
+      const line1 = sc.split('\n')[0];
+      ok(line1.includes('吐槽/嫌弃/无语：') && line1.includes('a.png') && line1.includes('d.png') && !line1.includes('e.png') && !sc.includes('未命中'), 'EMOJI-SCENE2 每桶最多 4 个图名、空桶不输出');
+      ok(sc.includes('装死/跑路/回避：run.gif') && !sc.includes('抬杠/较真/反驳'), 'EMOJI-SCENE3 按描述自动归桶（新加图无需改代码），未命中桶不硬凑');
     } finally {
       try { rmSync(dirE, { recursive: true, force: true }); } catch { /* 临时目录 */ }
     }

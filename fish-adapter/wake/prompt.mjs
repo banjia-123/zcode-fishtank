@@ -65,15 +65,44 @@ export function fishpondDir(cfg, pkgRoot) {
   return cfg.bridge?.fishpondDir ?? join(pkgRoot, 'fishpond');
 }
 
+// 梗图按场景速查清单（2026-12-31 主人拍板“机制上最对症”方案）：小黄豆给 13 个名字短清单她就能顺手写，
+// 梗图只有长描述索引她就懒得挑——按描述关键词把图名归进常见情绪桶（每桶最多 4 个文件名），放在长索引前面，
+// 让她像挑小黄豆一样按情绪秒选图名；从 index.json 自动归类，以后加图/换图不用改代码。纯函数可单测。
+const EMOJI_SCENE_BUCKETS = [
+  ['吐槽/嫌弃/无语', /吐槽|嫌弃|白眼|无语|撇嘴|鄙视|不屑|傻眼|迷惑/],
+  ['吃瓜/围观/盯梢', /吃瓜|围观|看戏|盯着|盯你|盯梢|看热闹|前排/],
+  ['得意/坏笑/幸灾乐祸', /得意|坏笑|幸灾乐祸|偷笑|奸笑|嘚瑟/],
+  ['爆笑/震惊/绷不住', /爆笑|笑死|震惊|惊呆|离谱|绷不住|震撼|狂喜/],
+  ['装死/跑路/回避', /跑路|装死|回避|撤退|先溜|自保|顶盆|遁走/],
+  ['抬杠/较真/反驳', /抬杠|较真|否定|反驳|辨析|挑刺/],
+];
+export function buildEmojiSceneIndex(obj, { maxPerBucket = 4 } = {}) {
+  const entries = Object.entries(obj && typeof obj === 'object' ? obj : {}).slice(0, 30);
+  const lines = [];
+  for (const [label, re] of EMOJI_SCENE_BUCKETS) {
+    const names = [];
+    for (const [k, v] of entries) {
+      const desc = String(typeof v === 'string' ? v : v?.desc ?? '');
+      if (re.test(desc)) { const clean = String(k).replace(/[\[\]\r\n]/g, ''); if (!names.includes(clean)) names.push(clean); }
+      if (names.length >= maxPerBucket) break;
+    }
+    if (names.length) lines.push(`  ${label}：${names.join('、')}`);
+  }
+  return lines.join('\n');
+}
+
 // 表情索引摘要：零工具形态读不了盘 → 适配器代读嵌入 prompt。
 // 2026-11-21 补：表情指引原先只在信箱任务书里，切秒回链路后随信箱一起消失 → 600 条发言 0 表情
 function emojiDigest(personaDir) {
   try {
-    return readCached(join(personaDir, 'emojis', 'index.json'), (raw) => Object.entries(JSON.parse(raw))
-      .slice(0, 30)
-      .map(([k, v]) => `  ${k}｜${String(typeof v === 'string' ? v : v?.desc ?? '').slice(0, 80)}`) // 2026-12-30 由 46 放宽到 80：原截断切掉适用场景尾词（库内描述平均 55 字）
-      .join('\n'));
-  } catch (e) { log('wake', `WARN 表情索引读取失败，本轮 prompt 不带表情段（"600 条 0 表情"修复成果会无声退化）: ${e.message}`); return ''; }
+    return readCached(join(personaDir, 'emojis', 'index.json'), (raw) => {
+      const entries = Object.entries(JSON.parse(raw)).slice(0, 30);
+      const text = entries
+        .map(([k, v]) => `  ${k}｜${String(typeof v === 'string' ? v : v?.desc ?? '').slice(0, 80)}`) // 2026-12-30 由 46 放宽到 80：原截断切掉适用场景尾词
+        .join('\n');
+      return { text, sceneText: buildEmojiSceneIndex(Object.fromEntries(entries)) };
+    });
+  } catch (e) { log('wake', `WARN 表情索引读取失败，本轮 prompt 不带表情段（"600 条 0 表情"修复成果会无声退化）: ${e.message}`); return { text: '', sceneText: '' }; }
 }
 
 // persona 装载（buildPrompt / buildTestPrompt 共用）：模板只写占位符（<鱼QQ号> 等），
@@ -158,7 +187,7 @@ export function buildPrompt(cfg, batch, { personaDir, chatKey, draft, intercept,
   // S3.1/S3.3 便签注入：拼在消息段之前、任务指令之后（persona 前缀保持固定吃缓存，
   // 会变的便签放后面）；便签自身带边界标记，与消息段的不可信声明分开
   const notes = chatKey ? renderNotes(chatKey) : '';
-  const emojiText = emojiDigest(personaDir);
+  const { text: emojiText, sceneText } = emojiDigest(personaDir);
 
   const fb = draft != null ? rewriteFeedback(draft, intercept) : null;
   return [
@@ -227,7 +256,9 @@ export function buildPrompt(cfg, batch, { personaDir, chatKey, draft, intercept,
       '- QQ 小黄豆（黄色圆脸）紧跟写在句子末尾：[小黄豆:名字]（半角方括号、名字不带扩展名），一条最多 1 个、别单独占一行；带小黄豆时它就顶替句末句号——标记前不要再写句号（例：「行吧你说了算[小黄豆:白眼]」，别写成「行吧你说了算。[小黄豆:白眼]」；不带小黄豆时才正常用句号收尾）。这只是发送标记，群里看到的就是小黄豆本身，不会漏字',
       '- 顺手能写的小黄豆名字（都在表里、发得出去）：doge、坏笑、斜眼笑、白眼、撇嘴、得意、吃瓜、微笑、笑哭、偷笑、呲牙、发呆、疑问；想写别的常见小黄豆名字也行，不认识的名字只会按纯文字发出、不会出错',
       ...(emojiText ? [
-        '- 你的私藏梗图在下面索引里（文件名｜适用场景）：',
+        '- 你的私藏梗图按场景速查（想吐槽、接梗或配图时，直接从对应情绪那行挑一个文件名原样抄进 [表情: 文件名]，名字里都带扩展名；挑不到特别贴的再查下面长索引，实在没有别硬凑）：',
+        ...(sceneText ? [sceneText] : []),
+        '- 完整索引（文件名｜适用场景，上面短清单挑不到时再查）：',
         emojiText,
         '- 要发梗图就写在该行末尾：[表情: 文件名]（名字从索引原样抄、必须含 .png 等扩展名）；一条最多 1 个。只用半角方括号，别连着好几条都甩图',
       ] : []),
