@@ -37,6 +37,13 @@ ok(poolExtrasFor([mk('看图')], 'g:none', new Set()).length === 0, 'I5d 池空�
 // I6 与批内已有附件去重（同文件名不重附）
 ok(poolExtrasFor([mk('看图')], 'g:3', new Set(['y-1-img1.jpg'])).length === 0, 'I6a 批内已有的图不重复附带');
 
+// I6b 图与话隔窗拆开（2026-12-31 实战）：图先发一轮消费，20s 后@她追问"这个角色"不含"图"字也带池图
+recordImg('g:must1', 'attachments/inbox/m-1-img1.jpg');
+ok(poolExtrasFor([{ text: '这个角色是谁', must: true }], 'g:must1', new Set()).length === 1, 'I6b1 must 追问无"图"字也附带池内近图');
+ok(poolExtrasFor([{ text: '这个角色是谁', must: false }], 'g:must1', new Set()).length === 0, 'I6b2 非 must 无图字仍不附带（不误拉旧图）');
+recordImg('g:must2', 'attachments/inbox/old-m-img1.jpg', Date.now() - 400_000);
+ok(poolExtrasFor([{ text: '这个角色是谁', must: true }], 'g:must2', new Set()).length === 0, 'I6b3 must 但池图已过 5 分钟 TTL 不带');
+
 // I7 串台修复：附件按文件名 ts 前缀从新到旧（稳定）——纯复核轮池图"旧前新后"与批内轮"新前旧后"语义统一
 {
   const A = (filename) => ({ filename });
