@@ -40,7 +40,7 @@ try {
   const msgA = findStealMessage(cfg, [{ userId: '123456', text: '<group_message>[图片: attachments/inbox/src1.png] 把他表情包偷了</group_message>' }]);
   const rA = await runStealEmoji({
     msg: msgA, fishpondDir: pond,
-    visionCall: async ({ attachment }) => (existsSync(attachment.localPath) ? '{"name":"得意叉腰","desc":"占上风或看对方吃瘪时得意地笑"}' : '{"name":"坏","desc":"坏"}'),
+    visionCall: async ({ attachments }) => (attachments?.length === 1 && existsSync(attachments[0].localPath) ? '{"name":"得意叉腰","desc":"占上风或看对方吃瘪时得意地笑"}' : '{"name":"坏","desc":"坏"}'),
   });
   ok(rA.ok === true && rA.name === '得意叉腰.png' && existsSync(join(pond, 'emojis', '得意叉腰.png')), 'S5a 本地图偷库成功、文件名带扩展名且文件真实存在', JSON.stringify(rA));
   const idxA = JSON.parse(readFileSync(join(pond, 'emojis', 'index.json'), 'utf8'));
@@ -75,6 +75,28 @@ try {
   const countAfter = readdirSync(join(pond, 'emojis')).filter((f) => !f.endsWith('.json')).length;
   ok(rF.ok === false && rNone.ok === false && rNone.reason === 'no-image' && countBefore === countAfter, 'S7 假图片魔数拒绝入库、无图返回 no-image，均不写脏库文件');
   ok(buildStealNote(rNone).includes('没偷成'), 'S7b 失败回执提示她让主人补图');
+
+  // S8 GIF 走抽帧路径：模型收到 4 张 PNG 连续帧附件与连续帧 prompt，入库文件仍为原 GIF
+  writeFileSync(join(pond, 'attachments', 'inbox', 'anim.gif'), Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(64, 1)]));
+  const msgGif = { userId: '123456', text: '[图片: attachments/inbox/anim.gif] 把他表情包偷了' };
+  const fakePngs = [0, 1, 2, 3].map((i) => { const p = join(pond, `fake-frame-${i}.png`); writeFileSync(p, PNG); return p; });
+  let seenAtts = 0, seenPrompt = '';
+  const rG = await runStealEmoji({
+    msg: msgGif, fishpondDir: pond,
+    extractFrames: async (src, wd) => { return src.endsWith('anim.gif') && wd ? fakePngs : []; },
+    visionCall: async ({ prompt, attachments }) => { seenAtts = attachments.length; seenPrompt = prompt; return '{"name":"托腮狐疑","desc":"托腮眯眼嫌弃地打量人时用"}'; },
+  });
+  ok(rG.ok && rG.name === '托腮狐疑.gif' && seenAtts === 4 && seenPrompt.includes('连续帧'), 'S8 GIF 抽帧后模型收到 4 张 PNG 帧且 prompt 说明连续帧，入库仍为 .gif 原动图', JSON.stringify(rG));
+
+  // S9 抽帧失败：绝不调用 visionCall 盲猜场景，回保守兜底（不进吐槽等具体情绪桶）
+  let blindCalls = 0;
+  const msgGif2 = { userId: '123456', text: '[图片: attachments/inbox/anim.gif] 再偷这个表情' };
+  const rG2 = await runStealEmoji({
+    msg: msgGif2, fishpondDir: pond,
+    extractFrames: async () => { throw new Error('模拟无 Pillow'); },
+    visionCall: async () => { blindCalls++; return '{"name":"瞎编","desc":"吐槽嫌弃用"}'; },
+  });
+  ok(rG2.ok === true && rG2.name.startsWith('偷来的动图') && blindCalls === 0 && !/吐槽|嫌弃/.test(rG2.desc), 'S9 抽帧失败时零视觉盲调、用无情绪误导的保守动图描述兜底', JSON.stringify({ rG2, blindCalls }));
 } finally {
   try { rmSync(pond, { recursive: true, force: true }); } catch { /* 清理 */ }
 }

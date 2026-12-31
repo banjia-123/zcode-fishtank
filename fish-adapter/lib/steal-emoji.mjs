@@ -2,8 +2,22 @@
 // 分工：定位源图、魔数与大小校验、起兜底名/读模型 JSON 起名、复制进 emojis/ 与原子写 index.json 全由本模块代码做；
 // 模型只做两件事——给图起个中文短名写一句适用场景（一次轻量视觉调用，走 wakeOnce 不占唤醒额度）、最后用人设回一句话。
 // index.json 与图片文件在出站/唤醒里都是现读，落库后下一轮（含本轮 buildPrompt）即可用，无需为入库重启适配器。
-import { readFileSync, writeFileSync, existsSync, statSync, renameSync, mkdirSync, unlinkSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, statSync, renameSync, mkdirSync, unlinkSync, mkdtempSync, rmSync } from 'node:fs';
+import { join, resolve, sep, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const execFileP = promisify(execFile);
+const GIF_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'gif_frames.py');
+
+// 默认抽帧实现：本机 Python -I + Pillow 把 GIF/WebP 均匀抽最多 4 帧转 PNG 写入 workDir，返回存在的 PNG 路径数组
+export async function extractFramesWithPillow(srcAbs, workDir, { pythonBin = 'python', timeoutMs = 8000 } = {}) {
+  const { stdout } = await execFileP(pythonBin, ['-I', GIF_SCRIPT, srcAbs, workDir, '4'], { timeout: timeoutMs, maxBuffer: 256 * 1024, windowsHide: true });
+  const j = JSON.parse(String(stdout).trim().slice(String(stdout).lastIndexOf('{')));
+  return (Array.isArray(j?.frames) ? j.frames : []).filter((p) => typeof p === 'string' && existsSync(p));
+}
 import { collectImages } from './util.mjs';
 
 export const STEAL_NAME_RE = /^[\w一-龥-]{1,40}\.(png|jpe?g|gif|webp)$/i;
@@ -119,29 +133,46 @@ export function saveStolenEmoji({ fishpondDir, buf, ext, name, desc }) {
   return { name: fname, desc: finalDesc };
 }
 
-export async function runStealEmoji({ msg, fishpondDir, onebot, fetchImpl, visionCall }) {
+export async function runStealEmoji({ msg, fishpondDir, onebot, fetchImpl, visionCall, extractFrames = extractFramesWithPillow }) {
   const loc = await locateSource({ msg, fishpondDir, onebot, fetchImpl });
   if (!loc.ok) return { ok: false, reason: loc.reason === 'no-image' ? 'no-image' : loc.reason };
+  // 动图（gif/webp）：Kimi 等视觉接口不直接收 GIF/WebP，改用 Pillow 抽连续帧 PNG 喂模型看动作——不再盲猜。
+  // 抽帧失败绝不调用模型盲编场景（错场景描述会让她在错误情绪桶里乱甩图），退回不含情绪指向的保守兜底。
+  const animated = loc.ext === '.gif' || loc.ext === '.webp';
   let meta = { name: '', desc: '' };
-  if (typeof visionCall === 'function') {
-    try {
-      const attachment = { kind: 'image', localPath: loc.srcAbs, filename: `steal.${loc.ext.slice(1)}`, mimeType: MIME_BY_EXT[loc.ext] };
-      const raw = await visionCall({ prompt: STEAL_VISION_PROMPT, attachment });
-      meta = parseStealMeta(raw);
-    } catch { /* 视觉起名失败走兜底 */ }
-  } else {
-    try { meta = parseStealMeta(''); } catch { /* 兜底 */ }
-  }
-  const metaFinal = meta.name && meta.desc ? meta : { name: '偷来的图', desc: '主人钦点偷来的图，聊天整活接梗时随手甩这张' };
+  let workDir = null;
   try {
-    const saved = saveStolenEmoji({ fishpondDir, buf: loc.buf, ext: loc.ext, name: metaFinal.name, desc: metaFinal.desc });
-    return { ok: true, name: saved.name, desc: saved.desc };
+    let attachments = null;
+    let vPrompt = STEAL_VISION_PROMPT;
+    if (animated) {
+      workDir = mkdtempSync(join(tmpdir(), 'steal-frames-'));
+      try {
+        const pngPaths = await extractFrames(loc.srcAbs, workDir);
+        if (Array.isArray(pngPaths) && pngPaths.length) {
+          attachments = pngPaths.map((p, i) => ({ kind: 'image', localPath: p, filename: `frame${i}.png`, mimeType: 'image/png' }));
+          vPrompt = STEAL_FRAME_PROMPT.replace('{N}', String(pngPaths.length));
+        }
+      } catch { /* 抽帧异常落到保守兜底 */ }
+    } else {
+      attachments = [{ kind: 'image', localPath: loc.srcAbs, filename: `steal.${loc.ext.slice(1)}`, mimeType: MIME_BY_EXT[loc.ext] }];
+    }
+    if (attachments && typeof visionCall === 'function') {
+      try { meta = parseStealMeta(await visionCall({ prompt: vPrompt, attachments })); } catch { /* 视觉调用异常走保守兜底 */ }
+    }
   } finally {
+    if (workDir) { try { rmSync(workDir, { recursive: true, force: true }); } catch { /* 临时目录清理 */ } }
     if (loc.isTemp) { try { unlinkSync(loc.srcAbs); } catch { /* 临时文件清理失败无碍 */ } }
   }
+  const fallback = animated
+    ? { name: '偷来的动图', desc: '动态梗图（动图未自动识别画面），纯整活搞怪时随手甩，正事场合别发' }
+    : { name: '偷来的图', desc: '主人钦点偷来的图（具体场景未自动识别），轻松整活接梗时用，拿不准场合别乱发' };
+  const metaFinal = meta.name && meta.desc ? meta : fallback;
+  const saved = saveStolenEmoji({ fishpondDir, buf: loc.buf, ext: loc.ext, name: metaFinal.name, desc: metaFinal.desc });
+  return { ok: true, name: saved.name, desc: saved.desc };
 }
 
 export const STEAL_VISION_PROMPT = '给这张表情包起一个中文短名字并写一句使用场景说明。只输出一个 JSON 对象，不要其它话：{"name":"2~6字中文名（不要扩展名、不要标点符号）","desc":"20~40字说明什么时候发它（如吐槽嫌弃、吃瓜看戏、得意接梗等具体场景）"}';
+export const STEAL_FRAME_PROMPT = '附上的 {N} 张图是同一个动态表情包按时间顺序均匀抽出的连续帧（从起始动作到结束）。请结合动作变化与微表情笑点理解它的含义，起一个中文短名字并写一句使用场景说明。只输出一个 JSON 对象，不要其它话：{"name":"2~6字中文名（不要扩展名、不要标点符号）","desc":"20~40字说明什么时候发它"}';
 
 // 拼在本轮 prompt 末尾（不动 buildPrompt 与稳定前缀）：让模型用自己的人设语气对办理结果表态
 export function buildStealNote(res) {

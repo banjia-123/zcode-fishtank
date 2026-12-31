@@ -227,7 +227,7 @@ if (PATROL) {
     if (stealMsg) {
       const sr = await runStealEmoji({
         msg: stealMsg, fishpondDir: P_DIR, onebot,
-        visionCall: async ({ prompt: vp, attachment }) => (await wakeClient.wakeOnce(vp, { attachments: [attachment], timeoutMs: 30_000 })).content,
+        visionCall: async ({ prompt: vp, attachments: atts }) => (await wakeClient.wakeOnce(vp, { attachments: atts, timeoutMs: 45_000 })).content,
       }).catch((e) => ({ ok: false, reason: String(e?.message ?? e).slice(0, 60) }));
       log('patrol', `偷梗图请求结果：${sr.ok ? `已入库 ${sr.name}` : `未入库（${sr.reason}）`} batch=${info.batchId}`);
       stealNote = buildStealNote(sr);
