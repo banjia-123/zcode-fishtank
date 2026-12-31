@@ -491,6 +491,7 @@ const SCHEMA = {
   // 出口质量闸（2026-12-22 判定留痕，12-23 旁路改稿）：判定开关 / 改稿开关 / 改稿遍数可在页面上改。这三项是适配器
   // 现读 config 的（wake/reply-guard.mjs），应用后即时生效、不用重启——与其它字段的"重启后生效"不同，提示见 apiPatchConfig。
   // enabled 不写 = 开；rewrite.enabled 不写 = 关（改稿要主人看观察期数据后拍板）；遍数与适配器同一口径 1~3
+  'video.enabled': { type: 'bool' },
   'replyGuard.enabled': { type: 'bool' },
   'replyGuard.rewrite.enabled': { type: 'bool' },
   'replyGuard.rewrite.maxAttempts': { type: 'int', min: 1, max: 3 },
@@ -760,6 +761,9 @@ async function apiPatchConfig(body) {
   // —— 出口质量闸（2026-12-23 控制台开关）：判定 / 改稿 / 遍数是适配器现读 config 的，应用后下一轮回复就按新设置走——
   // 这一段不套"重启适配器后生效"的口径，说清楚免得白重启。改稿以判定命中为前提：判定关着，改稿开着也不会跑。
   // 改稿请求按直连那一组（glmDirect 的供应商 / 密钥 / 模型）发：没填时改稿会失败并原样发出，所以提醒，不拦
+  if (diff.some((d) => d.path === 'video.enabled')) {
+    warnings.push('「看视频（抽帧识图）」是适配器现读的热开关：应用后即时生效，不用重启适配器（关闭即不再下载与抽帧）');
+  }
   if (diff.some((d) => d.path.startsWith('replyGuard.'))) {
     warnings.push('出口质量闸的开关是适配器现读的配置：应用后下一轮回复就按新设置走，不用重启适配器');
     if (applied('replyGuard.rewrite.enabled') === true) {

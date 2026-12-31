@@ -6,8 +6,9 @@ import { detectNameTier, isNameMuted } from './name-tier.mjs';
 import { appendNote } from './sticky.mjs';
 import { recordImg } from './imgpool.mjs';
 import { fixExtByMagic, runInboundPrep, buildImageSlotText, SHRINK_THRESHOLD } from './image-prep.mjs';
+import { isVideoWatchEnabled, collectVideos, downloadVideoBuffer, runVideoFrames, buildVideoSlotText } from './video-prep.mjs';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 
 // chat.jsonl（v3 §4 学习素材）：白名单内消息全量留档（脱敏：记昵称与文本，截断 200 字）。
 // 2026-11-29 切片防线 Session A·并行双写：同一行同时追加 logs/chat/<YYYY-MM-DD>.jsonl
@@ -167,6 +168,44 @@ export async function attachImages(cfg, event, text, chatKey, deps = {}) {
   return out;
 }
 
+// 群原生视频抽帧（2026-12-31 方案 A）：开关 video.enabled 热读（关 = 原样留 [video] 占位、零下载零 token）；
+// 开 = 下载 mp4 到附件目录（同 1h TTL 清理）→ PyAV 抽最多 4 帧 JPG 紧跟在 [视频:] 说明后，批内正则自动把帧喂给模型。
+export async function attachVideos(cfg, event, text, chatKey, deps = {}) {
+  const urls = collectVideos(event);
+  if (!urls.length) return text;
+  if (!(deps.enabled ?? isVideoWatchEnabled(cfg))) return text; // 显式 deps.enabled 仅供沙盒测试注入；生产走热读
+  const base = bridgeDirs(cfg).base;
+  const dir = join(base, 'attachments', 'inbox');
+  try { mkdirSync(dir, { recursive: true }); } catch { /* 已存在 */ }
+  let out = text;
+  let absMp4 = null;
+  for (let n = 0; n < urls.length; n++) {
+    const at = out.indexOf('[video]');
+    if (at === -1) break;
+    let slotText = '[视频: 画面读取失败]';
+    absMp4 = null;
+    try {
+      const buf = await (deps.downloadImpl ? deps.downloadImpl(urls[n]) : downloadVideoBuffer(urls[n], deps.fetchImpl));
+      const baseName = `${Date.now()}-${event.message_id ?? 'noid'}-vid${n + 1}`;
+      absMp4 = join(dir, `${baseName}.mp4`);
+      writeFileSync(absMp4, buf);
+      const res = await (deps.framesImpl || runVideoFrames)(absMp4, dir, baseName);
+      const frameRels = res.frames.map((f) => relativeToPosix(base, f));
+      if (frameRels.length) {
+        slotText = buildVideoSlotText(frameRels, res.durationSec);
+        recordImg(chatKey, frameRels[0]); // 复核池存第一帧 jpg（后续追问补图也是可直读的静态帧）
+      }
+    } catch (e) {
+      if (absMp4) { try { unlinkSync(absMp4); } catch { /* 清理失败残留文件 1h TTL 兜底 */ } }
+      log('inbound', `WARN 视频抽帧未成功（降级提示模型无画面）: ${e.message}`);
+    }
+    out = out.slice(0, at) + slotText + out.slice(at + '[video]'.length);
+  }
+  return out;
+}
+
+function relativeToPosix(base, absP) { return relative(base, absP).split('\\').join('/'); }
+
 // 清理过期附件（启动时一次 + 每 10 分钟定时；单文件失败继续，整体失败留痕）
 function cleanAttachments(cfg) {
   try {
@@ -276,7 +315,7 @@ export function createInbound(cfg, onebot, patrol = null) {
 
     // at 段渲染修复：对自己的 at 渲染成名字（报文里 @<鱼号> 是陌生数字，鱼认不出是在叫自己）
     const renderAt = (t) => (cfg.botName ? t.split(`@${selfId}`).join(`@${cfg.botName}`) : t);
-    const text2 = renderAt(await attachCards(cfg, event, await attachImages(cfg, event, text, chatKey)));
+    const text2 = renderAt(await attachCards(cfg, event, await attachVideos(cfg, event, await attachImages(cfg, event, text, chatKey), chatKey)));
     if (reply) reply.text = renderAt(reply.text);
 
     // ⑤ @ / 名字判断（S2.6 三档）：@、引用自己、名字边界命中 = 必回；名字在句中 = 软唤醒；

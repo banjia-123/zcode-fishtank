@@ -550,6 +550,12 @@ if (!(await portFree())) {
       // 混着需重启的字段：两条都进 diff，质量闸那条"不用重启"的提示照给
       rQ = await call('/config', 'PATCH', { patch: { 'replyGuard.rewrite.enabled': true, 'patrol.maxDailyWakes': 77 }, baseVersion: dQ.baseVersion });
       ok(rQ.status === 200 && (rQ.json.data?.diff ?? []).length === 2 && (rQ.json.data?.diff ?? []).some((x) => x.path === 'patrol.maxDailyWakes' && x.to === 77) && (rQ.json.data?.warnings ?? []).some((w) => String(w).includes('不用重启适配器')), 'CM111 质量闸开关与需重启的字段一起提交：都进 diff，"不用重启"的提示只给质量闸', brief(rQ));
+      // 视频抽帧开关（2026-12-31）：进白名单、布尔校验、热读免重启提示、不触发任何模型实测
+      const badV = await call('/config', 'PATCH', { patch: { 'video.enabled': 'yes' }, baseVersion: (await getConfig()).baseVersion });
+      ok(badV.status === 400, 'CM111b 看视频开关非布尔值被拒绝（400）', brief(badV));
+      const sBeforeV = sent();
+      const rV = await call('/config', 'PATCH', { patch: { 'video.enabled': false }, baseVersion: (await getConfig()).baseVersion });
+      ok(rV.status === 200 && (rV.json.data?.diff ?? []).some((x) => x.path === 'video.enabled' && x.to === false) && (rV.json.data?.warnings ?? []).some((w) => String(w).includes('即时生效') && String(w).includes('不用重启')) && sent() === sBeforeV, 'CM111c 看视频开关进白名单、提示免重启即时生效、不触发模型实测', brief(rV));
       await stop();
       // 接线（静态）：适配器 /stats 带 replyGuard、控制台原样转发、页面有第七张卡并按运行态显示"适配器当前"。
       // 运行态本身的口径由 test-reply-guard.mjs 的 RG11 锁

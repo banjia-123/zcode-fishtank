@@ -96,6 +96,9 @@
   "console": {
     "token": "<自生成强随机token-控制台用，可与上同>"
   },
+  "video": {
+    "enabled": true
+  },
   "emojiGate": {
     "enabled": true,
     "window": 5,

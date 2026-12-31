@@ -743,6 +743,7 @@ const BASE_DEFS = [
   { path: 'limits.maxDailyTotal', label: '说话额度', type: 'int', unit: '条/天', group: 1 },
   { path: 'limits.maxRepliesPerMessage', label: '每条消息最多回几条', type: 'int', group: 1 },
   { path: 'limits.maxProactivePerGroupPerMinute', label: '每群每分钟主动上限', type: 'int', group: 1 },
+  { path: 'video.enabled', label: '看视频（抽帧识图）', type: 'bool', group: 1, dflt: true, hint: '开启后群里直接发的视频会抽最多 4 张连续画面给模型看（多耗一点图片 token）；关闭则不下载不抽帧零消耗。现读即时生效不用重启' },
   { path: 'limits.maxRepliesPerGroupPer5Min', label: '每群 5 分钟上限', type: 'int', group: 1 },
   { path: 'limits.maxSegments', label: '单次最多分段', type: 'int', group: 1 },
   { path: 'limits.busyMaxSegments', label: '热闹时分段上限', type: 'int', group: 1 },
@@ -1484,10 +1485,10 @@ async function applyConfig() {
     // 出口质量闸的字段是适配器现读的：应用后即时生效。只改了它就不提"重启后生效"，免得白重启一次；混着别的字段时
     // 另补一句，免得让人以为它也要等重启。适配器还没带这次更新的代码时（重启后才带）照实说——开关先存着，重启后才认。
     // 要在 loadConfig 刷新 cfgState.guard 之前算（重启不会发生在这两句之间，旧值有效）
-    const guardKeys = Object.keys(patch).filter((k) => k.startsWith('replyGuard.'));
+    const guardKeys = Object.keys(patch).filter((k) => k.startsWith('replyGuard.') || k === 'video.enabled');
     const onlyGuard = guardKeys.length > 0 && guardKeys.length === Object.keys(patch).length;
     const guardLoaded = cfgState.guard?.stats != null;
-    const guardHot = '出口质量闸的开关是适配器现读的配置';
+    const guardHot = '质量闸与看视频开关是适配器现读的配置';
     const guardNote = !guardKeys.length ? ''
       : guardLoaded
         ? (onlyGuard ? `——${guardHot}，<b>已即时生效，不用重启</b>。` : `<br>${guardHot}，已即时生效，不用等重启。`)
