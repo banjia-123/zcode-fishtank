@@ -95,6 +95,7 @@ function setPill(id, cls, html) {
   const p = $(id);
   p.className = 'pill ' + cls;
   p.innerHTML = '<i class="dot"></i>' + html;
+  renderTankPill();
 }
 // 唤醒链路的传输层（2026-12-12 直连）：patrol.transport = 'direct'（直连所选供应商）。
 // 直连没有常驻进程可看"存活"，改看探针——不通时这里就是"她为什么不说话"的第一落点
@@ -1557,6 +1558,7 @@ function renderModeSwitch(online) {
   sw.className = 'mode-switch ' + (online ? 'on' : 'off') + (modeBusy ? ' busy' : '');
   $('#modeLabel').textContent = modeBusy ? '执行中…' : (online ? '秒回 · 已上线' : '已下线');
   sw.dataset.online = online ? '1' : '';
+  renderTankPill();
 }
 
 // 关掉上下线模态。上线确认 / 下线完成时会自动关：结论已有 toast，模态留着只会挡住涌泉和进出的鱼
@@ -2424,7 +2426,39 @@ $('#diary-reader-close').addEventListener('click', () => $('#diary-reader').clas
 // ── 启动 ──
 window.__cfg = { loadConfig, fieldDefs, fieldInput, cfgState, directModelOptions, switchProvider, fetchDirectModels, currentProvider, chatTrioDirect, collectPatch, transportNote, transportText, patchWillDirect, renderDiffModal, getTaskCap: () => ({ ...taskCapCache }), setTaskCap: (v) => { taskCapCache = v; }, loadAutomations }; // 调试钩子（get/setTaskCap：浏览器里切任务按钮的前提，验证置灰两态用）（排障用，无敏感）
 $('#btn-refresh').addEventListener('click', () => { renderHealth(); renderOverview(); toast('已手动刷新'); });
-setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
+// ── 顶栏「缸况灯」汇总与浮层开合（第 1 项）：读现有原元素 class / dataset 汇总成一枚灯，不改原健康与上下线逻辑 ──
+function renderTankPill() {
+  const btn = $('#tankPill');
+  if (!btn) return;
+  const online = $('#modeSwitch').dataset.online === '1';
+  const adCls = $('#pill-adapter').className || '';
+  const ptCls = $('#pill-patrol').className || '';
+  let cls = 'off', text = $('#modeLabel').textContent || '已下线';
+  if (adCls.includes('err')) { cls = 'err'; text = '适配器离线'; }
+  else if (!online) { cls = 'off'; }
+  else if (ptCls.includes('warn') || adCls.includes('warn')) { cls = 'warn'; text = '在线 · 部分注意'; }
+  else { cls = 'ok'; text = $('#modeLabel').textContent || '秒回 · 已上线'; }
+  btn.className = 'tank-pill ' + cls;
+  $('#tankPillText').textContent = text;
+}
+function setTankPop(open) {
+  const pop = $('#tankPop');
+  pop.classList.toggle('hidden', !open);
+  $('#tankPill').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) renderTankPill();
+}
+$('#tankPill').addEventListener('click', (e) => {
+  e.stopPropagation();
+  setTankPop($('#tankPop').classList.contains('hidden'));
+});
+$('#tankPop').addEventListener('click', (e) => {
+  if (e.target.closest('#modeSwitch')) setTankPop(false); // 点上下线开关时收浮层，避免挡后面的确认模态
+});
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#tankPop') && !e.target.closest('#tankPill')) setTankPop(false);
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setTankPop(false); });
+setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); renderTankPill(); }, 1000);
 route();
 pollEvery('health', 3000, renderHealth);
 pollEvery('overview', 3000, renderOverview);

@@ -80,17 +80,9 @@
       <b>鱼缸控制台</b><span>v0.3 · G3</span>
     </div>
     <div class="spacer"></div>
-    <div class="pills" id="pills">
-      <span class="pill" id="pill-adapter"><i class="dot"></i>适配器 <b>…</b></span>
-      <span class="pill" id="pill-patrol"><i class="dot"></i>巡逻 <b>…</b></span>
-    </div>
-    <button class="mode-switch" id="modeSwitch" title="点击上线 / 下线">
-      <span class="track"><i></i></span>
-      <span class="mlabel" id="modeLabel">…</span>
+    <button class="tank-pill off" id="tankPill" type="button" title="缸况状态：点击展开状态详情、上下线与音效开关" aria-expanded="false" aria-controls="tankPop">
+      <i class="lamp-dot"></i><span id="tankPillText">同步中…</span><span class="tank-caret">▾</span>
     </button>
-    <span class="livehint" id="refreshHint">—</span>
-    <button class="sfx" id="sfxToggle" aria-pressed="true" title="音效：开（单击切换 · 双击试听）"><i class="dot"></i>音效 <b>开</b></button>
-    <span class="clock mono" id="clock">--:--:--</span>
   </header>
 
   <nav class="sidenav">
@@ -522,6 +514,26 @@
     </section>
 
   </main>
+</div>
+<!-- 顶栏「缸况灯」浮层（第 1 项 UI）：原状态元素 id 全部原样保留搬进来，app.js 原有轮询/上下线/音效绑定照常工作。
+     放在 body 直属层（不在带 backdrop-filter 的 topbar 内嵌套模糊），点开主胶囊时显示，点外部 / Esc / 点上下线后收起 -->
+<div class="tank-pop hidden" id="tankPop" role="dialog" aria-label="缸况状态详情">
+  <div class="tank-pop-head"><span>缸况详情</span><span class="clock mono" id="clock">--:--:--</span></div>
+  <div class="tank-pop-sec">链路状态</div>
+  <div class="pills" id="pills">
+    <span class="pill" id="pill-adapter"><i class="dot"></i>适配器 <b>…</b></span>
+    <span class="pill" id="pill-patrol"><i class="dot"></i>巡逻 <b>…</b></span>
+  </div>
+  <div class="tank-pop-row" style="margin-top:10px">
+    <button class="mode-switch off" id="modeSwitch" title="点击上线 / 下线">
+      <span class="track"><i></i></span>
+      <span class="mlabel" id="modeLabel">…</span>
+    </button>
+  </div>
+  <div class="tank-pop-row tank-pop-foot">
+    <button class="sfx" id="sfxToggle" aria-pressed="true" title="音效：开（单击切换 · 双击试听）"><i class="dot"></i>音效 <b>开</b></button>
+    <span class="livehint" id="refreshHint">—</span>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
