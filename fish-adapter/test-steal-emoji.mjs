@@ -21,7 +21,9 @@ try {
   writeFileSync(join(pond, 'attachments', 'inbox', 'fake.jpg'), Buffer.from('<html>not image</html>'));
 
   ok(isStealCommand('把他表情包偷了') && isStealCommand('偷了这个表情') && isStealCommand('偷了这张图') && isStealCommand('把梗图偷走'), 'S1a 常见偷图指令都命中');
-  ok(!isStealCommand('他把我奶茶偷了') && !isStealCommand('手机被偷了') && !isStealCommand('偷了') && !isStealCommand('偷了这件事') , 'S1b 日常“偷了/偷奶茶/偷手机”不误触发');
+  ok(!isStealCommand('他把我奶茶偷了') && !isStealCommand('手机被偷了') && !isStealCommand('偷了这件事') , 'S1b 日常“偷奶茶/偷手机/偷了这件事”不误触发（短口令“偷了”归偷图）');
+  ok(isStealCommand('这个也偷偷') && isStealCommand('再偷一个') && isStealCommand('给我偷了') && isStealCommand('偷了') && !isStealCommand('把这张偷了'), 'S1c1 短句口语“这个也偷偷/再偷一个/给我偷了/偷了”识别');
+  ok(!isStealCommand('偷偷告诉你一件事') && !isStealCommand('把奶茶偷了') && !isStealCommand('悄悄偷了'), 'S1c2 “偷偷告诉你/把奶茶偷了”等日常口语不误触发');
 
   ok(findStealMessage({ ownerQQ: '123456' }, [{ userId: '123456', text: '把他表情包偷了' }])?.userId === '123456', 'S2a 主人本人触发命中');
   ok(findStealMessage({ ownerQQ: '123456' }, [{ userId: '99999', text: '把他表情包偷了' }]) === null, 'S2b 群友喊偷不触发（仅限主人）');

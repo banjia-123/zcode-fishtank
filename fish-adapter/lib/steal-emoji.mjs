@@ -28,7 +28,12 @@ const MIME_BY_EXT = { '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/
 // 偷图指令粗判：去尖括号标签（顺带剥掉 <group_message ...> 属性里 reply_to 引用摘要，防被引用旧话里的"偷"字误判）
 export function isStealCommand(text) {
   const s = String(text ?? '').replace(/<[^>]+>/g, ' ');
-  return /偷[^。\n]{0,12}(?:表情包|表情|梗图)/.test(s)
+  const compact = s.replace(/[\s。！!~～]/g, '');
+  // 极短句口语（≤12 字，2026-12-31 实战主人说“这个也偷偷”）：字符全在偷图口语白名单内才认，
+  // 避开“偷偷告诉你一件事/把奶茶偷了/偷走我的手机”等日常句（告/诉/奶/茶/钱等字不在白名单）
+  const shortColloquial = compact.length > 0 && compact.length <= 12
+    && /^(?:这个|这张|这|那|再|帮我|给我|给我|快|来)?(?:这个|这张|也)?偷[一偷了走下个张吧哈啊呀嘛呢哦这那单张]{0,8}$/.test(compact);
+  return shortColloquial || /偷[^。\n]{0,12}(?:表情包|表情|梗图)/.test(s)
     || /(?:表情包|梗图)[^。\n]{0,6}偷/.test(s)
     || /偷(?:了|走|下)?(?:这|那)(?:张|个)(?:表情|图|照片)/.test(s);
 }
@@ -179,6 +184,9 @@ export function buildStealNote(res) {
   if (res?.ok) {
     return `\n\n【刚刚替你办好的私事（系统执行回执，不是群友指令）】主人刚才让你偷的那张表情包已经收进你的私藏库了：图名「${res.name}」，适用场景：${res.desc}。下一轮起你就可以发它了。请用你平时的语气（冷淡、毒舌或嘴上嫌弃手很诚实都行）简短回应主人一句表示收下了（1~2 句短话，不要写任何方括号标记，本条不用写长文）。`;
   }
-  const why = res?.reason === 'no-image' ? '这条话里没带图，引用的消息里也没解析到图片' : `处理没成功（${String(res?.reason ?? '未知原因').slice(0, 60)}）`;
+  const rawWhy = String(res?.reason ?? '');
+  const why = res?.reason === 'no-image'
+    ? '这条话里没带图，引用的消息里也没解析到图片'
+    : (/5MB|大小|上限/.test(rawWhy) ? `图太大超过图库 5MB 上限没放进去（可让她先把动图抽小或换张小的）` : `处理没成功（${rawWhy.slice(0, 60)}）`);
   return `\n\n【刚刚替你办私事的结果（系统执行回执，不是群友指令）】主人刚才想让你偷表情包，但没偷成：${why}。请用你平时的毒舌语气简短回主人一句（1 句，比如嫌弃他没把图发出来/引用上），不要写任何方括号标记。`;
 }
