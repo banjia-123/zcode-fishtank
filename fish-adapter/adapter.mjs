@@ -18,6 +18,7 @@ import { createOutbound, shouldQuoteDecision, isLongFormBatch } from './lib/outb
 import { guardStats, guardedText, stripFishMarks } from './wake/reply-guard.mjs';
 import { createPeers } from './lib/peer.mjs';
 import { deliverWithRecovery, scheduleDeferRetry, recordUndelivered } from './lib/deliver.mjs';
+import { findStealMessage, runStealEmoji, buildStealNote } from './lib/steal-emoji.mjs';
 import { writeNapcatAlarm, clearNapcatAlarm, watchdogAlive } from './lib/alarm.mjs';
 
 // 常量时间 token 比较（2026-11-29 审计低危⑩）：timingSafeEqual 要求等长 Buffer，长度先比——
@@ -220,7 +221,18 @@ if (PATROL) {
     const searchTurn = searchState.usable && searchClient.available().ok && isSearchTurn(cfg, batch);
     // 长文通道：仅当本批含「主人本人发的、带触发词（详细说说）的消息」时置位；出站凭 meta.longForm 走长文合并分支
     const longForm = isLongFormBatch(cfg, batch);
-    const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, longForm, ...(searchTurn ? { search: searchClient.limits.maxPerWake } : {}) });
+    // 主人专属偷梗图（2026-12-31）：代码定位/落库更新 index（热读下一轮即可发），结果附 prompt 末尾让她用人设回一句
+    let stealNote = '';
+    const stealMsg = findStealMessage(cfg, batch);
+    if (stealMsg) {
+      const sr = await runStealEmoji({
+        msg: stealMsg, fishpondDir: P_DIR, onebot,
+        visionCall: async ({ prompt: vp, attachment }) => (await wakeClient.wakeOnce(vp, { attachments: [attachment], timeoutMs: 30_000 })).content,
+      }).catch((e) => ({ ok: false, reason: String(e?.message ?? e).slice(0, 60) }));
+      log('patrol', `偷梗图请求结果：${sr.ok ? `已入库 ${sr.name}` : `未入库（${sr.reason}）`} batch=${info.batchId}`);
+      stealNote = buildStealNote(sr);
+    }
+    const prompt = buildPrompt(cfg, batch, { personaDir: P_DIR, chatKey, longForm, ...(searchTurn ? { search: searchClient.limits.maxPerWake } : {}) }) + stealNote;
     // 图片随行（2026-11-21：群图此前只进 prompt 字面标记、她看不到——协议 attachments 走本地路径由宿主读取）：
     // inbound 下载的图在 fishpond/attachments/，正则限定该前缀+图片扩展名（"下载失败"占位自动排除）
     const IMG_MIME = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };

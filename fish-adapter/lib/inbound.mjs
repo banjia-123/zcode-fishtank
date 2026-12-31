@@ -327,6 +327,7 @@ export function createInbound(cfg, onebot, patrol = null) {
       nameTier: hit.tier,          // S2.6：0/1/2，供 patrol flush 与 wake 决策
       ...(hit.name ? { nameHit: hit.name } : {}),
       ...(nameMuted ? { nameMuted: true } : {}), // 退避期 tier2 静音标记
+      ...(reply?.messageId ? { replyMessageId: reply.messageId } : {}), // 引用消息原始 id：仅供主人“偷梗图”凭 id 取被引用原图，不进 prompt
       text: head,
     };
     const tierTag = ` tier=${hit.tier}${hit.name ? `(${hit.name})` : ''}${nameMuted ? '[muted]' : ''}`;
@@ -362,6 +363,7 @@ async function parseReply(cfg, onebot, event) {
     const r = await onebot.action('get_msg', { message_id: seg.data?.id });
     if (!r || r.status !== 'ok') return null;
     return {
+      messageId: String(seg.data?.id ?? ''),
       fromId: String(r.data?.sender?.user_id ?? ''),
       fromName: r.data?.sender?.card || r.data?.sender?.nickname || '未知',
       text: plainText(r.data),
