@@ -755,6 +755,11 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
     .map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
   ok(spRows.some((r) => r.chat === 'g:985' && r.text === '行吧，你说了算') && !spRows.some((r) => r.text === '行吧，你说了算。'),
     'PC4 speak.jsonl 留痕与实发文本一致（记剥句号后的文本，不留群里没发出去的句号）');
+  const bPure = calls.length;
+  const rPure = await outbound.processMessage({ text: '[表情: test.png]' }, { ...meta('986', 'pure-only.json') });
+  const pureSent = segs(bPure);
+  ok(rPure.action === 'sent' && pureSent.length === 1 && pureSent[0].p.message.some((s) => s.type === 'image') && !pureSent[0].p.message.some((s) => s.type === 'text'),
+    'PC5 纯梗图无正文：整轮只写 [表情: 文件] 时发出一张干净图片消息、无空文字段', JSON.stringify(rPure));
 }
 
 console.log(`\n结果: ${pass} 通过 / ${fail} 失败`);

@@ -316,6 +316,7 @@ try {
       const line1 = sc.split('\n')[0];
       ok(line1.includes('吐槽/嫌弃/无语：') && line1.includes('a.png') && line1.includes('d.png') && !line1.includes('e.png') && !sc.includes('未命中'), 'EMOJI-SCENE2 每桶最多 4 个图名、空桶不输出');
       ok(sc.includes('装死/跑路/回避：run.gif') && !sc.includes('抬杠/较真/反驳'), 'EMOJI-SCENE3 按描述自动归桶（新加图无需改代码），未命中桶不硬凑');
+      ok(pe.includes('只甩梗图不配正文') && pe.includes('整轮只输出那一行 [表情: 文件名]'), 'EMOJI-PURE prompt 明确允许只甩梗图不配文字并给出纯标记格式');
     } finally {
       try { rmSync(dirE, { recursive: true, force: true }); } catch { /* 临时目录 */ }
     }
