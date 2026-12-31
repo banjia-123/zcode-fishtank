@@ -1360,6 +1360,12 @@ async function apiShutdown(body) {
     if (st && st.status === 200 && st.body?.ok) {
       const off = await apiModeAction({ target: 'offline', confirm: 'OFFLINE' });
       fishOffline = Boolean(off.ok);
+      if (!fishOffline) {
+        // B5（2026-12-31 主人拍板）：让鱼下线失败时不退出控制台——否则页面没了鱼可能还在线，主人只能重拉页面再试。
+        // 直接抛错走统一 HTTP 错误响应（前端 toast 原因、不切换"退出中"视图），跳过下面的 process.exit(0)。
+        logConsoleOp('shutdown-failed', { offlineFailed: true, stage: off.stage ?? null });
+        throw httpErr(500, 'E_OFFLINE_FAILED', `让鱼下线没有成功（${off.error || off.stage || '未知原因'}），控制台保持开启未退出——请重试或先用顶栏「下线」按钮`);
+      }
     }
   }
   logConsoleOp('shutdown', { fishOffline });

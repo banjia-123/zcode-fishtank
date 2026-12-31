@@ -2117,7 +2117,7 @@ const shutdownConsole = async (offlineFish) => {
     : '关闭控制台进程？（鱼不受影响、继续在线；桌面「鱼缸控制台」图标可随时拉起）\n确定？';
   if (!confirm(msg)) return;
   try {
-    const r = await api('/api/actions/shutdown', { method: 'POST', body: { confirm: 'SHUTDOWN', ...(offlineFish ? { offlineFish: true } : {}) }, timeoutMs: 60_000 });
+    const r = await api('/api/actions/shutdown', { method: 'POST', body: { confirm: 'SHUTDOWN', ...(offlineFish ? { offlineFish: true } : {}) }, timeoutMs: 130_000 });
     toast(r.data.fishOffline ? '鱼已下线，控制台即将退出' : '控制台即将退出');
     $('#ops-proc').innerHTML = '<div class="na-box"><div class="t">控制台正在退出…</div><div class="d">桌面「鱼缸控制台」图标可随时拉起。</div></div>';
   } catch (e) {
