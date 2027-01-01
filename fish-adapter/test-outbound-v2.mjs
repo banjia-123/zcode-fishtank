@@ -329,7 +329,10 @@ const segs = (before) => calls.slice(before).filter((c) => c.cmd.startsWith('sen
   const countersFile = join(STATE_ROOT, 'state', 'counters.json');
   ok(existsSync(countersFile), 'D13a counters.json 落盘');
   const o = JSON.parse(readFileSync(countersFile, 'utf8'));
-  ok(typeof o.dailyCount === 'number' && o.dailyCount > 0 && o.day === `${new Date().getFullYear()}-${new Date().getMonth() + 1}-${new Date().getDate()}`, 'D13b 计数与日期正确', JSON.stringify(o).slice(0, 120));
+  // day 要补零：适配器落盘的是 YYYY-MM-DD。2027-01-01 起这条暴露——1 月 1 日拼出 "2027-1-1"，跟 "2027-01-01" 比不过（月或日是个位数的日子都挂）
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  ok(typeof o.dailyCount === 'number' && o.dailyCount > 0 && o.day === today, 'D13b 计数与日期正确', JSON.stringify(o).slice(0, 120));
 }
 
 // 回归 · 老格式行为不变：busy 收缩 / maxTotalChars / SILENT 前缀

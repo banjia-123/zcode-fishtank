@@ -128,7 +128,7 @@ body.fish-off .tank .night{opacity:1}
 @keyframes surge-up{0%{transform:translate3d(0,0,0) scale(.82);opacity:0}9%{opacity:var(--o,.8)}80%{opacity:var(--o,.8)}100%{transform:translate3d(0,calc(-100vh - 100px),0) scale(1.14);opacity:0}}
 @keyframes surge-down{0%{transform:translate3d(0,0,0) scale(1.08);opacity:0}10%{opacity:var(--o,.45)}85%{opacity:var(--o,.45)}100%{transform:translate3d(0,calc(100vh + 100px),0) scale(.7);opacity:0}}
 @media (prefers-reduced-motion:reduce){
-  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-pitch,.tank .fish-lane .fin,.tank .lamp::after{animation:none}
+  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-pitch,.tank .fish-lane .fin,.tank .lamp::after,.link-banner,.link-banner .link-dot{animation:none}
   .tank .bubbles i,.tank .fill,.tank .fish-lane{display:none}
 }
 
@@ -481,6 +481,18 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
 .tank-pop-row{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .tank-pop-row .mode-switch{width:100%;justify-content:center;min-height:30px}
 .tank-pop-foot{margin-top:10px;padding-top:10px;border-top:1px solid rgba(168,214,255,.1)}
+.mode-switch.link-down{opacity:.6}
+.mode-switch.link-down .mlabel{color:#eb9a95}
+
+/* ── 断连横幅（环 3，2027-01-01）：控制台自己失联（health 轮询连续失败 ≥3 次）时居中挂在顶栏下方，红点呼吸；
+   恢复后转水色"已重连"并露出「刷新对齐」按钮。层级在缸况浮层之上、模态之下 ── */
+.link-banner{position:fixed;top:calc(var(--top-h) + 10px);left:50%;transform:translateX(-50%);z-index:66;display:flex;align-items:center;gap:10px;max-width:min(760px,calc(100vw - 32px));padding:9px 12px 9px 14px;border-radius:10px;border:1px solid rgba(232,118,110,.5);background:rgba(52,16,22,.9);color:#f1b4ae;font-size:12px;line-height:1.55;box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 14px 40px rgba(2,10,28,.6);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);animation:link-in .25s ease;text-shadow:0 1px 2px rgba(2,8,24,.4)}
+.link-banner .link-dot{width:8px;height:8px;border-radius:50%;background:var(--err);box-shadow:0 0 0 3px rgba(232,118,110,.22),0 0 10px rgba(232,118,110,.5);flex:none;animation:link-pulse 1.6s ease-in-out infinite}
+.link-banner.back{border-color:rgba(102,198,255,.45);background:rgba(10,34,72,.9);color:#cfe8ff}
+.link-banner.back .link-dot{background:var(--ok);box-shadow:0 0 0 3px rgba(95,197,143,.2);animation:none}
+.link-banner .btn{flex:none;margin-left:2px}
+@keyframes link-in{from{opacity:0;transform:translate(-50%,-6px)}to{opacity:1;transform:translate(-50%,0)}}
+@keyframes link-pulse{0%,100%{opacity:.45}50%{opacity:1}}
 
 /* 两列布局（2026-12-23 第二轮）：原来用 columns:2 瀑布流——卡高随内容和视口变、按顺序填，短的那一列下面会留一大块空洞
    （实测左列比右列短 318px，左下方 513×318 / A 下 734×318）。改成脚本分列：app.js 渲染之后量每张卡的实际高度，

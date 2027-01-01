@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=tank7">
+<link rel="stylesheet" href="/style.css?v=tank8">
 </head>
 <body>
 <!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
@@ -536,9 +536,15 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<!-- 断连横幅（2027-01-01 环 3）：控制台自己连不上（health 轮询连续失败 ≥3 次 ≈ 9s）时居中挂在顶栏下方——原来只有浮层里一行
+     「连接中断」小字，失联时几乎没人看见。恢复后不自动 reload（配置页没保存的草稿会丢），改成"已重连"提示 + 「刷新对齐」按钮 -->
+<div class="link-banner hidden" id="linkBanner" role="alert" aria-live="assertive">
+  <span class="link-dot"></span><span id="linkBannerText"></span>
+  <button class="btn ghost hidden" id="linkBannerBtn" type="button">刷新对齐</button>
+</div>
 <noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
 <!-- fx.js 要先于 app.js：app.js 喂状态时直接找全局 FX（文件缺失时静默降级为没有动画） -->
 <script src="/fx.js?v=fx3"></script>
-<script src="/app.js?v=tank4"></script>
+<script src="/app.js?v=tank5"></script>
 </body>
 </html>

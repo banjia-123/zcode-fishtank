@@ -35,6 +35,33 @@ async function api(path, opts = {}) {
 
 // ── 单轮询器：一个 setInterval，内部按 nextDue 调度（方案 v2 §10）──
 const pollTasks = new Map(); // key -> { ms, fn, nextDue, running, fails }
+// 控制台失联横幅（2027-01-01 环 3）：按 health 轮询自己的连续失败数判定（3s 一次，≥3 次 ≈ 9s，与 fx.js 认失联同阈值）。
+// 注意不能用轮询器的 t.fails——renderHealth 的 catch 自己把错误吞掉再 resolve，那个计数永远回零；这里单独数。
+// 失联时顶栏缸况灯转红写「控制台失联」、页面正上方挂醒目横幅；恢复后横幅转"已重连"并给「刷新对齐」按钮——
+// 不自动 reload：配置页没保存的草稿会跟着没了。刷新对齐只重拉健康与总览；其余页面各自轮询，配置页要重拉用页内「重新拉取」
+let healthFails = 0;   // health 轮询连续失败次数
+let linkDown = false;  // 此刻连不上控制台
+let linkDownAt = 0;    // 失联开始时间（横幅里数秒）
+let linkBack = false;  // 刚恢复、还没点「刷新对齐」
+function renderLinkState() {
+  const b = $('#linkBanner');
+  if (!b) return;
+  if (healthFails >= 3) {
+    if (!linkDown) { linkDown = true; linkDownAt = Date.now(); linkBack = false; }
+    b.className = 'link-banner';
+    $('#linkBannerBtn').classList.add('hidden');
+    const secs = Math.round((Date.now() - linkDownAt) / 1000);
+    $('#linkBannerText').innerHTML = `<b>控制台失联</b>——这个页面连不上 127.0.0.1:3201（已 ${secs}s）。页面数据是断连前的最后快照，<b>上下线暂不可用</b>。看门狗通常 1~2 分钟内自动把它拉回来；一直没回来就双击桌面「鱼缸控制台」。`;
+  } else if (linkDown) {
+    linkDown = false; linkBack = true;
+    b.className = 'link-banner back';
+    $('#linkBannerBtn').classList.remove('hidden');
+    $('#linkBannerText').innerHTML = '<b>控制台重新连上了</b>——页面数据还是断连前的快照；没保存的配置草稿都还在，这里不会自动刷新页面。';
+  } else if (!linkBack) {
+    b.className = 'link-banner hidden';
+  }
+  renderTankPill();
+}
 setInterval(() => {
   if (document.hidden) return; // 后台标签暂停轮询
   const now = Date.now();
@@ -154,11 +181,15 @@ function renderHealth() {
       setPill('#pill-patrol', 'warn', '巡逻 <b>—</b>');
     }
     $('#ov-banner').classList.add('hidden');
+    healthFails = 0;
+    renderLinkState();
   }).catch(() => {
     // 控制台自身失联：胶囊转红但不清数据（数据旧 > 数据空）
     setPill('#pill-adapter', 'err', '适配器 <b>?</b>');
     renderModeSwitch(false);
-    fx()?.poll({ reachable: false }); // 连不上控制台：fx.js 连续 3 次才认失联（与顶栏"连接中断"同阈值）
+    fx()?.poll({ reachable: false }); // fx.js 连续 3 次才认失联（与断连横幅同阈值）
+    healthFails += 1;
+    renderLinkState();
   });
 }
 
@@ -1555,8 +1586,9 @@ $('#cfg-forms').addEventListener('change', (e) => {
 let modeBusy = false;
 function renderModeSwitch(online) {
   const sw = $('#modeSwitch');
-  sw.className = 'mode-switch ' + (online ? 'on' : 'off') + (modeBusy ? ' busy' : '');
-  $('#modeLabel').textContent = modeBusy ? '执行中…' : (online ? '秒回 · 已上线' : '已下线');
+  // 控制台失联时鱼的真状态未知：灯与文案都按"失联"显示，不再冒充"已下线"（点开模态仍会说明连不上、按钮置灰）
+  sw.className = 'mode-switch ' + (online ? 'on' : 'off') + (modeBusy ? ' busy' : '') + (linkDown ? ' link-down' : '');
+  $('#modeLabel').textContent = modeBusy ? '执行中…' : (linkDown ? '失联 · 状态未知' : (online ? '秒回 · 已上线' : '已下线'));
   sw.dataset.online = online ? '1' : '';
   renderTankPill();
 }
@@ -1606,7 +1638,7 @@ async function openModeModal() {
   }
   $('#mode-body').innerHTML = `<div class="mode-pre">${checks.map(([ok, text]) =>
     `<div class="p"><span class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'}</span><span>${esc(text)}</span></div>`).join('')}
-    ${consoleUp ? '' : '<div class="p"><span class="bad">✗</span><span><b>控制台连不上</b>——它已经停了（在运维页关过，或自己崩了），这个页面发不出上线 / 下线请求。双击桌面「鱼缸控制台」图标把它拉起来，再回来点。</span></div>'}
+    ${consoleUp ? '' : '<div class="p"><span class="bad">✗</span><span><b>控制台连不上</b>——它已经停了（在运维页关过，或自己崩了），这个页面发不出上线 / 下线请求。看门狗通常 1~2 分钟内自动把它拉回来，等一下再点；一直没回来就双击桌面「鱼缸控制台」图标。</span></div>'}
     <div class="p"><span>↻</span><span>${target === 'online' ? '将依次拉起 NapCat → watchdog → 适配器；通常几秒内鱼就连上，慢时一两分钟' : '将停止 watchdog → NapCat → 适配器（不动主号 QQ；控制台留着，这个页面可以继续用）'}</span></div>
   </div><div class="mode-out hidden" id="mode-out"></div>`;
   $('#mode-go').textContent = target === 'online' ? '上线' : '下线';
@@ -2434,12 +2466,14 @@ function renderTankPill() {
   const adCls = $('#pill-adapter').className || '';
   const ptCls = $('#pill-patrol').className || '';
   let cls = 'off', text = $('#modeLabel').textContent || '已下线';
-  if (adCls.includes('err')) { cls = 'err'; text = '适配器离线'; }
+  if (linkDown) { cls = 'err'; text = '控制台失联'; } // 分不清鱼的状态，先说清是页面连不上控制台
+  else if (adCls.includes('err')) { cls = 'err'; text = '适配器离线'; }
   else if (!online) { cls = 'off'; }
   else if (ptCls.includes('warn') || adCls.includes('warn')) { cls = 'warn'; text = '在线 · 部分注意'; }
   else { cls = 'ok'; text = $('#modeLabel').textContent || '秒回 · 已上线'; }
   btn.className = 'tank-pill ' + cls;
   $('#tankPillText').textContent = text;
+  btn.title = linkDown ? '缸况状态：控制台失联（点击展开详情）' : '缸况状态：点击展开状态详情、上下线与音效开关';
 }
 function setTankPop(open) {
   const pop = $('#tankPop');
@@ -2458,7 +2492,16 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('#tankPop') && !e.target.closest('#tankPill')) setTankPop(false);
 });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') setTankPop(false); });
-setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); renderTankPill(); }, 1000);
+// 失联横幅的秒数每秒走一次（轮询 3s 一次，不在这里刷的话数字会跳 3）
+setInterval(() => { $('#clock').textContent = new Date().toTimeString().slice(0, 8); renderTankPill(); if (linkDown) renderLinkState(); }, 1000);
+// 「刷新对齐」：只重拉健康与总览（与顶栏手动刷新同款），不 reload、不碰配置页表单
+$('#linkBannerBtn').addEventListener('click', () => {
+  linkBack = false;
+  renderLinkState();
+  renderHealth();
+  renderOverview();
+  toast('已对齐到最新（配置页没保存的草稿不受影响）');
+});
 route();
 pollEvery('health', 3000, renderHealth);
 pollEvery('overview', 3000, renderOverview);

@@ -46,6 +46,29 @@ const EMOJI_INDEX = join(EMOJIS_DIR, 'index.json');
 const SPEAK_LOG = join(FISHPOND, 'logs', 'speak.jsonl'); // recordSpeak 写鱼缸领地（fishpond/logs），不是适配器目录——2026-11-21 修正路径错位
 const EMOJI_NAME_RE = /^[\w\u4e00-\u9fa5-]{1,40}\.(png|jpe?g|gif|webp)$/i;
 const PERSONA_PATH = join(FISHPOND, 'persona.md'); // 人格卡（主人创作，唤醒时全文内嵌——与 core.md 记忆闸门是两回事）
+const CONSOLE_LOG = join(ADAPTER_DIR, 'logs', 'console.log'); // 控制台自己的诊断日志（2027-01-01 环 2；start-console.mjs 把 stdout/stderr 也重定向到这里）
+const MANUAL_STOP = join(ADAPTER_DIR, 'state', 'console-manual-stop'); // "主人手动关的，别复活"标记（watchdog 读；start-console.mjs 删）
+
+// ── 诊断日志（2027-01-01 防控制台失联·环 2）──
+// 2026-12-31 控制台进程两次消失，没有留下任何痕迹：stdout/stderr 被启动器丢弃，Windows 的 TerminateProcess 又不给
+// 进程留遗言。这里把几件大事各落一行带时间戳的记录：boot / listening / 关闭按钮 / 信号 / 未捕获异常 / exit。
+// 下次控制台没了先看它：最后一段有 boot 没 exit = 被外部强杀；有 uncaught = 真崩了；有 shutdown = 主人自己关的。
+// 写文件用 appendFileSync（同步，exit 钩子里也来得及）；stderr 是终端（直接 node server.mjs 跑）时顺带回显一份。
+// uncaughtException / unhandledRejection 的处理策略不变：记下来、不退出——单个请求炸了不能连累别的请求，更不能连累鱼。
+function diag(tag, detail = '') {
+  const line = `[${new Date().toISOString()}] pid=${process.pid} ${tag}${detail ? ' ' + String(detail).replace(/\s+/g, ' ').slice(0, 2000) : ''}`;
+  try { mkdirSync(dirname(CONSOLE_LOG), { recursive: true }); appendFileSync(CONSOLE_LOG, line + '\n', 'utf8'); } catch { /* 日志落不了不阻断业务 */ }
+  if (process.stderr.isTTY) { try { console.error('[console] ' + line); } catch { /* */ } }
+}
+
+// 运维页「关闭控制台」：写标记告诉 watchdog"这是我本人关的，别拉回来"（start-console.mjs 启动时删）。写失败不挡关闭
+function writeManualStop(extra) {
+  try {
+    mkdirSync(dirname(MANUAL_STOP), { recursive: true });
+    writeFileSync(MANUAL_STOP, JSON.stringify({ ts: new Date().toISOString(), actor: 'console', pid: process.pid, ...extra }) + '\n', 'utf8');
+    return true;
+  } catch { return false; }
+}
 
 // 业务错误（带 HTTP 状态码，route 的 catch 会按它回）
 function httpErr(httpStatus, code, message) {
@@ -1374,6 +1397,9 @@ async function apiShutdown(body) {
     }
   }
   logConsoleOp('shutdown', { fishOffline });
+  // 环 1（2027-01-01）：留"主人手动关闭、不复活"标记，watchdog 看到就不拉；下次 start-console.mjs 启动时删
+  const marked = writeManualStop({ fishOffline });
+  diag('shutdown', `fishOffline=${fishOffline} manualStop=${marked}`);
   // 响应发出后延迟退出（给前端留收包时间）；exit 前不再做任何事
   setTimeout(() => process.exit(0), 1200).unref();
   return { shuttingDown: true, fishOffline };
@@ -1927,7 +1953,7 @@ const server = createServer((req, res) => {
       finish(404, { ok: false, code: 'E_NOT_FOUND', message: 'not found' });
     } catch (e) {
       // 处理器异常兜底：回 500，绝不让单个请求炸掉整个控制台进程
-      console.error('[console] handler error:', e.stack ?? e);
+      diag('handler-error', e?.stack ?? String(e));
       try { finish(500, { ok: false, code: 'E_IO', message: '内部错误: ' + String(e.message ?? e) }); } catch { /* 已响应 */ }
     }
   });
@@ -1935,22 +1961,32 @@ const server = createServer((req, res) => {
 
 // 端口被占直接说明白（别静默崩——start-console 的探活可能探到旧进程造成"假就绪"）
 server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') console.error(`[console] ${PORT} 端口已被占用——旧控制台还在跑（start-console.mjs 幂等，探活通即已在跑）`);
-  else console.error('[console] server error:', e.message);
+  if (e.code === 'EADDRINUSE') {
+    const msg = `${PORT} 端口已被占用——旧控制台还在跑（start-console.mjs 幂等，探活通即已在跑）`;
+    console.error(`[console] ${msg}`);
+    diag('exit', `EADDRINUSE ${msg}`);
+  } else {
+    console.error('[console] server error:', e.message);
+    diag('server-error', e.message);
+  }
   process.exit(1);
 });
 
-// 进程级兜底：控制台有内存态（taskRuns/applyTokens）但请求无交叉依赖，单个请求炸了打日志撑住，绝不连累别的请求（更不连累鱼）
-process.on('uncaughtException', (e) => console.error('[console] uncaught:', e.stack ?? e));
-process.on('unhandledRejection', (e) => console.error('[console] unhandled:', e));
+// 进程级兜底：控制台有内存态（taskRuns/applyTokens）但请求无交叉依赖，单个请求炸了打日志撑住，绝不连累别的请求（更不连累鱼）。
+// 2027-01-01 起同时落 console.log（以前只写 stderr，被启动器丢弃——控制台真崩了也没人知道）
+process.on('uncaughtException', (e) => diag('uncaught', e?.stack ?? String(e)));
+process.on('unhandledRejection', (e) => diag('unhandled', e?.stack ?? String(e)));
+// 正常退出（关闭按钮 / 信号 / 自然结束）留一行；被外部强杀时这一行不会出现——这正是判断"怎么没的"的依据
+process.on('exit', (code) => diag('exit', `code=${code}`));
 
+diag('boot', `node ${process.version} root=${PKG_ROOT}`);
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[console] listening on http://127.0.0.1:${PORT} (G4；数据源: wake.jsonl + 适配器 /stats)`);
+  diag('listening', `http://127.0.0.1:${PORT} (数据源: wake.jsonl + 适配器 /stats)`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
-    console.log(`[console] ${sig} received, bye`);
+    diag('signal', `${sig} received`);
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1000).unref();
   });

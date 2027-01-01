@@ -25,7 +25,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 ├── fishpond-template/     ← 鱼的工作区模板（复制为 fishpond/ 并填内容）
 └── napcat/                ← NapCat 本体自装到这里
     ├── 装NapCat.cmd       ← 一键装 NapCat（锁版本下载或本地包 + OneBot 配置自动生成）
-    ├── watchdog.mjs       ← v3.2 双守护（NapCat 死→验身份清场重拉；适配器死→TCP 探活拉起；鉴权失败只告警不重拉）
+    ├── watchdog.mjs       ← v3.3 三守护（NapCat 死→验身份清场重拉；适配器 3200 / 控制台 3201 死→TCP 探活双轮确认后拉起；控制台由运维页手动关的不复活；鉴权失败只告警不重拉）
     ├── fish-online.ps1    ← 一键上线（拉全家，确定文案"✓ 鱼已上线（WS 已连接）"）
     ├── fish-offline.ps1   ← 一键下线（连 watchdog 一起关，"✓ 鱼已下线"；控制台留着，页面上可直接再上线）
     └── unpacked/          ← ← 你要自己解压 NapCat Shell 到这里（napcat.bat 应位于此）
@@ -138,7 +138,7 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 | **图片与分享卡片** | 全自动无需操作：收图自动下载供鱼视觉理解（需模型支持图片输入）；B 站等 App 分享卡片自动解析标题/简介/封面（鱼只聊卡片信息，不装看过视频）；回复自动挂 QQ 引用 |
 | **数据备份** | 人工节奏快照（记忆/日记/表情/聊天史 → fishpond-backup，保留 14 份；config 密钥不备）——运维页「立即备份」，状态行显示距上次备份天数（≥3 天警示）；恢复步骤见 fish-adapter/README「备份与恢复」 |
 | **自动清理** | inbox 存档 7 天、群图 1 小时、表情回收站 7 天、运行日志 2MB 轮转（旧的运维页「会话清理」卡清理的是 ZCode 会话库，已随旧链路一并删除） |
-| 看健康 | 控制台顶栏常驻（适配器/巡逻/秒回状态）；细节看 `fish-adapter/logs/adapter.log`、`napcat/watchdog.log` |
+| 看健康 | 控制台顶栏常驻（适配器/巡逻/秒回状态）；细节看 `fish-adapter/logs/adapter.log`、`napcat/watchdog.log`；控制台自己的启停与异常看 `fish-adapter/logs/console.log` |
 
 ## 安全模型（一句话版）
 
@@ -155,7 +155,8 @@ zcode-fishtank/            ← 本包，放到任意目录（路径可含中文�
 - **老链路已退役**：webhook 链路已于 2026-11-28 整条切除；信箱回滚路径（发件箱轮询，早已停用）于 2026-12-26 移除；**经 ZCode 会话回退链路、工具面自检与旧会话清理已于 2026-12-25 移除，挂在 ZCode 会话上的 PreToolUse 守卫（`guard/`）于 2026-12-26 移除**。**`patrol.enabled` 仍是唤醒主开关（false = 只存档不唤醒），`glmDirect.enabled` 必须为 `true`**；紧急闭嘴 = 鱼下线或结束适配器进程
 - **开发/测试环境纪律**：本项目是"仓库副本开发、部署区运行"的双目录形态——全套测试在**部署区**对应目录下跑并全绿；完整坑清单见 [fish-adapter/README.md](fish-adapter/README.md) 的"开发与测试纪律"
 - 图片收发已支持（收图视觉理解、表情包图文同条、分享卡片扫标题/简介/封面）；**语音未做**；视频本体不能看（仅卡片层），模型需支持图片输入
-- **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token
+- **三层守护**：QQ 崩 → watchdog 拉 NapCat；适配器崩 → watchdog TCP 探活拉起；控制台崩 → 同款规则拉起（2027-01-01：NapCat 在线且 3201 连续两轮不通才拉；运维页「关闭控制台」写过 `state/console-manual-stop` 标记的不复活，桌面图标打开时自动清）；假在线（端口在收不到消息）看 `adapter.log` 的 `[health]` 告警；watchdog 对鉴权失败（401/403，token 配错）视为在线不重拉，只在 `watchdog.log` 节流告警——看到它去核对 config 的 token
+- **控制台怎么没的看 `fish-adapter/logs/console.log`**：启动器把控制台的 stdout/stderr 都重定向到这里，启动 / 监听 / 关闭按钮 / 信号 / 未捕获异常 / 退出各记一行带时间戳——最后一段有 boot 没 exit = 被外部强杀（Windows 强杀不给进程留遗言），有 uncaught = 真崩了，有 shutdown = 主人自己关的
 - NapCat 断连期间的群消息不会补发（OneBot 推送制固有限制，重连只保证"之后的"消息）
 - **唤醒只走直连**（2026-12-25 起唯一链路）：`config.json` 里 `glmDirect.enabled=true`（必须）直连所选供应商的接口（预置智谱、DeepSeek、Kimi 开放平台、Kimi Code 订阅套餐，另有「自定义 OpenAI 兼容」入口）——不经过 ZCode、没有工具面、不受 ZCode 升级影响；把 `glmDirect.enabled` 写成 `false` 会拒绝启动，临时停说话用 `patrol.enabled: false`。在控制台配置页「脑子（模型）」卡片改供应商/密钥/模型后要重启适配器，换供应商要连密钥一起换。见 [fish-adapter/README.md](fish-adapter/README.md) 的「唤醒链路直连」
 - **任务也只走直连**：学习与日记都是控制台读好素材、一次请求（模型不带任何工具）、校验合并后自己落盘，游标由代码推进（数据文件原子写、记忆候选去重、单次条数上限）；"新条目强制候选、已转正条目逐字节不动、主人不进名册"这些铁律由代码执行，人工审阅转正流程不变。直连未就绪时任务明确报错，不再回退 ZCode；已在智谱与 Kimi 上实测通过。背景见 [docs/学习与日记直连计划.md](docs/学习与日记直连计划.md) 与 [docs/ZCode旧链路拆除计划.md](docs/ZCode旧链路拆除计划.md)
