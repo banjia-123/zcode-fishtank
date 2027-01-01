@@ -39,6 +39,11 @@
     // 帧回来且距上一帧回到 gapMs/3 以内 → 恢复。每 checkMs 查一次。看得见的时候一帧不降；
     // 挂起期间涌泉只出声不铺画面（听得见、看不见），恢复不补放
     suspend: { gapMs: 3000, checkMs: 1000 },
+    // 她刚在群里发言（2027-01-01 UI 第 4 项）：尾鳍摆快一小段 + 嘴边飘 2~3 颗小泡，无声。app.js 每 3s 的总览轮询里
+    // 带着最近唤醒流水，新出现一条"群里 · 已回"就放一次。freshMs：比这更旧的"新行"不算（页面刚打开 / 后台切回来
+    // 时积压的旧发言不该补放）；首行只记基线不放（同鱼灯的首次同步）。泡的个数看段数：一段 2 颗、两段起 3 颗。
+    // 尺寸不小于 7px：她多数时候在磨砂玻璃面板后面游，再小的泡穿过去就被磨没了（同常驻气泡的下限）
+    speech: { freshMs: 90_000, wagMs: 2600, wagDur: 0.3, bubbles: { per: [2, 3], size: [8, 13], dur: [1.1, 1.8], spread: 0.55, opacity: [0.75, 1], rise: [20, 42], drift: 14 } },
   };
 
   // ── 纯逻辑（以下到 renderAudio 结束都不碰 DOM / AudioContext 实例）──
@@ -173,6 +178,61 @@
     };
   }
 
+  // ── 她刚发言（纯逻辑）：嘴边小泡的规划 + 从总览流水里认出"新的一条群里已回" ──
+  // 同一颗种子排出同一串泡（测试可复现）。段数 ≥2 出 3 颗、否则 2 颗；系统"减少动态效果"减半（上限 planSurge 同款）。
+  // dx 向左上飘（鱼头朝左）、dy 往上；大泡窜得快、寿命短（同涌泉：大泡穿屏更快）
+  function planSpeech(seed = 1, { lines = 1, reduced = false } = {}) {
+    const B = TUNING.speech.bubbles;
+    const rnd = mulberry32(seed);
+    const want = lines >= 2 ? B.per[1] : B.per[0];
+    const n = reduced ? Math.ceil(want / 2) : want;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const big = rnd();
+      out.push({
+        dx: +(-B.drift * (0.3 + rnd() * 0.7)).toFixed(2),                     // 横向漂移（px，负 = 朝鱼头方向）
+        dy: -+lerp(B.rise[0], B.rise[1], rnd()).toFixed(2),                    // 上浮距离（px，负 = 向上）
+        size: +lerp(B.size[0], B.size[1], big).toFixed(2),                     // px
+        delay: +(rnd() * B.spread).toFixed(3),                                  // 起步错开（秒）
+        dur: +(B.dur[1] - (B.dur[1] - B.dur[0]) * big * 0.6 - rnd() * 0.15).toFixed(3), // 寿命（秒）
+        o: +lerp(B.opacity[0], B.opacity[1], rnd()).toFixed(3),                // 不透明度
+      });
+    }
+    return out.sort((a, b) => a.delay - b.delay);
+  }
+
+  // 从总览的最近流水里认"她刚在群里发言"：只认 群聊 × 已回 × 真发出去了（未送达不算）的行。
+  //  · 第一次 observe 只记基线不放（页面刚打开不算事件）  · 只放比基线新、且距现在不超过 freshMs 的行
+  //    （后台切回来时积压的旧发言不补放），基线一律推进到最新一行，旧的以后也不会补放
+  //  · 私聊行、沉默 / 超时 / 错误 / 拦截 都不认——私聊的动静不该演给整个页面看
+  // 时钟注入，Node 里可单测（test-fx.mjs FX7）
+  function createSpeechTracker({ now = Date.now, freshMs = TUNING.speech.freshMs } = {}) {
+    const s = { synced: false, lastTs: null, played: 0, skipped: 0 };
+    const speaks = (r) => r && typeof r === 'object' && r.chat?.kind === 'group' && r.result === 'sent'
+      && r.undelivered !== true && (r.lines == null || r.lines >= 1) && Number.isFinite(Date.parse(r.ts));
+    return {
+      state: s,
+      observe(rows) {
+        if (!Array.isArray(rows)) return [];
+        const hits = rows.filter(speaks).map((r) => ({ t: Date.parse(r.ts), r })).sort((a, b) => a.t - b.t);
+        const newest = hits.length ? hits[hits.length - 1].t : null;
+        let ev = [];
+        if (s.synced) {
+          const base = s.lastTs ?? -Infinity;
+          for (const { t, r } of hits) {
+            if (t <= base) continue;                       // 比基线旧（乱序到的）不算
+            if (now() - t > freshMs) { s.skipped++; continue; } // 太旧：不补放
+            ev.push({ type: 'speak', ts: r.ts, lines: r.lines ?? 1 });
+          }
+          s.played += ev.length;
+        }
+        s.synced = true;
+        if (newest != null && (s.lastTs == null || newest > s.lastTs)) s.lastTs = newest;
+        return ev;
+      },
+    };
+  }
+
   const noiseCache = new WeakMap(); // AudioContext → 2 秒白噪声
   function noiseBuffer(ctx) {
     let buf = noiseCache.get(ctx);
@@ -244,6 +304,7 @@
   const inBrowser = typeof document !== 'undefined' && typeof document.querySelector === 'function';
   const reduceMotion = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const machine = createFishState();
+  const speechTracker = createSpeechTracker(); // 她刚发言的辨认器（纯逻辑，见上）
   let actx = null;
   let muted = false;
   let burstTimer = null;
@@ -363,6 +424,40 @@
     play(dir, opts);
   }
 
+  // ── 她刚在群里发言（画面）：尾鳍摆快一小段 + 嘴边飘小泡，无声 ──
+  // 泡只在她看得见的时候放：离线 / 拿不准（lane 被藏起来）、巡游到画面外那一半周期（透明度 0）、系统"减少动态效果"
+  // （lane 整个 display:none）都跳过——不然泡会飘在空处或根本没人看见。位置按此刻的位移算：她往左游，泡留在原地
+  // 慢慢往上飘，像真鱼吐的。挂起（合成器不出帧）时整个不铺，恢复不补放
+  let talkingTimer = null;
+  function speakFx({ lines = 1 } = {}) {
+    if (suspended || !inBrowser) return [];
+    document.body.classList.add('fish-talking');
+    clearTimeout(talkingTimer);
+    talkingTimer = setTimeout(() => document.body.classList.remove('fish-talking'), TUNING.speech.wagMs);
+    const lane = document.querySelector('.tank .fish-lane');
+    const host = document.querySelector('.tank .speech');
+    if (!lane || !host) return [];
+    const cs = getComputedStyle(lane);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return [];
+    const here = new DOMMatrixReadOnly(cs.transform === 'none' ? undefined : cs.transform).m41;
+    const pitch = getComputedStyle(lane.querySelector('.fish-pitch') || lane);
+    const lift = pitch.transform === 'none' ? 0 : new DOMMatrixReadOnly(pitch.transform).m42; // 俯仰那一层的上下起伏
+    const evs = planSpeech((Math.random() * 0xffffffff) >>> 0, { lines, reduced: reduceMotion() });
+    host.replaceChildren(...evs.map((e) => {
+      const i = document.createElement('i');
+      // 嘴在鱼身左上（svg 64×28，眼在 x≈13）：泡从鱼头前方一点冒出
+      i.style.cssText = `--x:${(here + 2).toFixed(1)}px;--y:${(lane.offsetTop + 12 + lift).toFixed(1)}px;--s:${e.size}px;--d:${e.dur}s;--dl:${e.delay}s;--o:${e.o};--dx:${e.dx}px;--dy:${e.dy}px`;
+      return i;
+    }));
+    clearTimeout(speechTimer);
+    const B = TUNING.speech.bubbles;
+    speechTimer = setTimeout(() => { if (host) host.replaceChildren(); }, (B.spread + B.dur[1]) * 1000 + 300);
+    return evs;
+  }
+  let speechTimer = null;
+  // app.js 每 3s 喂一次总览里的最近流水；认出"新的一条群里已回"（createSpeechTracker）就放一次
+  function speech(rows) { const evs = speechTracker.observe(rows); evs.forEach(speakFx); return evs; }
+
   // ── 可见性感知的挂起与恢复（判定逻辑见 suspendDecision；为什么用 rAF 当信号，见 TUNING.suspend 注释）──
   // 挂起 = 给 .tank 挂 fx-suspended，样式把里面所有动画 play-state 定格：鱼停在原地、灯的呼吸停在那一下、
   // 注水小气泡定格——合成器不再出帧，GPU 归零；恢复 = 摘掉 class，一切从定格处继续，无跳变。
@@ -429,7 +524,8 @@
 
   return {
     TUNING, planSurge, notesFor, createFishState, renderAudio, suspendDecision, // 纯逻辑：Node 单测 + 离线渲染检查
-    poll, fill, confirm, surge,                                 // app.js 与排障用
-    state: () => ({ ...machine.state, muted, reduced: inBrowser ? reduceMotion() : false, audio: actx ? actx.state : 'none', suspended }),
+    planSpeech, createSpeechTracker,
+    poll, fill, confirm, surge, speech,                         // app.js 与排障用（speech：喂总览最近流水）
+    state: () => ({ ...machine.state, muted, reduced: inBrowser ? reduceMotion() : false, audio: actx ? actx.state : 'none', suspended, speech: { ...speechTracker.state, talking: inBrowser && document.body.classList.contains('fish-talking') } }),
   };
 });

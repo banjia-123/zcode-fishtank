@@ -209,6 +209,7 @@ function renderOverview() {
   return api('/api/overview').then((j) => {
     const d = j.data;
     lastGood.overview = d;
+    fx()?.speech(d.wake?.recent ?? []); // 她刚在群里发言：小鱼摆尾加快 + 嘴边冒泡（fx.js 自己认"新的一条"，无声）
     $('#ov-sub').textContent = `${d.botName} · 数据截至 ${new Date().toTimeString().slice(0, 8)} · 今日 ${d.day}`;
 
     const w = d.wake;
@@ -593,6 +594,31 @@ async function loadReview() {
   rvSel.memory.clear(); rvSel.vocab.clear(); rvSel.roster.clear();
   rvSelRm.memory.clear(); rvSelRm.vocab.clear(); rvSelRm.roster.clear();
   rvUpdateBar();
+  renderReviewBadge(reviewCounts(md, vd, rd)); // 顺手重画侧栏角标（数据已经在手，不另发请求）
+}
+
+// ── 侧栏「审阅」待审角标（UI 第 4 项 ②，2027-01-01）──
+// 数字 = 三类候选 + 删除/下架提案之和，与审阅页各栏"N 条待审"同口径。数据走审阅页同一组接口（服务端各起一个
+// .mjs 脚本，三个合计约 0.3s），所以不跟 3 秒轮询：进页面时拉一次、之后每 2 分钟一轮；在审阅页上时轮询不跑——
+// 审阅页自己加载 / 提交后会重画角标，而且不能动正在勾选的卡片。拿不到就维持原样，绝不让它污染顶栏的"连接中断"
+const REVIEW_BADGE_MS = 120_000;
+const curPage = () => (location.hash || '#/overview').replace(/^#\//, '');
+const reviewCounts = (md, vd, rd) => ({
+  memory: (md?.items?.length ?? 0) + (md?.removes?.length ?? 0),
+  vocab: (vd?.candidates?.length ?? 0) + (vd?.removes?.length ?? 0),
+  roster: (rd?.candidates?.length ?? 0) + (rd?.removes?.length ?? 0),
+});
+function renderReviewBadge(c) {
+  const el = $('#navReviewBadge');
+  if (!el) return;
+  const n = c.memory + c.vocab + c.roster;
+  el.hidden = n === 0;
+  el.textContent = n > 99 ? '99+' : String(n);
+  el.title = n ? `待审 ${n} 条（记忆 ${c.memory} · 行话 ${c.vocab} · 名册 ${c.roster}，含删除 / 下架提案）` : '没有待审候选';
+}
+async function fetchReviewBadge() {
+  const [m, v, r] = await Promise.all([api('/api/review/memory'), api('/api/review/vocab'), api('/api/review/roster')]);
+  renderReviewBadge(reviewCounts(m.data, v.data, r.data));
 }
 
 function rvUpdateBar() {
@@ -2504,4 +2530,8 @@ $('#linkBannerBtn').addEventListener('click', () => {
 });
 route();
 pollEvery('health', 3000, renderHealth);
+// 侧栏「审阅」角标：轮询器首轮（页面打开 1 秒内）就拉一次，之后每 2 分钟一轮（审阅页上不跑，见 fetchReviewBadge 上方注释）；失败只吞掉
+pollEvery('review-badge', REVIEW_BADGE_MS, async () => {
+  try { if (curPage() !== 'review') await fetchReviewBadge(); } catch { /* 角标拿不到就维持原样，不污染顶栏"连接中断" */ }
+});
 pollEvery('overview', 3000, renderOverview);

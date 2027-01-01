@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>鱼缸控制台</title>
 <link rel="icon" href="/favicon.ico">
-<link rel="stylesheet" href="/style.css?v=tank8">
+<link rel="stylesheet" href="/style.css?v=tank9">
 </head>
 <body>
 <!-- 鱼缸水体背景层（「鱼缸」主题，2026-12-03）：固定全屏、不可交互、位于所有面板之下——
@@ -68,9 +68,11 @@
       </svg>
     </div>
   </div>
-  <!-- 离线时把水体压暗一点（body.fish-off）；.surge 是上下线那次涌泉的空容器，气泡由 fx.js 现铺 -->
+  <!-- 离线时把水体压暗一点（body.fish-off）；.surge 是上下线那次涌泉的空容器，气泡由 fx.js 现铺；
+       .speech 是她刚在群里发言时嘴边那几颗小泡的空容器（UI 第 4 项 ①），同样由 fx.js 现铺 -->
   <div class="night"></div>
   <div class="surge"></div>
+  <div class="speech"></div>
 </div>
 <div class="app">
 
@@ -88,7 +90,7 @@
   <nav class="sidenav">
     <div class="nav-item active" data-page="overview">总览</div>
     <div class="nav-item" data-page="wakes">工作日志</div>
-    <div class="nav-item" data-page="review">审阅</div>
+    <div class="nav-item" data-page="review">审阅<span class="nav-badge" id="navReviewBadge" hidden title="待审候选"></span></div>
     <div class="nav-item" data-page="memory">记忆与行话</div>
     <div class="nav-sep"></div>
     <div class="nav-item" data-page="config">配置</div>
@@ -544,7 +546,7 @@
 </div>
 <noscript style="color:#e3eefb;background:#061a3a;display:block;padding:20px">本控制台需要启用 JavaScript（纯本地渲染，无任何外部资源）。</noscript>
 <!-- fx.js 要先于 app.js：app.js 喂状态时直接找全局 FX（文件缺失时静默降级为没有动画） -->
-<script src="/fx.js?v=fx3"></script>
-<script src="/app.js?v=tank5"></script>
+<script src="/fx.js?v=fx4"></script>
+<script src="/app.js?v=tank6"></script>
 </body>
 </html>

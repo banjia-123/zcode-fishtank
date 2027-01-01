@@ -144,7 +144,7 @@ try {
       ok(js.includes("if (linkDown) { cls = 'err'; text = '控制台失联'; }") && js.includes("'失联 · 状态未知'"), 'LB5 app.js：失联时缸况灯转红写「控制台失联」、上下线开关写「失联 · 状态未知」');
       ok(css?.status === 200 && cssText.includes('.link-banner') && cssText.includes('.link-banner.back') && cssText.includes('.mode-switch.link-down'),
         'LB6 style.css：横幅失联 / 已重连两态与开关置灰样式');
-      ok(html.includes('/style.css?v=tank8') && html.includes('/app.js?v=tank5'), 'LB7 静态资源版本号已提升（浏览器不会用旧缓存）');
+      ok(/\/style\.css\?v=[\w-]+/.test(html) && /\/app\.js\?v=[\w-]+/.test(html) && /\/fx\.js\?v=[\w-]+/.test(html), 'LB7 三个静态资源都带版本号（改完刷新即生效、浏览器不会用旧缓存）');
       // 关闭按钮：写标记 + 日志 + 退出
       const r = await fetch(`${BASE}/api/actions/shutdown`, { method: 'POST', headers: HDRS, body: JSON.stringify({ confirm: 'SHUTDOWN' }) }).then((x) => x.json()).catch(() => null);
       ok(r?.data?.shuttingDown === true && r?.data?.fishOffline === false, 'LB8 「关闭控制台」接口返回 shuttingDown（不动鱼）', JSON.stringify(r));

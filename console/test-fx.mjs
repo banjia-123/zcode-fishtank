@@ -1,10 +1,15 @@
 // 鱼上下线动画测试（2026-12-05）：console/fx.js 的纯逻辑——涌泉规划 / 音符映射 / 鱼的状态机 / 音频图排布
+// 2027-01-01 加 FX7：她刚在群里发言（嘴边小泡规划 + 从总览流水认"新的一条"）与样式 / 页面 / app.js 的接线断言
 // fx.js 是 UMD：Node 里按 CommonJS 加载只拿到纯逻辑；画面与真实出声靠内嵌浏览器实测（见 fx.js 头注释）
 // 跑法：node test-fx.mjs，退出码 0 = 全过
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const { TUNING, planSurge, notesFor, createFishState, renderAudio, suspendDecision } = require('./fx.js');
+const { TUNING, planSurge, notesFor, createFishState, renderAudio, suspendDecision, planSpeech, createSpeechTracker } = require('./fx.js');
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => {
@@ -189,6 +194,67 @@ const mk = () => {
     ok(nodes.filter((n) => n.kind === 'comp').length === 1 && nodes.some((n) => n.kind === 'comp' && n.ratio.value >= 4), `FX6f ${dir} 有且只有一个压限器`);
   }
   let threw = false; try { renderAudio(ctx, ctx, 'sideways', []); } catch { threw = true; } ok(threw, 'FX6g 未知方向抛错');
+}
+
+// ── FX7 她刚在群里发言（UI 第 4 项 ①，2027-01-01）：嘴边小泡的规划 + 从总览流水里认"新的一条" ──
+{
+  const B = TUNING.speech.bubbles;
+  ok(planSpeech(1, { lines: 1 }).length === 2 && planSpeech(1, { lines: 0 }).length === 2 && planSpeech(1).length === 2, 'FX7a 一段发言出 2 颗泡（不传段数也算一段）');
+  ok(planSpeech(1, { lines: 2 }).length === 3 && planSpeech(1, { lines: 5 }).length === 3, 'FX7b 两段起出 3 颗泡');
+  ok(planSpeech(1, { lines: 1, reduced: true }).length === 1 && planSpeech(1, { lines: 2, reduced: true }).length === 2, 'FX7c 系统"减少动态效果"时泡数减半（向上取整）');
+  ok(JSON.stringify(planSpeech(9, { lines: 2 })) === JSON.stringify(planSpeech(9, { lines: 2 })) && JSON.stringify(planSpeech(9)) !== JSON.stringify(planSpeech(10)), 'FX7d 同一颗种子排出同一串泡，换种子就不同');
+  for (const lines of [1, 2]) {
+    const evs = planSpeech(3, { lines });
+    ok(evs.every((e) => inRange(e.dx, [-B.drift, 0]) && e.dx < 0 && inRange(e.dy, [-B.rise[1], -B.rise[0]]) && inRange(e.size, B.size) && inRange(e.dur, B.dur) && inRange(e.delay, [0, B.spread]) && inRange(e.o, B.opacity)),
+      `FX7e ${lines} 段：每颗泡往左上飘（dx<0、dy<0），尺寸 / 寿命 / 起步 / 不透明度都在参数表范围内`);
+    ok(evs.every((e, i) => i === 0 || e.delay >= evs[i - 1].delay), `FX7f ${lines} 段：按起步时间排好序`);
+  }
+  // 大泡窜得快（与涌泉一致）：同一颗种子里 size 最大的那颗 dur 不大于 size 最小的那颗
+  const one = planSpeech(5, { lines: 3 });
+  const bySize = [...one].sort((a, b) => a.size - b.size);
+  ok(bySize[bySize.length - 1].dur <= bySize[0].dur, 'FX7g 泡越大窜得越快（寿命更短，同涌泉）');
+
+  // 辨认器：时钟注入，所有时间由测试拨
+  const T0 = 1_700_000_000_000;
+  let t = T0;
+  const tr = createSpeechTracker({ now: () => t, freshMs: 60_000 });
+  const row = (ts, over = {}) => ({ ts: new Date(ts).toISOString(), chat: { kind: 'group' }, result: 'sent', lines: 1, msgs: 2, modelMs: 900, undelivered: false, ...over });
+  const base = T0 - 5000, r1 = T0 + 4000, r2 = r1 + 3000;
+  ok(JSON.stringify(tr.observe([row(base)])) === '[]' && tr.state.synced === true && tr.state.lastTs === base && tr.state.played === 0, 'FX7h 首次观察只记基线、不放（页面刚打开不算事件）');
+  ok(JSON.stringify(tr.observe([row(base)])) === '[]', 'FX7i 同一条再看一次：不重复');
+  t = r1;
+  ok(JSON.stringify(tr.observe([row(base), row(r1)])) === JSON.stringify([{ type: 'speak', ts: new Date(r1).toISOString(), lines: 1 }]) && tr.state.played === 1, 'FX7j 新出现一条"群里 · 已回"：放一次（带段数）');
+  t = r2;
+  const ignored = [row(r2, { chat: { kind: 'private' } }), row(r2, { result: 'silent' }), row(r2, { result: 'timeout' }), row(r2, { result: 'error' }), row(r2, { result: 'skipped' }),
+    row(r2, { undelivered: true }), row(r2, { lines: 0 }), row(r2, { ts: 'not-a-date' }), row(r2, { chat: { kind: 'other' } }), null, 42];
+  ok(JSON.stringify(tr.observe(ignored)) === '[]' && tr.state.lastTs === r1, 'FX7k 私聊 / 沉默 / 超时 / 错误 / 拦截 / 未送达 / 零段 / 时间非法 / 其它种类 / 非对象：都不认，基线不动');
+  ok(JSON.stringify(tr.observe([row(r1), row(r2, { lines: 3 })])) === JSON.stringify([{ type: 'speak', ts: new Date(r2).toISOString(), lines: 3 }]), 'FX7l 三段的发言带 lines: 3');
+  ok(JSON.stringify(tr.observe([row(r2, { lines: null })])) === '[]', 'FX7m 比基线旧的行（乱序到的）不放');
+  t = r2 + 120_000; // 两分钟后才切回页面：这段时间里她说的话已经超过 freshMs（60s）
+  const stale = t - 70_000;
+  ok(JSON.stringify(tr.observe([row(r2), row(stale, { lines: 2 })])) === '[]' && tr.state.skipped === 1 && tr.state.lastTs === stale, 'FX7n 切回来时积压的旧发言（超过 freshMs）不补放，但基线照常推进');
+  ok(JSON.stringify(tr.observe([row(stale, { lines: 2 })])) === '[]' && tr.state.skipped === 1, 'FX7o 推进过的旧发言以后也不会补放');
+  t += 10_000;
+  const a = t - 20_000, b = t - 10_000, c = t - 1000;
+  const many = tr.observe([row(c), row(a), row(b)]);
+  ok(many.length === 3 && many.map((e) => e.ts).join() === [a, b, c].map((x) => new Date(x).toISOString()).join(), 'FX7p 一次轮询里来了几条新的：按时间顺序各放一次');
+  ok(JSON.stringify(tr.observe([])) === '[]' && JSON.stringify(tr.observe(undefined)) === '[]' && JSON.stringify(tr.observe('x')) === '[]', 'FX7q 空数组 / undefined / 非数组：安全返回空');
+  ok(tr.state.played === 5, 'FX7r played 计数累计：1（FX7j）+ 1（FX7l）+ 3（FX7p）= 5', String(tr.state.played));
+
+  // 参数表与接线
+  ok(TUNING.speech.wagMs === 2600 && TUNING.speech.wagDur === 0.3 && TUNING.speech.freshMs === 90_000, 'FX7s 摆尾 2.6s、尾鳍周期 0.3s、新鲜窗 90s（参数表锁定）');
+  const css = readFileSync(join(__dirname, 'style.css'), 'utf8');
+  ok(css.includes('body.fish-talking .tank .fish-lane .fin{animation-duration:.3s}'), 'FX7t 样式：fish-talking 时尾鳍周期 0.3s（与参数表 wagDur 一致）');
+  ok(css.includes('.tank .speech i{') && css.includes('@keyframes speak-bubble'), 'FX7u 样式：嘴边小泡的容器样式与关键帧在位');
+  const reducedBlock = css.slice(css.indexOf('@media (prefers-reduced-motion:reduce)'));
+  ok(reducedBlock.includes('.tank .speech i'), 'FX7v 样式：减少动态效果时小泡动画一并关掉');
+  const html = readFileSync(join(__dirname, 'index.html'), 'utf8');
+  ok(html.includes('<div class="speech"></div>') && html.includes('id="navReviewBadge"'), 'FX7w 页面：.speech 空容器与「审阅」角标元素在位');
+  const app = readFileSync(join(__dirname, 'app.js'), 'utf8');
+  ok(app.includes("fx()?.speech(d.wake?.recent ?? [])"), 'FX7x app.js：总览轮询把最近流水喂给 fx.js（不加新接口）');
+  ok(app.includes("pollEvery('review-badge', REVIEW_BADGE_MS,") && app.includes('renderReviewBadge(reviewCounts(md, vd, rd))') && app.includes("if (curPage() !== 'review') await fetchReviewBadge();"), 'FX7y app.js：角标首轮即拉、2 分钟一轮，审阅页加载后顺手重画，审阅页上轮询不跑');
+  const badgeBlock = app.slice(app.indexOf("pollEvery('review-badge'"), app.indexOf("pollEvery('overview'"));
+  ok(!badgeBlock.includes('loadReview('), 'FX7z app.js：角标轮询不碰审阅页的卡片与勾选');
 }
 
 console.log(`\n${fail ? '✗' : '✓'} test-fx：${pass} 过 / ${fail} 挂`);

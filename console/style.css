@@ -127,8 +127,14 @@ body.fish-off .tank .night{opacity:1}
 .tank .surge.down i::after{filter:brightness(.8)}
 @keyframes surge-up{0%{transform:translate3d(0,0,0) scale(.82);opacity:0}9%{opacity:var(--o,.8)}80%{opacity:var(--o,.8)}100%{transform:translate3d(0,calc(-100vh - 100px),0) scale(1.14);opacity:0}}
 @keyframes surge-down{0%{transform:translate3d(0,0,0) scale(1.08);opacity:0}10%{opacity:var(--o,.45)}85%{opacity:var(--o,.45)}100%{transform:translate3d(0,calc(100vh + 100px),0) scale(.7);opacity:0}}
+/* 她刚在群里发言（UI 第 4 项 ①，2027-01-01）：尾鳍摆快一小段（body.fish-talking，fx.js 定时摘掉）+ 嘴边飘 2~3 颗小泡
+   （fx.js 现铺进 .speech，按鱼此刻的位置放，放完清空）。无声。泡往左上飘——鱼头朝左 */
+body.fish-talking .tank .fish-lane .fin{animation-duration:.3s}
+.tank .speech{position:absolute;inset:0;pointer-events:none}
+.tank .speech i{position:absolute;left:var(--x);top:var(--y);width:var(--s);height:var(--s);border-radius:50%;background:radial-gradient(circle at 35% 35%,rgba(255,255,255,.98),rgba(200,232,255,.65) 55%,rgba(150,205,255,.3));box-shadow:0 0 0 .5px rgba(255,255,255,.5),0 0 8px rgba(190,230,255,.55);opacity:0;will-change:transform,opacity;animation:speak-bubble var(--d) ease-out var(--dl) both}
+@keyframes speak-bubble{0%{transform:translate3d(0,0,0) scale(.6);opacity:0}18%{opacity:var(--o,.8)}70%{opacity:calc(var(--o,.8) * .65)}100%{transform:translate3d(var(--dx),var(--dy),0) scale(1.15);opacity:0}}
 @media (prefers-reduced-motion:reduce){
-  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-pitch,.tank .fish-lane .fin,.tank .lamp::after,.link-banner,.link-banner .link-dot{animation:none}
+  .tank .glow,.tank .bubbles i,.tank .bubbles i::after,.tank .fill i,.tank .fill i::after,.tank .fish-lane,.tank .fish-pitch,.tank .fish-lane .fin,.tank .lamp::after,.link-banner,.link-banner .link-dot,.tank .speech i{animation:none}
   .tank .bubbles i,.tank .fill,.tank .fish-lane{display:none}
 }
 
@@ -161,6 +167,9 @@ body.fish-off .tank .night{opacity:1}
 .nav-item:hover{background:rgba(170,215,255,.07);color:var(--text)}
 .nav-item.active{background:rgba(102,198,255,.14);color:#e2f2ff}
 .nav-item.active::before{content:"";position:absolute;left:-8px;top:7px;bottom:7px;width:2px;background:linear-gradient(180deg,#8fdcff,var(--pink));border-radius:0 2px 2px 0}
+/* 侧栏「审阅」待审角标（UI 第 4 项 ②，2027-01-01）：淡粉→水色的小气泡，数字 = 三类候选 + 删除/下架提案之和；没有待审就不显示 */
+.nav-badge{margin-left:auto;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:linear-gradient(135deg,rgba(245,168,200,.92),rgba(102,198,255,.92));color:#fff;font-size:10.5px;font-weight:600;line-height:18px;text-align:center;font-family:var(--mono);box-shadow:0 0 0 1px rgba(255,255,255,.2),0 2px 8px rgba(120,170,255,.35);text-shadow:0 1px 1px rgba(20,40,90,.35)}
+.nav-badge[hidden]{display:none}
 .nav-sep{height:1px;background:var(--line);margin:8px 16px}
 .nav-foot{margin-top:auto;padding:12px 16px;font-size:10.5px;color:#7c96b2;line-height:1.7}
 .nav-foot code{font-family:var(--mono);color:#8aa3bd;font-size:10.5px}
