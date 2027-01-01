@@ -193,10 +193,21 @@ function renderHealth() {
   });
 }
 
-// ── KPI 卡渲染（8 张）──
-function kpiCard({ label, value, den, unit, meterPct, meterCls, foot, na, degraded }) {
-  const cls = 'kpi' + (na ? ' na' : '') + (degraded ? ' degraded' : '');
-  const meter = meterPct != null ? `<div class="meter ${meterCls || ''}"><i style="width:${Math.min(100, meterPct)}%"></i></div>` : '';
+// ── KPI 卡渲染（9 张：3 张额度卡一组排在最前，其余 6 张在后）──
+// 额度卡（quota）用"水位"刻度而不是普通进度条（UI 第 3 项，2027-01-01）：细条 + 每 10% 一道刻度 + 80% 一道亮线，
+// 右侧跟个百分比；水色渐变，用量 ≥80% 整条转暖色（黄→粉），与额度钱包侧卡的 .warn 阈值一致。
+// 没数据（适配器离线 / 尚未启用）时不画条，只留 "—"
+function kpiCard({ label, value, den, unit, meterPct, meterCls, foot, na, degraded, quota = false }) {
+  const cls = 'kpi' + (quota ? ' quota' : '') + (na ? ' na' : '') + (degraded ? ' degraded' : '');
+  const pct = meterPct == null ? null : Math.min(100, Math.max(0, meterPct));
+  let meter = '';
+  if (quota && pct != null) {
+    const rounded = Math.round(pct);
+    meter = `<div class="gauge${rounded >= 80 ? ' warm' : ''}" role="meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rounded}" title="已用 ${rounded}%">` +
+      `<i style="width:${pct}%"></i><span class="pct">${rounded}%</span></div>`;
+  } else if (pct != null) {
+    meter = `<div class="meter ${meterCls || ''}"><i style="width:${pct}%"></i></div>`;
+  }
   return `<div class="${cls}">
     <div class="kpi-top"><span class="kpi-label">${label}</span></div>
     <div class="kpi-val"><b>${value}</b>${den ? `<span class="den">${den}</span>` : ''}${unit ? `<span class="unit">${unit}</span>` : ''}</div>
@@ -217,23 +228,33 @@ function renderOverview() {
     const notEnabled = w.state === 'not_enabled';
     const degraded = w.state === 'degraded';
 
-    // —— 8 张 KPI ——
+    // —— 9 张 KPI：三张额度卡一组在前（今日唤醒 / 今日说话 / 私聊额度，带水位刻度），其余统计卡在后 ——
     const c = notEnabled ? null : (w.counts || {});
     const q = a.online ? (a.quotas || {}) : null;
-    const cards = [
+    const quotaCards = [
       kpiCard({
         label: '今日唤醒', value: notEnabled ? '—' : c.wakes, den: q && q.wakes ? '/' + q.wakes.maxDailyWakes : '',
         meterPct: notEnabled ? null : (q && q.wakes ? (c.wakes / Math.max(1, q.wakes.maxDailyWakes)) * 100 : null),
-        meterCls: 'warn',
+        quota: true,
         foot: notEnabled ? '尚未启用（还没有唤醒记录）' : `本地拦截 ${c.skipped} 次（没花钱）`,
         na: notEnabled, degraded,
       }),
       kpiCard({
         label: '今日说话', value: q ? q.says.dailyCount : '—', den: q ? '/' + q.says.maxDailyTotal : '',
         meterPct: q ? (q.says.dailyCount / Math.max(1, q.says.maxDailyTotal)) * 100 : null,
+        quota: true,
         foot: q ? '来源：出站计数器（/stats）' : '适配器离线，显示 —',
         na: !q, degraded: !q && a.online === false,
       }),
+      kpiCard({
+        label: '私聊额度', value: q && q.wakes ? q.wakes.privateWakes : '—', den: q && q.wakes ? '/' + q.wakes.privateMaxPerDay : '',
+        meterPct: q && q.wakes ? (q.wakes.privateWakes / Math.max(1, q.wakes.privateMaxPerDay)) * 100 : null,
+        quota: true,
+        foot: q ? '独立钱包，与全局各查一遍' : '适配器离线',
+        na: !q,
+      }),
+    ];
+    const statCards = [
       kpiCard({
         label: '沉默次数', value: notEnabled ? '—' : c.silent, unit: '次',
         foot: notEnabled ? '尚未启用' : '模型选择不说话（tier2 正常行为）',
@@ -262,17 +283,12 @@ function renderOverview() {
         na: notEnabled, degraded,
       }),
       kpiCard({
-        label: '私聊额度', value: q && q.wakes ? q.wakes.privateWakes : '—', den: q && q.wakes ? '/' + q.wakes.privateMaxPerDay : '',
-        meterPct: q && q.wakes ? (q.wakes.privateWakes / Math.max(1, q.wakes.privateMaxPerDay)) * 100 : null,
-        foot: q ? '独立钱包，与全局各查一遍' : '适配器离线',
-        na: !q,
-      }),
-      kpiCard({
         label: '排队', value: q ? (q.wakes.queued + (a.patrol?.buffers || []).reduce((s, b) => s + b.pending, 0)) : '—', unit: q ? '条' : '',
         foot: q ? `进行中 ${q.wakes.active} · 缓冲群 ${a.patrol?.peers ?? 0}` : '适配器离线',
         na: !q,
       }),
     ];
+    const cards = [...quotaCards, ...statCards];
     $('#kpis').innerHTML = cards.join('');
 
     if (notEnabled || degraded) {
@@ -301,9 +317,10 @@ function renderOverview() {
       const pct = (hours[h] / maxH) * 100;
       // 柱高用 calc(var(--bar-h) * 比例) 内联（--bar-h 挂在 .chart 上；2026-12-23 第二轮把图框从写死的 150px 抬到 280px，
       // 并让左卡把富余高度给图表区，柱子跟着 --bar-h 一起长高）。不用百分比高度——那在 grid 行高 auto + align-items:end 下
-      // 会塌陷为 0（实测柱子全不可见的根因）；有数据的柱子至少 3px 可见
+      // 会塌陷为 0（实测柱子全不可见的根因）；有数据的柱子至少 3px 可见，没数据的小时留 2px 的淡色桩——
+      // 底线连成一排，一眼看得出这是"这一小时没有"而不是"这里没画"（UI 第 3 项）
       const ratio = Math.round((hours[h] / maxH) * 1000) / 1000;
-      const hCss = hours[h] > 0 ? `max(3px,calc(var(--bar-h) * ${ratio}))` : '0';
+      const hCss = hours[h] > 0 ? `max(3px,calc(var(--bar-h) * ${ratio}))` : '2px';
       bars += `<div class="bar ${inNight ? 'night-bar' : ''} ${hours[h] === 0 ? 'zero' : ''}" title="${hhmm(h)} · ${hours[h]} 次唤醒"><i style="height:${hCss}"></i></div>`;
     }
     $('#chart').innerHTML = (ss >= 0

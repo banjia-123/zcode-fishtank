@@ -194,6 +194,25 @@ try {
     const repoServer = readFileSync(join(HERE, 'server.mjs'), 'utf8');
     ok((repoServer.match(/3201/g) || []).length === 3 && repoServer.includes('const PORT = 3201;') && repoServer.includes('):3201$/'), 'LB18 仓库 server.mjs 仍只认 3201（端口与 Host 校验原样）');
     ok(repoServer.includes("process.on('exit', (code) => diag('exit', `code=${code}`))") && repoServer.includes("const marked = writeManualStop({ fishOffline });"), 'LB19 仓库 server.mjs：exit 钩子与关闭写标记的接线在位');
+
+    // ── UI 第 3 项（2027-01-01）：额度卡水位刻度 / 图表柔化 / 空状态水泡线稿 / 超窄窗口 ──
+    const css = readFileSync(join(HERE, 'style.css'), 'utf8');
+    const app = readFileSync(join(HERE, 'app.js'), 'utf8');
+    ok(css.includes('.gauge{') && css.includes('.gauge.warm i{') && css.includes('repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px)') && css.includes('left:80%;width:1px'),
+      'LB20 样式：额度水位条（细条、每 10% 一道刻度、80% 亮线、暖色变体）在位');
+    ok(css.includes('.kpi.quota::before') && css.includes('.kpi.quota .kpi-label::before'), 'LB21 样式：额度卡的水线与小水珠（与统计卡视觉分组）');
+    ok(css.includes('.chart .bar i{display:block;width:100%;background:linear-gradient(180deg,#c9ecff 0%,#7ccbff 22%,#3a93e0);border-radius:3px 3px 0 0') && css.includes('.chart .night{position:absolute;top:0;bottom:0;border-radius:3px;background:linear-gradient(') && !css.includes('border-left:1px solid rgba(127,176,230,.2)'),
+      'LB22 样式：柱子圆顶水色、静默块改软渐隐（硬边线已去掉）');
+    ok(css.includes('.side-col > .card:last-child{flex:1 1 auto}') && css.includes('.side-col{display:grid;grid-template-columns:1fr 1fr}'), 'LB23 样式：右栏末卡吃掉富余高度（右下空位收紧），窄屏两张侧卡并排');
+    ok(css.includes('.na-box::after{content:"";position:absolute;right:12px;bottom:8px;width:84px;height:56px;background:url("data:image/svg+xml,') && css.includes('.wempty:not(:has(.na-box))::after'),
+      'LB24 样式：空状态右下角水泡线稿（na-box）与纯文字空状态背后的线稿（wempty）');
+    const mq900 = css.indexOf('@media (max-width:900px){'), mq700 = css.indexOf('@media (max-width:700px){'), baseFrow = css.indexOf('.frow{display:grid;grid-template-columns:170px 1fr');
+    ok(mq900 > baseFrow && mq700 > mq900 && css.slice(mq900, mq700).includes('.frow{grid-template-columns:130px 1fr}') && css.slice(mq700).includes(':root{--nav-w:72px}') && css.slice(mq700).includes('.frow{grid-template-columns:1fr;gap:5px}') && css.slice(mq700).includes('.kpis{grid-template-columns:1fr}') && css.slice(mq700).includes('.nav-foot{display:none}'),
+      'LB25 样式：超窄窗口两级断点（≤900 标签列 130px；≤700 侧栏 72px、标签堆叠、KPI 单列、侧栏脚注隐藏），且都排在基础规则之后');
+    ok((app.match(/quota: true/g) || []).length === 3 && app.includes('const cards = [...quotaCards, ...statCards]') && app.indexOf("label: '今日唤醒'") < app.indexOf("label: '沉默次数'") && app.indexOf("label: '私聊额度'") < app.indexOf("label: '沉默次数'"),
+      'LB26 app.js：三张额度卡带 quota 标记并排在统计卡之前');
+    ok(app.includes("rounded >= 80 ? ' warm' : ''") && app.includes('aria-valuenow="${rounded}"') && app.includes("<span class=\"pct\">${rounded}%</span>"), 'LB27 app.js：水位条 ≥80% 转暖、带 role=meter 与百分比');
+    ok(app.includes(": '2px';") && app.includes("label: '未送达'"), 'LB28 app.js：没数据的小时留 2px 淡桩（底线连起来）');
   }
 } finally {
   rmSync(root, { recursive: true, force: true });

@@ -189,7 +189,7 @@ body.fish-talking .tank .fish-lane .fin{animation-duration:.3s}
     radial-gradient(circle at 55% 34%,rgba(255,186,214,.5) 0 2px,transparent 2.5px),
     radial-gradient(circle at 88% 68%,rgba(196,232,255,.42) 0 1.6px,transparent 2.1px)}
 .page-head .sub{margin-top:3px;font-size:11.5px;color:var(--mute)}
-.page-actions{margin-left:auto;display:flex;gap:8px}
+.page-actions{margin-left:auto;display:flex;gap:8px;flex:none;white-space:nowrap}
 
 /* ── 通用控件 ── */
 /* 高度一律 min-height + 纵向 padding（2026-12-19）：浏览器缩放 / 系统缩放 / 最小字号把字放大时，
@@ -242,6 +242,19 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:rgba(102,198,2
 .meter i{display:block;height:100%;background:linear-gradient(90deg,#5ab8ff,#9fdcff);border-radius:2px;transition:width .3s}
 .meter.warn i{background:var(--warn)}
 .meter.err i{background:var(--err)}
+/* 额度卡"水位"刻度（UI 第 3 项 ①，2027-01-01）：4px 细条 + 每 10% 一道刻度（80% 那道亮一点）+ 右侧百分比；
+   水色由深到浅，用量 ≥80% 整条转暖（黄→粉），与额度钱包侧卡的 .warn 同阈值。刻度是叠在条上的叠加层，不碰宽度计算 */
+.gauge{position:relative;height:4px;border-radius:2px;background:rgba(170,215,255,.1);margin-top:9px}
+.gauge i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:linear-gradient(90deg,#2f86d8,#66c6ff 60%,#9fdcff);transition:width .3s;box-shadow:0 0 8px rgba(102,198,255,.35)}
+.gauge.warm i{background:linear-gradient(90deg,#e3b253,#f5a8c8);box-shadow:0 0 8px rgba(245,168,200,.4)}
+.gauge::before{content:"";position:absolute;inset:0;border-radius:2px;background:repeating-linear-gradient(90deg,transparent 0 calc(10% - 1px),rgba(4,16,38,.75) calc(10% - 1px) 10%);pointer-events:none}
+.gauge::after{content:"";position:absolute;top:-2px;bottom:-2px;left:80%;width:1px;background:rgba(255,255,255,.55);box-shadow:0 0 4px rgba(255,255,255,.5);pointer-events:none}
+.gauge .pct{position:absolute;right:0;top:-15px;font-size:10px;font-family:var(--mono);color:var(--mute);line-height:1}
+.gauge.warm .pct{color:#ecc784}
+/* 额度卡一组 / 统计卡一组（视觉分组）：额度卡顶部一道细细的水线、标签前一颗小水珠；统计卡保持素面 */
+.kpi.quota{position:relative;overflow:hidden}
+.kpi.quota::before{content:"";position:absolute;left:12px;right:12px;top:0;height:2px;border-radius:0 0 2px 2px;background:linear-gradient(90deg,rgba(159,220,255,.9),rgba(90,184,255,.35) 60%,rgba(245,168,200,.6))}
+.kpi.quota .kpi-label::before{content:"";display:inline-block;width:6px;height:6px;margin-right:6px;border-radius:50% 50% 50% 2px;transform:rotate(-45deg) translateY(-1px);background:linear-gradient(135deg,#bfe6ff,#3a93e0);box-shadow:0 0 5px rgba(120,200,255,.5);vertical-align:0}
 .kpi-foot{margin-top:auto;padding-top:7px;font-size:10.5px;color:var(--mute)}
 .kpi.na .kpi-val b{color:var(--mute)}
 .kpi.na .meter i{background:rgba(170,215,255,.1)}
@@ -250,6 +263,10 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:rgba(102,198,2
 /* ── 图表（纯 div）── */
 .ov-bottom{display:grid;grid-template-columns:1fr 300px;gap:12px;margin-top:12px}
 .side-col{display:flex;flex-direction:column;gap:12px}
+/* 右下空位收紧（UI 第 3 项，2027-01-01）：左卡被图表撑高后，右栏两张侧卡底下会空出一截。右栏也是纵向 flex，
+   最后一张（队列）吃掉富余高度——空白收进卡片的玻璃里，不再是一块悬空的空水面 */
+.side-col > .card{display:flex;flex-direction:column;min-width:0}
+.side-col > .card:last-child{flex:1 1 auto}
 /* 左卡（2026-12-23 第二轮）：右栏两张侧卡把这一行撑到约 430，左卡内容原来只占六成多、底下空约 135px。
    改成左卡纵向 flex、图表区吃掉富余高度：图框先按 --bar-h（280px，比原来写死的 150 高一档）取高度，容器还有富余就再长高，
    多出来的那点落在柱子上方当"图头"，不堆在卡片底部。柱高由 app.js 按 --bar-h 算（calc(var(--bar-h) * 比例)），
@@ -257,12 +274,14 @@ input:focus,textarea:focus,select:focus{outline:none;border-color:rgba(102,198,2
 .ov-bottom > .card{display:flex;flex-direction:column;min-width:0}
 .chart-wrap{padding:14px 14px 8px;flex:1 1 auto;display:flex;flex-direction:column;min-height:0}
 .chart{position:relative;--bar-h:280px;height:var(--bar-h);min-height:var(--bar-h);flex:1 1 auto;display:grid;grid-template-columns:repeat(24,1fr);grid-auto-rows:1fr;gap:3px;align-items:end;border-bottom:1px solid var(--line);padding:0 0 0 26px}
-.chart .night{position:absolute;top:0;bottom:0;background:rgba(127,176,230,.07);border-left:1px solid rgba(127,176,230,.2);border-right:1px solid rgba(127,176,230,.2);pointer-events:none;z-index:0}
+/* 静默时段（UI 第 3 项柔化）：原来是一块 7% 的灰蓝加两条 20% 的硬边线；改成两端渐隐的软块 + 一圈 8% 的内描边，不再切出两道杠 */
+.chart .night{position:absolute;top:0;bottom:0;border-radius:3px;background:linear-gradient(90deg,rgba(127,176,230,.02),rgba(127,176,230,.07) 12%,rgba(127,176,230,.07) 88%,rgba(127,176,230,.02));box-shadow:inset 0 0 0 1px rgba(127,176,230,.08);pointer-events:none;z-index:0}
 .chart .bar{position:relative;z-index:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;cursor:default}
-.chart .bar i{display:block;width:100%;background:linear-gradient(180deg,#9fdcff,#3a93e0);border-radius:1px 1px 0 0;min-height:0;transition:filter .12s}
+/* 柱子：顶部亮、往下渐深的水色 + 3px 圆顶，像一截装了水的细管；静默时段的柱子同形状、偏灰蓝；没数据的小时留 2px 淡桩把底线连起来 */
+.chart .bar i{display:block;width:100%;background:linear-gradient(180deg,#c9ecff 0%,#7ccbff 22%,#3a93e0);border-radius:3px 3px 0 0;min-height:0;transition:filter .12s;box-shadow:0 0 6px rgba(102,198,255,.22)}
 .chart .bar:hover i{filter:brightness(1.35)}
-.chart .bar.night-bar i{background:linear-gradient(180deg,#4778b4,#2a4f84)}
-.chart .bar.zero i{background:rgba(170,215,255,.08)}
+.chart .bar.night-bar i{background:linear-gradient(180deg,#6f9bd3,#2f5a93);box-shadow:none}
+.chart .bar.zero i{background:rgba(170,215,255,.14);box-shadow:none;border-radius:1px}
 .xaxis{display:grid;grid-template-columns:repeat(24,1fr);gap:3px;margin-top:6px;padding-left:26px}
 .xaxis span{font-size:10.5px;color:#95b0cc;font-family:var(--mono);text-align:center}
 .legend{display:flex;gap:14px;align-items:center;padding:8px 14px 12px;font-size:10.5px;color:var(--mute)}
@@ -303,7 +322,9 @@ td.dim{color:var(--dim)}
 .side-card .row .v.warn{color:#ecc784}
 
 /* ── 未启用占位（铁律一：尺寸与正常卡一致，不红字）── */
-.na-box{border:1px dashed rgba(168,214,255,.24);border-radius:6px;padding:14px;background:rgba(4,16,38,.3)}
+.na-box{position:relative;overflow:hidden;border:1px dashed rgba(168,214,255,.24);border-radius:6px;padding:14px;background:rgba(4,16,38,.3)}
+/* 空状态陪衬（UI 第 3 项 ②，2027-01-01）：右下角一团淡淡的水泡线稿——纯 CSS data-URI，不加元素、不改 .na-box 尺寸 */
+.na-box::after{content:"";position:absolute;right:12px;bottom:8px;width:84px;height:56px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 64' fill='none' stroke='%23a8dcff' stroke-width='1.1' stroke-linecap='round'%3E%3Ccircle cx='22' cy='44' r='11' opacity='.55'/%3E%3Ccircle cx='18.5' cy='40' r='2.6' opacity='.85'/%3E%3Ccircle cx='50' cy='30' r='6.5' opacity='.5'/%3E%3Ccircle cx='48.5' cy='28' r='1.5' opacity='.85'/%3E%3Ccircle cx='74' cy='46' r='14' opacity='.45'/%3E%3Ccircle cx='69' cy='41' r='3.2' opacity='.85'/%3E%3Ccircle cx='86' cy='18' r='5' opacity='.5'/%3E%3Ccircle cx='56' cy='10' r='3' opacity='.45'/%3E%3C/svg%3E") no-repeat right bottom/contain;opacity:.5;pointer-events:none}
 .na-box .t{font-size:11.5px;color:#8fa6bf;display:flex;align-items:center;gap:6px;margin-bottom:5px}
 /* 标题前一颗 7px 的小气泡（2026-12-19 润饰）：行内元素、不改变 .na-box 的尺寸 */
 .na-box .t::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;
@@ -318,6 +339,9 @@ td.dim{color:var(--dim)}
   .kpis{grid-template-columns:repeat(2,1fr)}
   .kpis > .kpi:nth-last-child(1):nth-child(2n+1){grid-column:1/-1}
   .ov-bottom{grid-template-columns:1fr}
+  /* 右栏挪到图表下面后两张侧卡并排，不竖着摞两块矮卡（UI 第 3 项） */
+  .side-col{display:grid;grid-template-columns:1fr 1fr}
+  .side-col > .card:last-child{flex:none}
 }
 
 /* ── 工作日志（G4）── */
@@ -402,6 +426,9 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
   animation:bubble-float 9s ease-in-out infinite alternate}
 @keyframes bubble-float{from{transform:translateY(0)}to{transform:translateY(-4px)}}
 .wempty .na-box{margin:0 auto;max-width:420px;text-align:left}
+/* 纯文字的空状态（没套 .na-box 的那种，UI 第 3 项 ②）：文字后面一团更淡的水泡线稿，居中、垫在文字底下 */
+.wempty{position:relative;isolation:isolate}
+.wempty:not(:has(.na-box))::after{content:"";position:absolute;inset:0;margin:auto;width:168px;height:112px;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 64' fill='none' stroke='%23a8dcff' stroke-width='1.1' stroke-linecap='round'%3E%3Ccircle cx='22' cy='44' r='11' opacity='.55'/%3E%3Ccircle cx='18.5' cy='40' r='2.6' opacity='.85'/%3E%3Ccircle cx='50' cy='30' r='6.5' opacity='.5'/%3E%3Ccircle cx='48.5' cy='28' r='1.5' opacity='.85'/%3E%3Ccircle cx='74' cy='46' r='14' opacity='.45'/%3E%3Ccircle cx='69' cy='41' r='3.2' opacity='.85'/%3E%3Ccircle cx='86' cy='18' r='5' opacity='.5'/%3E%3Ccircle cx='56' cy='10' r='3' opacity='.45'/%3E%3C/svg%3E") no-repeat center/contain;opacity:.22;pointer-events:none;z-index:-1}
 
 /* ── 审阅页（G5）── */
 /* 三张卡原来 2 列 + align-items:start：左列两张、右列一张，右下角空一格（714×80）。
@@ -705,7 +732,31 @@ select:focus,.date-input:focus{border-color:rgba(102,198,255,.65)}
    2026-12-23 第二轮补：输入控件聚焦光环的过渡、柱状图高亮过渡也一并关掉。
    布局类改动（min-height、flex 撑满、列数）不受影响——它们不是动效 */
 @media (prefers-reduced-motion:reduce){
-  .card,.kpi,.cfg-card,.stats,.btn,.rcard,.emo,.wrow-head,input,textarea,select,.chart .bar i{transition:none!important}
+  .card,.kpi,.cfg-card,.stats,.btn,.rcard,.emo,.wrow-head,input,textarea,select,.chart .bar i,.gauge i{transition:none!important}
   .wempty::before{animation:none!important}
   .kpi:hover,.btn:hover,.rcard:hover,.emo:hover{transform:none!important;box-shadow:none!important}
+}
+
+/* ── 超窄内嵌窗口（UI 第 3 项 ③，2027-01-01）：控制台被嵌进别的面板时宽度可能只有六七百像素 ──
+   ≤900：配置表单的标签列先收窄（170 → 130）；≤700：侧栏收成 72px 的小字条、底部说明藏起来，
+   配置表单改成标签在上、控件在下，KPI 单列，页头可换行。放在文件最后：媒体查询不加分，得盖过前面的基础规则 */
+@media (max-width:900px){
+  .frow{grid-template-columns:130px 1fr}
+  .page-head{flex-wrap:wrap;gap:8px} /* 标题副行长的时候按钮组整体换到下一行，不在字中间折行 */
+}
+@media (max-width:700px){
+  :root{--nav-w:72px}
+  .sidenav{padding:8px 0}
+  .nav-item{margin:0 4px;padding:6px 2px;justify-content:center;text-align:center;font-size:11px;line-height:1.25;white-space:nowrap}
+  .nav-item.active::before{left:-4px}
+  .nav-sep{margin:6px 8px}
+  .nav-foot{display:none}
+  .nav-badge{position:absolute;top:3px;right:4px;margin:0;min-width:15px;height:15px;line-height:15px;font-size:9.5px;padding:0 4px}
+  .topbar{padding:0 10px;gap:8px}
+  .topbar .brand span{display:none}
+  .main{padding:14px 12px 32px}
+  .kpis{grid-template-columns:1fr}
+  .kpis > .kpi:nth-last-child(1):nth-child(3n+1),.kpis > .kpi:nth-last-child(1):nth-child(2n+1){grid-column:auto}
+  .side-col{grid-template-columns:1fr}
+  .frow{grid-template-columns:1fr;gap:5px}
 }
