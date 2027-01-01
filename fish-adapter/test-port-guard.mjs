@@ -3,6 +3,8 @@
 // 拉起后冷却期内不探、恢复在线时记一条并清零。全部用临时端口（listen 0 取空闲端口）+ 假的拉起函数，
 // 不碰 3000/3001/3200/3201 真端口，不读部署区 config.json——导入 watchdog.mjs 本身必须没有副作用
 //（有副作用的话：仓库里没有 config.json 会被它 process.exit(1)，部署区里会真的起一个守护循环——PG8 抓这个）。
+// v3.4（同日晚）：NapCat 仅鉴权失败（token 配错）时，pullOnAuthFail 的守护（控制台）照拉，适配器默认仍不拉；
+//   NapCat 不在线时都不拉；手动关闭标记排在"鉴权失败也拉"前面（PG4c~e）。
 import './test-setup.mjs';
 import net from 'node:net';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -79,6 +81,43 @@ try {
     await t.guard.check();
     ok(t.spawned() === 0 && t.logs.includes('测试台无响应且 NapCat 不在线或鉴权失败——判定整机不可用，不拉'),
       `${tag} NapCat ${verdict} 时不拉起`, JSON.stringify(t.logs));
+  }
+
+  // v3.4：pullOnAuthFail（控制台传 true）在 NapCat 仅鉴权失败时照拉——日志先写明一句，再走正常拉起流程；第一轮照旧只防抖
+  {
+    const t = await make({ name: '控制台', napcatAlive: async () => 'auth-fail', pullOnAuthFail: true });
+    await t.close();
+    await t.guard.check();
+    ok(t.spawned() === 0 && !t.logs.some((l) => l.includes('照拉')), 'PG4c 鉴权失败：第一轮仍只防抖计数，不拉起', JSON.stringify(t.logs));
+    await t.guard.check();
+    ok(t.spawned() === 1 && t.logs.includes('控制台无响应，NapCat 鉴权失败——控制台不依赖 NapCat 鉴权，照拉')
+      && t.logs.includes('确认控制台死亡，拉起…') && !t.logs.includes('整机不可用，不拉'),
+      'PG4c NapCat 鉴权失败 + pullOnAuthFail → 拉起一次；日志写明「照拉」，不写「整机不可用」', JSON.stringify(t.logs));
+    await sleep(140);
+  }
+
+  // NapCat 不在线：pullOnAuthFail 也不拉（整机下线走 NapCat 流程），文案与旧版逐字一致
+  {
+    const t = await make({ name: '控制台', napcatAlive: async () => 'dead', pullOnAuthFail: true });
+    await t.close();
+    await t.guard.check();
+    await t.guard.check();
+    await t.guard.check();
+    ok(t.spawned() === 0 && t.logs.includes('控制台无响应且 NapCat 不在线或鉴权失败——判定整机不可用，不拉')
+      && !t.logs.some((l) => l.includes('照拉')), 'PG4d NapCat 不在线时 pullOnAuthFail 也不拉，文案与旧版逐字一致', JSON.stringify(t.logs));
+  }
+
+  // 手动关闭标记排在「鉴权失败也拉」前面：主人亲手关的控制台，token 配错也不复活
+  {
+    const marker = join(tmp, 'console-manual-stop-auth');
+    writeFileSync(marker, '{"ts":"fake"}');
+    const t = await make({ name: '控制台', napcatAlive: async () => 'auth-fail', pullOnAuthFail: true, manualStopPath: marker });
+    await t.close();
+    await t.guard.check();
+    await t.guard.check();
+    await t.guard.check();
+    ok(t.spawned() === 0 && !t.logs.some((l) => l.includes('照拉')) && t.logs.filter((l) => l.includes('手动关闭标记——不拉起')).length === 1,
+      'PG4e 手动关闭标记优先于「鉴权失败也拉」：不复活、只提示一次', JSON.stringify(t.logs));
   }
 
   // 手动关闭标记：不复活、只提示一次；标记删掉后下一轮就拉；恢复在线后再出现标记会再提示一次

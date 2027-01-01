@@ -13,6 +13,9 @@
 //   （server.mjs apiShutdown），看到标记就不拉；桌面「鱼缸控制台」图标走 start-console.mjs，启动时删标记恢复守护。
 //   为了能单测（fish-adapter/test-port-guard.mjs），探测与端口守护改成导出的纯函数：导入本模块不再有任何副作用，
 //   只有直接执行（node watchdog.mjs）才读配置、抢锁、进 60s 循环。
+// v3.4（2027-01-01）：NapCat 鉴权失败（401/403——token 配错，NapCat 本身活着）时控制台照拉。控制台不依赖 OneBot
+//   token，token 配错时主人恰恰最需要这块面板（看配置、改 token、翻日志）；v3.3 沿用适配器守护的"鉴权失败也不拉"，
+//   等于主人最需要它的时候没人救。适配器守护不变（拉起来也连不上 NapCat，只会刷鉴权失败日志）。手动关闭标记仍优先。
 // 配置：从 ../fish-adapter/config.json 读 accessToken 与 selfId（单一配置源）；
 //   约定目录布局：本脚本在 <包根>/napcat/ 下，NapCat 解压在 <包根>/napcat/unpacked/。
 // 启动：node watchdog.mjs（日志 watchdog.log 同目录）
@@ -46,7 +49,9 @@ export function tcpAliveOnce(port, timeoutMs = 1500) {
 //   （NapCat 不在线或鉴权失败 = 整机不可用，走 NapCat 拉起流程，别在这里拉）→ 拉起 → 冷却期（15s）内不再探。
 // manualStopPath：标记文件存在 = 主人手动关的，不复活（控制台独有；适配器传 null）。
 //   只在第一次看到时记一条日志，不然主人关着控制台的每一分钟都要刷一条。
-export function createPortGuard({ name, port, napcatAlive, spawnIt, manualStopPath = null, cooldownMs = 15_000, log = () => {} }) {
+// pullOnAuthFail（v3.4；控制台传 true，适配器默认 false）：NapCat 鉴权失败时照拉——控制台不依赖 OneBot token，
+//   适配器拉起来也连不上。NapCat 不在线时两者都不拉（整机下线走 NapCat 拉起流程）。手动关闭标记仍排在它前面。
+export function createPortGuard({ name, port, napcatAlive, spawnIt, manualStopPath = null, pullOnAuthFail = false, cooldownMs = 15_000, log = () => {} }) {
   let failStreak = 0;      // 连续失败轮数
   let starting = false;    // 冷却期内
   let manualNoted = false; // 手动关闭标记已提示过
@@ -68,8 +73,14 @@ export function createPortGuard({ name, port, napcatAlive, spawnIt, manualStopPa
       }
       return;
     }
-    // NapCat 不在线（或鉴权失败——此时适配器 WS 同样连不上）不拉——整机下线场景走 NapCat 拉起流程
-    if ((await napcatAlive()) !== 'alive') { log(`${name}无响应且 NapCat 不在线或鉴权失败——判定整机不可用，不拉`); return; }
+    // NapCat 不在线（或鉴权失败——此时适配器 WS 同样连不上）不拉——整机下线场景走 NapCat 拉起流程。
+    // 例外（v3.4）：pullOnAuthFail 的守护（控制台）在"仅鉴权失败"时照拉——它不依赖 OneBot token
+    const verdict = await napcatAlive();
+    if (verdict !== 'alive' && !(verdict === 'auth-fail' && pullOnAuthFail)) {
+      log(`${name}无响应且 NapCat 不在线或鉴权失败——判定整机不可用，不拉`);
+      return;
+    }
+    if (verdict === 'auth-fail') log(`${name}无响应，NapCat 鉴权失败——${name}不依赖 NapCat 鉴权，照拉`);
     starting = true;
     log(`确认${name}死亡，拉起…`);
     try { spawnIt(); } catch (e) { log(`${name}拉起失败: ${e.message}`); }
@@ -202,6 +213,7 @@ async function main() {
   // —— 适配器守护（2026-11-21 补缺口）：适配器单进程崩 = 鱼静默下线无人拉——
   // 探 TCP 3200，NapCat 在线 && 适配器死（双轮确认）→ 直接拉起 node adapter.mjs。
   // —— 控制台守护（v3.3）：探 TCP 3201，同款规则 → 拉起 start-console.mjs（它负责幂等探活、日志重定向、删手动关闭标记）。
+  //    v3.4 的差别只有一处：NapCat 仅鉴权失败（token 配错）时控制台也拉——它不依赖 token，适配器则不拉。
   // 两个守护都与鱼下线无冲突：下线脚本连 watchdog 一起关，不会出现"下线后被复活"。
   // 拉起时挂一个 error 监听：spawn 的失败是异步事件，没人接就是 uncaughtException 把 watchdog 自己带走。
   const launch = (args, opts, label) => {
@@ -214,7 +226,7 @@ async function main() {
     spawnIt: () => launch([join(HERE, '..', 'fish-adapter', 'adapter.mjs')], { cwd: join(HERE, '..', 'fish-adapter') }, '适配器'),
   });
   const consoleGuard = createPortGuard({
-    name: '控制台', port: 3201, log, napcatAlive: aliveOnce, manualStopPath: MANUAL_STOP,
+    name: '控制台', port: 3201, log, napcatAlive: aliveOnce, manualStopPath: MANUAL_STOP, pullOnAuthFail: true,
     spawnIt: () => launch([join(HERE, '..', 'console', 'start-console.mjs')], { cwd: join(HERE, '..', 'console'), windowsHide: true }, '控制台'),
   });
 
@@ -234,7 +246,8 @@ async function main() {
     }
     if (verdict === 'auth-fail') {
       // NapCat 活着、只是 token 对不上：不清场不重拉（重拉是表演，还可能撞控频防风控红线）。
-      // 节流告警 5 分钟一条；适配器守护照常（它探的是 3200 的 TCP，不受 OneBot token 影响）
+      // 节流告警 5 分钟一条；两个端口守护照常探（探的是 TCP，不受 OneBot token 影响）——
+      // 但拉不拉分家：适配器不拉（连不上），控制台照拉（v3.4，不依赖 token）
       if (failStreak > 0) { failStreak = 0; log('在线但鉴权失败，重新计数'); }
       if (Date.now() - authWarnAt > 5 * 60_000) {
         authWarnAt = Date.now();
@@ -273,7 +286,7 @@ async function main() {
   //（Node 15 起未处理的 rejection 默认直接退出进程——守护进程自己先死，比不守护更糟）
   const safeCheck = () => check().catch((e) => log(`检查轮次异常：${e?.message ?? e}`));
 
-  log('watchdog v3.3 启动（60 秒周期，双轮确认才拉起；含适配器 3200 与控制台 3201 的 TCP 守护，控制台手动关闭不复活；单实例锁按本目录路径，端口补刀验身份）');
+  log('watchdog v3.4 启动（60 秒周期，双轮确认才拉起；含适配器 3200 与控制台 3201 的 TCP 守护，控制台手动关闭不复活、NapCat 鉴权失败时也拉；单实例锁按本目录路径，端口补刀验身份）');
   await safeCheck();
   setInterval(safeCheck, 60_000);
 }
